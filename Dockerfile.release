@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1.7
+# Lightweight release image that packages pre-built native binaries from CI
+# (built on ubuntu-24.04 / ubuntu-24.04-arm to match ubuntu:24.04 glibc ABI).
+FROM ubuntu:24.04
+
+ARG TARGETARCH
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -u 10001 trackdock \
+    && mkdir -p /data && chown trackdock:trackdock /data
+
+WORKDIR /app
+COPY dist/linux-${TARGETARCH}/trackdock /usr/local/bin/trackdock
+RUN chmod +x /usr/local/bin/trackdock
+
+USER trackdock
+VOLUME ["/data"]
+EXPOSE 3000
+
+ENV TRACKDOCK_BIND=0.0.0.0:3000 \
+    TRACKDOCK_DATA_DIR=/data
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+
+ENTRYPOINT ["trackdock"]
+CMD ["serve"]

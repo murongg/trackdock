@@ -242,7 +242,7 @@ async fn serve_tracker_script(uri: Uri) -> impl IntoResponse {
         if let Some(op) = WebAssets::get("op1.js") {
             // Keep the data-attribute and window.td entry points for existing /op1.js installations.
             script = std::borrow::Cow::Owned(format!(
-                "{}\nif (!window.openpanel) {{ {} }}",
+                "{}\nif (!window.openpanel && !window.__tdOpDeferred) {{ {} }}",
                 String::from_utf8_lossy(&op.data),
                 TRACKER_SCRIPT_JS
             ));

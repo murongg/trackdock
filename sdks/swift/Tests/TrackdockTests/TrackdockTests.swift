@@ -36,7 +36,14 @@ final class TrackdockTests: XCTestCase {
         let td = Trackdock(clientId: "td_pub_demo", apiUrl: URL(string: "https://analytics.example.test/prefix/")!,
                            deviceId: "synth_device", session: URLSession(configuration: config))
         try await td.appLaunch()
-        try await td.identify("synth_user", properties: ["plan": "demo"])
+        try await td.identify(
+            "synth_user",
+            email: "synth@example.test",
+            firstName: "Synth",
+            lastName: "User",
+            avatar: "https://cdn.example.test/avatar.png",
+            properties: ["plan": "demo"]
+        )
         try await td.screenView("Editor")
         try await td.track("synth_event", properties: ["text": "a\"b\n"])
         try await td.increment("credits")
@@ -58,6 +65,11 @@ final class TrackdockTests: XCTestCase {
         #endif
         XCTAssertTrue(p.allSatisfy { $0["deviceId"] as? String == "synth_device" })
         XCTAssertEqual(p[0]["name"] as? String, "app_launch")
+        XCTAssertEqual(p[1]["email"] as? String, "synth@example.test")
+        XCTAssertEqual(p[1]["firstName"] as? String, "Synth")
+        XCTAssertEqual(p[1]["lastName"] as? String, "User")
+        XCTAssertEqual(p[1]["avatar"] as? String, "https://cdn.example.test/avatar.png")
+        XCTAssertEqual((p[1]["properties"] as? [String: Any])?["plan"] as? String, "demo")
         XCTAssertEqual(p[2]["profileId"] as? String, "synth_user")
         XCTAssertEqual(p[2]["path"] as? String, "/Editor")
         XCTAssertEqual((p[3]["properties"] as? [String: String])?["text"], "a\"b\n")

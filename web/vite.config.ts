@@ -16,21 +16,48 @@ export default defineConfig({
         const license = '/*' + sdk('LICENSE') + '*/\n';
         // Never let an omitted apiUrl send a self-hosted project's data to the SDK cloud default.
         const tracker = `
-if (window.op?.q?.[0]?.[0] === 'init') {
-  const options = { ...window.op.q[0][1] };
+(() => {
   const base = new URL('.', document.currentScript?.src || window.location.href);
-  options.apiUrl = (options.apiUrl || base.href).replace(/\\/+$/, '') || base.origin;
-  if (options.sessionReplay?.enabled) {
-    // Leave room for escaping the JSON string inside Trackdock's 1 MiB request limit.
-    options.sessionReplay = {
-      maxPayloadBytes: 480 * 1024,
-      ...options.sessionReplay,
-      scriptUrl: options.sessionReplay.scriptUrl || new URL('op1-replay.js', base).href,
+  const patchOptions = (raw) => {
+    const options = { ...(raw || {}) };
+    options.apiUrl = (options.apiUrl || base.href).replace(/\\/+$/, '') || base.origin;
+    if (options.sessionReplay?.enabled) {
+      // Leave room for escaping the JSON string inside Trackdock's 1 MiB request limit.
+      options.sessionReplay = {
+        maxPayloadBytes: 480 * 1024,
+        ...options.sessionReplay,
+        scriptUrl: options.sessionReplay.scriptUrl || new URL('op1-replay.js', base).href,
+      };
+    }
+    return options;
+  };
+  const boot = () => {
+    ${sdk('dist/src/tracker.global.js')}
+  };
+  const q = Array.isArray(window.op?.q) ? window.op.q : null;
+  const initIdx = q ? q.findIndex((item) => item && item[0] === 'init') : -1;
+  if (initIdx >= 0) {
+    // tracker.global.js shifts q[0] as the init call, so move patched init to index 0 while preserving other queued calls.
+    const [initCall] = q.splice(initIdx, 1);
+    q.unshift(['init', patchOptions(initCall[1])]);
+    boot();
+  } else if (typeof window.op === 'function' && !document.currentScript?.getAttribute?.('data-client-id')) {
+    const pending = Array.isArray(window.op.q) ? window.op.q : [];
+    const deferred = function (...args) {
+      if (args[0] === 'init') {
+        delete window.__tdOpDeferred;
+        pending.unshift(['init', patchOptions(args[1])]);
+        window.op = Object.assign(() => {}, { q: pending });
+        boot();
+        return;
+      }
+      pending.push(args);
     };
+    deferred.q = pending;
+    window.op = deferred;
+    window.__tdOpDeferred = true;
   }
-  window.op.q.splice(0, 1, ['init', options]);
-  ${sdk('dist/src/tracker.global.js')}
-}`;
+})();`;
         this.emitFile({ type: 'asset', fileName: 'op1.js', source: license + tracker });
         this.emitFile({ type: 'asset', fileName: 'op1-replay.js', source: license + sdk('dist/src/replay.global.js') });
       },

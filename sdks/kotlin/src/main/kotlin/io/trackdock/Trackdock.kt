@@ -8,6 +8,12 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Trackdock Android/JVM client.
+ *
+ * Pass a persisted [deviceId] (for example, saved in `SharedPreferences`) so anonymous sessions,
+ * funnels, and retention remain linked across app restarts.
+ */
 class Trackdock(
     private val clientId: String,
     apiUrl: String,
@@ -30,10 +36,25 @@ class Trackdock(
     suspend fun screenView(screen: String, properties: Map<String, Any?> = emptyMap()) =
         send("track", properties, "name" to "screen_view", "path" to "/" + screen.trimStart('/'))
 
-    suspend fun identify(profileId: String, properties: Map<String, Any?> = emptyMap()) {
+    suspend fun identify(
+        profileId: String,
+        properties: Map<String, Any?> = emptyMap(),
+        email: String? = null,
+        firstName: String? = null,
+        lastName: String? = null,
+        avatar: String? = null,
+    ) {
         require(profileId.isNotBlank())
         this.profileId = profileId
-        send("identify", properties, "profileId" to profileId)
+        // Server reads top-level profile traits from payload rather than payload.properties.
+        val fields = buildList {
+            add("profileId" to profileId)
+            if (email != null) add("email" to email)
+            if (firstName != null) add("firstName" to firstName)
+            if (lastName != null) add("lastName" to lastName)
+            if (avatar != null) add("avatar" to avatar)
+        }
+        send("identify", properties, *fields.toTypedArray())
     }
 
     suspend fun alias(profileId: String) {

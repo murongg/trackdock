@@ -25,7 +25,14 @@ class TrackdockTest {
         try {
             val td = Trackdock("td_pub_demo", "http://127.0.0.1:${server.address.port}/prefix/", "synth_device")
             td.appLaunch()
-            td.identify("synth_user", mapOf("plan" to "demo"))
+            td.identify(
+                "synth_user",
+                mapOf("plan" to "demo"),
+                email = "synth@example.test",
+                firstName = "Synth",
+                lastName = "User",
+                avatar = "https://cdn.example.test/avatar.png",
+            )
             td.screenView("Editor")
             td.track("synth_event", mapOf("text" to "a\"b\n"))
             td.increment("credits")
@@ -42,6 +49,11 @@ class TrackdockTest {
             val p = batch.map { it["payload"].asJsonObject }
             assertTrue(p.all { it["source"].asString == "mobile" && it["deviceId"].asString == "synth_device" })
             assertEquals("app_launch", p[0]["name"].asString)
+            assertEquals("synth@example.test", p[1]["email"].asString)
+            assertEquals("Synth", p[1]["firstName"].asString)
+            assertEquals("User", p[1]["lastName"].asString)
+            assertEquals("https://cdn.example.test/avatar.png", p[1]["avatar"].asString)
+            assertEquals("demo", p[1]["properties"].asJsonObject["plan"].asString)
             assertEquals("synth_user", p[2]["profileId"].asString)
             assertEquals("/Editor", p[2]["path"].asString)
             assertEquals("a\"b\n", p[3]["properties"].asJsonObject["text"].asString)

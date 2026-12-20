@@ -1,4 +1,6 @@
 //! Normalize OpenPanel wire fields before the native validation and ingestion path.
+use std::time::Duration;
+
 use axum::http::HeaderMap;
 use chrono::DateTime;
 use reqwest::Url;
@@ -169,6 +171,31 @@ pub enum Request {
     Handled(Value),
 }
 
+fn group_cache_key(project: Uuid, id: &str) -> String {
+    format!("ag:{project}:{id}")
+}
+
+/// Caches `analytics_group` lookups (including misses) in `state.cache` so high-volume OpenPanel
+/// `/track` traffic with `setGroup` does not execute a synchronous metadata DB query per event.
+async fn lookup_cached_group(
+    state: &AppState,
+    project: Uuid,
+    id: &str,
+) -> TrackdockResult<Option<Value>> {
+    const GROUP_CACHE_TTL: Duration = Duration::from_secs(60);
+    let key = group_cache_key(project, id);
+    if let Ok(Some(bytes)) = state.cache.get_bytes(&key).await {
+        if let Ok(val) = serde_json::from_slice::<Option<Value>>(&bytes) {
+            return Ok(val);
+        }
+    }
+    let loaded = state.meta.analytics_group(project, id).await?;
+    if let Ok(bytes) = serde_json::to_vec(&loaded) {
+        let _ = state.cache.set_bytes(&key, bytes, GROUP_CACHE_TTL).await;
+    }
+    Ok(loaded)
+}
+
 pub async fn decode(
     state: &AppState,
     project: Uuid,
@@ -227,10 +254,19 @@ pub async fn decode(
                 if data.to_string().len() > trackdock_ingest::MAX_EVENT_BYTES {
                     return Err(invalid("group too large").into());
                 }
-                state.meta.upsert_analytics_group(project, id, data).await?;
+                state.meta.upsert_analytics_group(project, id, data.clone()).await?;
+                // Refresh cache immediately so subsequent events reflect renamed group metadata.
+                let key = group_cache_key(project, id);
+                if let Ok(bytes) = serde_json::to_vec(&Some(data)) {
+                    let _ = state
+                        .cache
+                        .set_bytes(&key, bytes, Duration::from_secs(60))
+                        .await;
+                }
                 return Ok(Request::Handled(json!({"accepted":1})));
             }
             "assign_group" => {
+                text(&p, "profileId")?;
                 p["groups"] = p["groupIds"].take();
                 if !p["groups"].is_array() {
                     return Err(invalid("groupIds").into());
@@ -304,7 +340,7 @@ pub async fn decode(
             }
             if let Some(id) = groups.first() {
                 props.insert("group_id".into(), json!(id));
-                if let Some(group) = state.meta.analytics_group(project, id).await? {
+                if let Some(group) = lookup_cached_group(state, project, id).await? {
                     props.insert("group_name".into(), group["name"].clone());
                     props.insert("group_type".into(), group["type"].clone());
                 }
@@ -318,7 +354,10 @@ pub async fn decode(
             }
             if p["source"].is_null() {
                 p["source"] = match sdk {
-                    "web" | "nextjs" | "vue" | "react" => json!("web"),
+                    "web" | "nextjs" | "vue" | "react" | "solid" | "astro" | "svelte" => {
+                        json!("web")
+                    }
+                    "electron" | "tauri" | "desktop" => json!("desktop"),
                     "node" | "python" | "java" | "ruby" | "rust" | "go" | "express" => {
                         json!("server")
                     }

@@ -75,6 +75,10 @@ impl IngestPermit<'_> {
         self.enqueue(shard_key, item, None).await
     }
 
+    // Cap HTTP wait for worker session replies so a slow DB batch flush cannot stall `/track`
+    // indefinitely; the event itself is already durably enqueued in the shard channel + WAL.
+    const SESSION_REPLY_TIMEOUT: Duration = Duration::from_millis(250);
+
     // Mutation responses must not create or extend sessions, or reset the client's active ID.
     pub async fn current_session(
         &self,
@@ -89,8 +93,11 @@ impl IngestPermit<'_> {
             .send(Command::Session(project, device.into(), now, tx))
             .await
             .map_err(|_| TrackdockError::Internal("ingest shard channel closed".into()))?;
-        rx.await
-            .map_err(|_| TrackdockError::Internal("session worker closed".into()))
+        match tokio::time::timeout(Self::SESSION_REPLY_TIMEOUT, rx).await {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(_)) => Err(TrackdockError::Internal("session worker closed".into())),
+            Err(_) => Ok(None),
+        }
     }
 
     // Only callers needing the assigned session wait for the worker. Never predict it before FIFO processing.
@@ -102,8 +109,11 @@ impl IngestPermit<'_> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.enqueue(shard_key, WorkerItem::Event(event), Some(tx))
             .await?;
-        rx.await
-            .map_err(|_| TrackdockError::Internal("session worker closed".into()))
+        match tokio::time::timeout(Self::SESSION_REPLY_TIMEOUT, rx).await {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(_)) => Err(TrackdockError::Internal("session worker closed".into())),
+            Err(_) => Ok(String::new()),
+        }
     }
 
     async fn enqueue(

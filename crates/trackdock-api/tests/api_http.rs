@@ -2650,3 +2650,76 @@ async fn openpanel_group_metadata_round_trip_is_project_scoped() {
         Some(json!({"name":"latest"}))
     );
 }
+
+#[tokio::test]
+async fn openpanel_assign_group_requires_profile_and_refreshes_cached_group_metadata() {
+    let (app, cid, pid) = setup_app().await;
+
+    // Missing profileId on assign_group must be rejected rather than creating an anonymous profile.
+    let (status, _) = op_send(
+        &app,
+        &cid,
+        json!({"type":"assign_group","payload":{"groupIds":["synth_g"]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Seed group -> emit event (populates cache) -> rename group (refreshes cache) -> next event sees new name.
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"group","payload":{"id":"synth_g","type":"company","name":"Original Co"}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"track","payload":{"name":"step_one","groups":["synth_g"]}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"group","payload":{"id":"synth_g","type":"company","name":"Renamed Co"}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"track","payload":{"name":"step_two","groups":["synth_g"]}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (_, page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(json!({"project_id":pid,"range":{"start_ms":now-60000,"end_ms":now+60000},"filters":[],"limit":10})),
+    )
+    .await;
+    let events = page["events"].as_array().unwrap();
+    let e1 = events.iter().find(|e| e["name"] == "step_one").unwrap();
+    let e2 = events.iter().find(|e| e["name"] == "step_two").unwrap();
+    assert_eq!(e1["properties"]["group_name"], "Original Co");
+    assert_eq!(e2["properties"]["group_name"], "Renamed Co");
+}

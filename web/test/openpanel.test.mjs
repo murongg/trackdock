@@ -66,3 +66,95 @@ test('waitForProfile preserves queued timestamps and local replay URLs with immu
   assert.deepEqual(scripts, ['https://events.example.test/op1-replay.js']);
   assert.equal(window.op.options.sessionReplay.maxPayloadBytes, 480 * 1024);
 });
+
+test('op1.js handles init after queued calls, deferred post-load init, and legacy data-client-id scripts', async () => {
+  const op1 = readFileSync(new URL('../dist/op1.js', import.meta.url), 'utf8');
+
+  // 1) init queued after setGlobalProperties (init is not at index 0)
+  const sentReordered = [];
+  const winReordered = {
+    location: { href: 'https://app.example.test/reordered' },
+    op: {
+      q: [
+        ['setGlobalProperties', { env: 'staging' }],
+        ['init', { clientId: 'td_pub_demo' }],
+        ['track', 'after_init'],
+      ],
+    },
+  };
+  vm.runInNewContext(op1, {
+    document: { currentScript: { src: 'https://events.example.test/op1.js' }, referrer: '' },
+    window: winReordered,
+    console,
+    URL,
+    setTimeout,
+    async fetch(url, options) {
+      sentReordered.push({ url, ...JSON.parse(options.body) });
+      return Response.json({ accepted: 1 }, { status: 202 });
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sentReordered.length, 1);
+  assert.equal(sentReordered[0].url, 'https://events.example.test/track');
+  assert.equal(sentReordered[0].payload.name, 'after_init');
+  assert.equal(sentReordered[0].payload.properties.env, 'staging');
+
+  // 2) deferred init called after op1.js loads (with prior queued call)
+  const sentDeferred = [];
+  const stub = function (...args) {
+    (stub.q = stub.q || []).push(args);
+  };
+  stub('setGlobalProperties', { tier: 'pro' });
+  const winDeferred = {
+    location: { href: 'https://app.example.test/deferred' },
+    op: stub,
+  };
+  vm.runInNewContext(op1, {
+    document: { currentScript: { src: 'https://events.example.test/op1.js', getAttribute: () => null }, referrer: '' },
+    window: winDeferred,
+    console,
+    URL,
+    setTimeout,
+    async fetch(url, options) {
+      sentDeferred.push({ url, ...JSON.parse(options.body) });
+      return Response.json({ accepted: 1 }, { status: 202 });
+    },
+  });
+  assert.equal(winDeferred.openpanel, undefined);
+  assert.equal(winDeferred.__tdOpDeferred, true);
+  winDeferred.op('init', { clientId: 'td_pub_demo' });
+  winDeferred.op('track', 'deferred_event');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(winDeferred.__tdOpDeferred, undefined);
+  assert.equal(sentDeferred.length, 1);
+  assert.equal(sentDeferred[0].url, 'https://events.example.test/track');
+  assert.equal(sentDeferred[0].payload.name, 'deferred_event');
+  assert.equal(sentDeferred[0].payload.properties.tier, 'pro');
+
+  // 3) legacy <script src="/op1.js" data-client-id="..."> leaves window.openpanel undefined for td.js fallback
+  const legacyStub = function (...args) {
+    (legacyStub.q = legacyStub.q || []).push(args);
+  };
+  const winLegacy = {
+    location: { href: 'https://app.example.test/legacy' },
+    op: legacyStub,
+  };
+  vm.runInNewContext(op1, {
+    document: {
+      currentScript: {
+        src: 'https://events.example.test/op1.js',
+        getAttribute: (name) => (name === 'data-client-id' ? 'td_pub_legacy' : null),
+      },
+      referrer: '',
+    },
+    window: winLegacy,
+    console,
+    URL,
+    setTimeout,
+    async fetch() {
+      return Response.json({ accepted: 1 }, { status: 202 });
+    },
+  });
+  assert.equal(winLegacy.openpanel, undefined);
+  assert.equal(winLegacy.__tdOpDeferred, undefined);
+});

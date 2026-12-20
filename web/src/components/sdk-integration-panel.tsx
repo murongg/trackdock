@@ -380,13 +380,23 @@ import Trackdock
 
 @MainActor
 final class Analytics {
+    // Persist deviceId in UserDefaults so sessions & retention stay linked across app launches.
+    private static let deviceId: String = {
+        let key = "trackdock.deviceId"
+        if let saved = UserDefaults.standard.string(forKey: key) { return saved }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
+
     let td = Trackdock(
         clientId: "${cid}",
-        apiUrl: URL(string: "${origin}")!
+        apiUrl: URL(string: "${origin}")!,
+        deviceId: Analytics.deviceId
     )
 
-    func onSignIn(profileId: String) async throws {
-        try await td.identify(profileId)
+    func onSignIn(profileId: String, email: String? = nil) async throws {
+        try await td.identify(profileId, email: email)
         try await td.screenView("Home")
     }
 
@@ -404,16 +414,25 @@ final class Analytics {
           code: `// settings.gradle.kts: includeBuild("../trackdock/sdks/kotlin")
 // app/build.gradle.kts: dependencies { implementation("io.trackdock:trackdock:0.1.0") }
 // AndroidManifest.xml: <uses-permission android:name="android.permission.INTERNET" />
+import android.content.Context
 import io.trackdock.Trackdock
+import java.util.UUID
 
-val td = Trackdock(clientId = "${cid}", apiUrl = "${origin}")
+fun createAnalytics(context: Context): Trackdock {
+    // Persist deviceId in SharedPreferences so sessions & retention stay linked across restarts.
+    val prefs = context.getSharedPreferences("trackdock", Context.MODE_PRIVATE)
+    val deviceId = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
+        prefs.edit().putString("device_id", it).apply()
+    }
+    return Trackdock(clientId = "${cid}", apiUrl = "${origin}", deviceId = deviceId)
+}
 
-suspend fun onSignIn(profileId: String) {
-    td.identify(profileId)
+suspend fun onSignIn(td: Trackdock, profileId: String, email: String? = null) {
+    td.identify(profileId, email = email)
     td.screenView("Home")
 }
 
-suspend fun onPurchaseConfirmed(amount: Double) {
+suspend fun onPurchaseConfirmed(td: Trackdock, amount: Double) {
     td.revenue(amount, currency = "USD")
 }`,
         },

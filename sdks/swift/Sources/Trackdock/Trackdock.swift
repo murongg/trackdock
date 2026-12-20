@@ -21,6 +21,10 @@ public final class Trackdock {
     private let osName = "iOS"
     #endif
 
+    /// Creates a Trackdock client.
+    ///
+    /// Pass a persisted `deviceId` (for example, saved in `UserDefaults`) so anonymous sessions,
+    /// funnels, and retention remain linked across app launches.
     public init(clientId: String, apiUrl: URL, deviceId: String = UUID().uuidString,
                 session: URLSession = .shared) {
         self.clientId = clientId
@@ -42,12 +46,25 @@ public final class Trackdock {
         try await send("track", ["name": "screen_view", "path": path], properties)
     }
 
-    public func identify(_ profileId: String, properties: [String: Any] = [:]) async throws {
+    public func identify(
+        _ profileId: String,
+        email: String? = nil,
+        firstName: String? = nil,
+        lastName: String? = nil,
+        avatar: String? = nil,
+        properties: [String: Any] = [:]
+    ) async throws {
         guard !profileId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw TrackdockError.invalidPayload
         }
         self.profileId = profileId
-        try await send("identify", [:], properties)
+        // Server reads top-level profile traits from payload rather than payload.properties.
+        var fields: [String: Any] = [:]
+        if let email { fields["email"] = email }
+        if let firstName { fields["firstName"] = firstName }
+        if let lastName { fields["lastName"] = lastName }
+        if let avatar { fields["avatar"] = avatar }
+        try await send("identify", fields, properties)
     }
 
     public func alias(_ profileId: String) async throws {

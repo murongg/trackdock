@@ -14,6 +14,8 @@ import {
   CardTitle,
 } from '@/components/motion/card';
 import { NumberTicker } from '@/components/motion/number-ticker';
+import { DeltaChip } from '@/components/openpanel-layout';
+import { SaasKpiStrip, type SaasKpiTile } from '@/components/saas-kpi-strip';
 import { Table } from '@/components/motion/table';
 import type { TableColumn } from '@/components/motion/table/types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
@@ -43,6 +45,7 @@ export function RevenuePage({
   onOpenProfile,
 }: RevenuePageProps) {
   const t = useT();
+  const [activeMetric, setActiveMetric] = useState<'revenue' | 'paying_users' | 'arpu' | 'aov'>('revenue');
   const [dimTab, setDimTab] = useState<'props.plan' | 'country' | 'ai_engine'>('props.plan');
   const [metrics, setMetrics] = useState<MetricsResultDto | null>(null);
   const [revTrend, setRevTrend] = useState<TrendResultDto | null>(null);
@@ -61,14 +64,14 @@ export function RevenuePage({
       const revFilter = [
         { field: { kind: 'column' as const, name: 'name' }, op: 'eq', value: '$revenue' },
       ];
-      const all = await trackdockApi.queryMetrics(clientId, dateRange, revFilter, false, signal);
+      const all = await trackdockApi.queryMetrics(clientId, dateRange, revFilter, true, signal);
       const units = Object.keys(all.revenue_by_currency);
       const unit = units.includes(selected) ? selected : units[0] ?? '';
       const filters = unit && (unit !== 'XXX' || units.length > 1)
         ? [{ field: { kind: 'column' as const, name: 'currency' }, op: 'eq', value: unit }]
         : [];
       const [mRes, tRes, chRes, dimRes, evRes] = await Promise.all([
-        units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], false, signal) : all,
+        units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], true, signal) : all,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
           bucket: range === '24h' ? 'hour' : 'day',
@@ -78,6 +81,20 @@ export function RevenuePage({
               event_name: '$revenue',
               agg: 'sum',
               agg_field: { kind: 'column', name: 'revenue' },
+              filters,
+            },
+            {
+              id: 'paying_users',
+              event_name: '$revenue',
+              agg: 'unique_users',
+              agg_field: null,
+              filters,
+            },
+            {
+              id: 'orders',
+              event_name: '$revenue',
+              agg: 'count',
+              agg_field: null,
               filters,
             },
           ],
@@ -127,24 +144,111 @@ export function RevenuePage({
     return () => controller.abort();
   }, [loadRevenue, refreshTick]);
 
-  const { categories, values } = useMemo(() => {
-    const pts = revTrend?.series[0]?.points ?? [];
+  const { categories, revVals, userVals, arpuVals, aovVals } = useMemo(() => {
+    const byId = new Map((revTrend?.series ?? []).map((s) => [s.id, s]));
+    const revPts = byId.get('revenue')?.points ?? revTrend?.series[0]?.points ?? [];
+    const uVals = (byId.get('paying_users')?.points ?? []).map((p) => p.value);
+    const oVals = (byId.get('orders')?.points ?? []).map((p) => p.value);
+    const rVals = revPts.map((p) => p.value);
     return {
-      categories: pts.map((p) => {
+      categories: revPts.map((p) => {
         const d = new Date(p.bucket_ms);
         return range === '24h'
           ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
           : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
       }),
-      values: pts.map((p) => p.value),
+      revVals: rVals,
+      userVals: uVals,
+      arpuVals: rVals.map((r, i) => ((uVals[i] ?? 0) > 0 ? Number((r / uVals[i]).toFixed(2)) : 0)),
+      aovVals: rVals.map((r, i) => ((oVals[i] ?? 0) > 0 ? Number((r / oVals[i]).toFixed(2)) : 0)),
     };
   }, [revTrend, range]);
+
+  const prev = metrics?.previous;
+  const deltaPct = (cur: number, prevVal?: number): number | null => {
+    if (prevVal === undefined || prevVal <= 0) return null;
+    return Number((((cur - prevVal) / prevVal) * 100).toFixed(1));
+  };
 
   const totalRev = metrics?.total_revenue ?? 0;
   const payingUsers = metrics?.unique_visitors ?? 0;
   const txnCount = metrics?.total_events ?? 0;
   const arpu = payingUsers > 0 ? totalRev / payingUsers : 0;
   const aov = txnCount > 0 ? totalRev / txnCount : 0;
+
+  const prevRev = prev?.total_revenue;
+  const prevUsers = prev?.unique_visitors;
+  const prevArpu = prev && prev.unique_visitors > 0 ? prev.total_revenue / prev.unique_visitors : undefined;
+  const prevAov = prev && prev.total_events > 0 ? prev.total_revenue / prev.total_events : undefined;
+
+  const refundStats = useMemo(() => {
+    let gross = 0;
+    let refunded = 0;
+    for (const r of txns) {
+      const amt = r.revenue ?? 0;
+      if (amt < 0 || Boolean(r.properties?.refund)) refunded += Math.abs(amt);
+      else gross += amt;
+    }
+    return { gross, refunded };
+  }, [txns]);
+
+  const kpiTiles: SaasKpiTile[] = [
+    {
+      key: 'revenue',
+      label: t('revenue.totalRevenue'),
+      icon: <DollarSign className="size-3 text-emerald-400" />,
+      display: <span>{money(totalRev)}</span>,
+      previousDisplay: prevRev !== undefined ? money(prevRev) : null,
+      delta: deltaPct(totalRev, prevRev),
+      color: '#10b981',
+      bars: revVals,
+      chartable: true,
+    },
+    {
+      key: 'paying_users',
+      label: t('revenue.payingCustomers'),
+      icon: <Users className="size-3 text-blue-400" />,
+      display: <NumberTicker value={payingUsers} />,
+      previousDisplay: prevUsers !== undefined ? prevUsers.toLocaleString() : null,
+      delta: deltaPct(payingUsers, prevUsers),
+      color: '#3b82f6',
+      bars: userVals,
+      chartable: true,
+    },
+    {
+      key: 'arpu',
+      label: t('revenue.arpu'),
+      icon: <TrendingUp className="size-3 text-violet-400" />,
+      display: <span>{money(arpu)}</span>,
+      previousDisplay: prevArpu !== undefined ? money(prevArpu) : null,
+      delta: deltaPct(arpu, prevArpu),
+      color: '#8b5cf6',
+      bars: arpuVals,
+      chartable: true,
+    },
+    {
+      key: 'aov',
+      label: t('revenue.aov', { count: txnCount }),
+      icon: <CreditCard className="size-3 text-cyan-400" />,
+      display: <span>{money(aov)}</span>,
+      previousDisplay: prevAov !== undefined ? money(prevAov) : null,
+      delta: deltaPct(aov, prevAov),
+      color: '#06b6d4',
+      bars: aovVals,
+      chartable: true,
+    },
+  ];
+  const activeTile = kpiTiles.find((k) => k.key === activeMetric) ?? kpiTiles[0];
+  const activeValues =
+    activeMetric === 'paying_users'
+      ? userVals
+      : activeMetric === 'arpu'
+        ? arpuVals
+        : activeMetric === 'aov'
+          ? aovVals
+          : revVals;
+  const formatActiveValue = (v: number) =>
+    activeMetric === 'paying_users' ? Math.round(v).toLocaleString() : money(v);
 
   const columns: TableColumn<EnrichedEventDto>[] = [
     {
@@ -236,73 +340,62 @@ export function RevenuePage({
           </TabsList>
         </Tabs>
       )}
-      {/* KPI Strip */}
-      <section className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        <Card size="compact">
-          <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">{t('revenue.totalRevenue')}</CardDescription>
-            <CardAction><DollarSign className="size-3.5 text-muted-foreground" /></CardAction>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-2xl font-semibold tabular-nums">
-              {money(totalRev)}
-            </div>
-          </CardContent>
-        </Card>
-        <Card size="compact">
-          <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">{t('revenue.payingCustomers')}</CardDescription>
-            <CardAction><Users className="size-3.5 text-muted-foreground" /></CardAction>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-2xl font-semibold tabular-nums">
-              <NumberTicker value={payingUsers} />
-            </div>
-          </CardContent>
-        </Card>
-        <Card size="compact">
-          <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">{t('revenue.arpu')}</CardDescription>
-            <CardAction><TrendingUp className="size-3.5 text-muted-foreground" /></CardAction>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-2xl font-semibold tabular-nums">
-              {money(arpu)}
-            </div>
-          </CardContent>
-        </Card>
-        <Card size="compact">
-          <CardHeader className="pb-1">
-            <CardDescription className="text-[11px]">{t('revenue.aov', { count: txnCount })}</CardDescription>
-            <CardAction><CreditCard className="size-3.5 text-muted-foreground" /></CardAction>
-          </CardHeader>
-          <CardContent>
-            <div className="font-mono text-2xl font-semibold tabular-nums">
-              {money(aov)}
-            </div>
-          </CardContent>
-        </Card>
-      </section>
+      {/* Interactive SaaS KPI Strip + Detail Chart */}
+      <div className="space-y-3">
+        <SaasKpiStrip
+          tiles={kpiTiles}
+          activeKey={activeMetric}
+          onSelect={(k) => setActiveMetric(k as typeof activeMetric)}
+          layoutId="revenue-kpi-active-bar"
+          columnsClassName="grid-cols-2 lg:grid-cols-4"
+        />
 
-      {/* Revenue Velocity Line Chart */}
-      <Card size="compact">
-        <CardHeader>
-          <CardTitle className="text-sm">{t('revenue.velocityTitle')}</CardTitle>
-          <CardDescription>
-            {t('revenue.velocityDesc')}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <LineChart
-            series={[{ id: 'rev', name: t('common.revenue'), color: '#3b82f6', values: values.length ? values : [0] }]}
-            categories={categories.length ? categories : ['—']}
-            variant="area"
-            curve="monotone"
-            label={t('revenue.velocityTitle')}
-            formatValue={money}
-          />
-        </CardContent>
-      </Card>
+        <Card size="compact">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: activeTile.color }}
+                  />
+                  <span>{activeTile.label}</span>
+                  <span className="font-mono font-semibold tabular-nums">{activeTile.display}</span>
+                  <DeltaChip deltaPct={activeTile.delta ?? null} />
+                </CardTitle>
+                <CardDescription className="mt-0.5">{t('revenue.velocityDesc')}</CardDescription>
+              </div>
+              {refundStats.refunded > 0 && (
+                <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <span className="text-muted-foreground">
+                    Gross {money(refundStats.gross)}
+                  </span>
+                  <span className="text-rose-400">
+                    -{money(refundStats.refunded)}
+                  </span>
+                </div>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>
+            <LineChart
+              series={[
+                {
+                  id: activeMetric,
+                  name: activeTile.label,
+                  color: activeTile.color,
+                  values: activeValues.length ? activeValues : [0],
+                },
+              ]}
+              categories={categories.length ? categories : ['—']}
+              variant="area"
+              curve="monotone"
+              label={activeTile.label}
+              formatValue={formatActiveValue}
+            />
+          </CardContent>
+        </Card>
+      </div>
 
       {/* Attribution Breakdown */}
       <section className="grid gap-4 lg:grid-cols-2">

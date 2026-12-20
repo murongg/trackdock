@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowDownRight, Filter, Plus, Save, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowDownRight, Filter, Plus, Save, Trash2, TrendingDown } from 'lucide-react';
 import { FunnelChart } from '@/components/charts/funnel-chart';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { toast } from '@/components/motion/animated-toast-stack';
 import { Button } from '@/components/motion/button/base';
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/motion/card';
 import { Input } from '@/components/motion/input';
+import { NumberTicker } from '@/components/motion/number-ticker';
 import { Table } from '@/components/motion/table';
 import type { TableColumn } from '@/components/motion/table/types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
@@ -79,6 +81,7 @@ export function FunnelsPage({
   const [result, setResult] = useState<FunnelResultDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [vizMode, setVizMode] = useState<'flow' | 'chart'>('flow');
   const [targetDash, setTargetDash] = useState<string>(dashboards[0]?.id ?? '');
 
   useEffect(() => {
@@ -180,10 +183,35 @@ export function FunnelsPage({
   };
 
   const resSteps = result?.steps ?? [];
+  const enteredUsers = resSteps[0]?.users ?? 0;
+  const completedUsers = resSteps.length > 0 ? resSteps[resSteps.length - 1].users : 0;
   const overallConversion =
-    resSteps.length >= 2 && resSteps[0].users > 0
-      ? ((resSteps[resSteps.length - 1].users / resSteps[0].users) * 100).toFixed(1)
+    resSteps.length >= 2 && enteredUsers > 0
+      ? ((completedUsers / enteredUsers) * 100).toFixed(1)
       : '0.0';
+
+  const stepMetrics = resSteps.map((s, idx) => {
+    const prevUsers = idx === 0 ? s.users : resSteps[idx - 1].users;
+    const fromPrev = idx === 0 ? 100 : prevUsers > 0 ? (s.users / prevUsers) * 100 : 0;
+    const dropped = idx === 0 ? 0 : Math.max(0, prevUsers - s.users);
+    const dropPct = idx === 0 ? 0 : prevUsers > 0 ? (dropped / prevUsers) * 100 : 0;
+    return {
+      index: idx + 1,
+      label: s.label,
+      users: s.users,
+      fromPrev,
+      dropped,
+      dropPct,
+      overall: s.conversion_rate,
+    };
+  });
+
+  const biggestDrop = stepMetrics
+    .slice(1)
+    .reduce<(typeof stepMetrics)[number] | null>(
+      (worst, cur) => (!worst || cur.dropped > worst.dropped ? cur : worst),
+      null,
+    );
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
@@ -327,32 +355,184 @@ export function FunnelsPage({
       </Card>
 
       {/* Right Visualization & Step Drop-off Table */}
-      <div className="space-y-5">
+      <div className="space-y-4">
+        {/* Top Conversion Funnel KPI Strip */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Card size="compact">
+            <CardHeader className="pb-1">
+              <CardDescription className="text-[11px]">{t('funnels.kpi.entered')}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="font-mono text-2xl font-semibold tracking-tight tabular-nums">
+                <NumberTicker value={enteredUsers} />
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+                {resSteps[0]?.label ?? '—'}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card size="compact">
+            <CardHeader className="pb-1">
+              <CardDescription className="text-[11px]">{t('funnels.col.overall')}</CardDescription>
+              <CardAction>
+                <AnimatedBadge
+                  status={Number(overallConversion) >= 20 ? 'success' : 'info'}
+                  size="sm"
+                  showIcon={false}
+                >
+                  {completedUsers.toLocaleString()} {t('common.users')}
+                </AnimatedBadge>
+              </CardAction>
+            </CardHeader>
+            <CardContent>
+              <div className="font-mono text-2xl font-semibold tracking-tight text-blue-400 tabular-nums">
+                {overallConversion}%
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+                {resSteps.length >= 2
+                  ? `${resSteps[0].label} → ${resSteps[resSteps.length - 1].label}`
+                  : '—'}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card size="compact">
+            <CardHeader className="pb-1">
+              <CardDescription className="text-[11px]">{t('funnels.kpi.biggestDrop')}</CardDescription>
+              <CardAction>
+                <TrendingDown className="size-3.5 text-rose-400" />
+              </CardAction>
+            </CardHeader>
+            <CardContent>
+              {biggestDrop && biggestDrop.dropped > 0 ? (
+                <>
+                  <div className="font-mono text-2xl font-semibold tracking-tight text-rose-400 tabular-nums">
+                    -{biggestDrop.dropPct.toFixed(1)}%
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                    #{biggestDrop.index - 1} → #{biggestDrop.index} ({biggestDrop.dropped.toLocaleString()})
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="font-mono text-2xl font-semibold tracking-tight text-muted-foreground tabular-nums">
+                    —
+                  </div>
+                  <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                    {t('funnels.kpi.noDrop')}
+                  </div>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
         <Card size="compact">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-sm">
-              {title}
-              <AnimatedBadge status="info" size="sm" showIcon={false}>
-                {t('funnels.overall', { pct: overallConversion })}
-              </AnimatedBadge>
-            </CardTitle>
-            <CardDescription className="font-mono text-[11px]">
-              range={range} · window={windowKey} · mode={order} {loading ? `· ${t('common.syncing')}` : ''}
-            </CardDescription>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  {title}
+                  <AnimatedBadge status="info" size="sm" showIcon={false}>
+                    {t('funnels.overall', { pct: overallConversion })}
+                  </AnimatedBadge>
+                </CardTitle>
+                <CardDescription className="mt-0.5 font-mono text-[11px]">
+                  range={range} · window={windowKey} · mode={order} {loading ? `· ${t('common.syncing')}` : ''}
+                </CardDescription>
+              </div>
+              <Tabs
+                value={vizMode}
+                onValueChange={(v) => setVizMode(v as 'flow' | 'chart')}
+                variant="segment"
+              >
+                <TabsList>
+                  <TabsTrigger value="flow">{t('funnels.view.flow')}</TabsTrigger>
+                  <TabsTrigger value="chart">{t('funnels.view.chart')}</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
           </CardHeader>
           <CardContent>
             {resSteps.length > 0 ? (
-              <FunnelChart
-                stages={resSteps.map((s, idx) => ({
-                  id: `f_${idx}`,
-                  label: s.label,
-                  value: s.users,
-                  color: MONO_STEEL_PALETTE[idx % MONO_STEEL_PALETTE.length],
-                }))}
-                label={title}
-                unit={t('common.users')}
-                formatValue={(v) => v.toLocaleString()}
-              />
+              vizMode === 'flow' ? (
+                <div className="space-y-1.5">
+                  {stepMetrics.map((s, idx) => {
+                    const barWidth =
+                      enteredUsers > 0 ? Math.max(4, Math.min(100, (s.users / enteredUsers) * 100)) : 4;
+                    const isBottleneck = Boolean(biggestDrop && biggestDrop.index === s.index && s.dropped > 0);
+                    return (
+                      <div key={s.index}>
+                        {idx > 0 && (
+                          <div className="my-1.5 flex items-center gap-2 pl-3 font-mono text-[11px]">
+                            <ArrowDown className="size-3 text-muted-foreground/70" />
+                            <span className="rounded border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.5 text-blue-400 tabular-nums">
+                              {s.fromPrev.toFixed(1)}% {t('funnels.kpi.retained')}
+                            </span>
+                            {s.dropped > 0 && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 tabular-nums ${
+                                  isBottleneck
+                                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-400'
+                                    : 'border-border/70 bg-muted/30 text-muted-foreground'
+                                }`}
+                              >
+                                <ArrowDownRight className="size-3" />
+                                -{s.dropped.toLocaleString()} ({s.dropPct.toFixed(1)}%)
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="rounded-md border border-border/70 bg-muted/15 p-3">
+                          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-blue-500/15 font-mono text-[10px] font-semibold text-blue-400">
+                                {s.index}
+                              </span>
+                              <span className="truncate font-medium text-foreground">{s.label}</span>
+                            </div>
+                            <div className="flex shrink-0 items-baseline gap-2.5 font-mono tabular-nums">
+                              <span className="text-sm font-semibold text-foreground">
+                                {s.users.toLocaleString()}
+                              </span>
+                              <span className="w-12 text-right text-[11px] text-muted-foreground">
+                                {s.overall.toFixed(1)}%
+                              </span>
+                            </div>
+                          </div>
+                          <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted/60">
+                            <div
+                              className="h-full rounded-full transition-all duration-500"
+                              style={{
+                                width: `${barWidth}%`,
+                                backgroundColor:
+                                  idx === 0
+                                    ? '#3b82f6'
+                                    : idx === stepMetrics.length - 1
+                                      ? '#10b981'
+                                      : '#60a5fa',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <FunnelChart
+                  stages={resSteps.map((s, idx) => ({
+                    id: `f_${idx}`,
+                    label: s.label,
+                    value: s.users,
+                    color: MONO_STEEL_PALETTE[idx % MONO_STEEL_PALETTE.length],
+                  }))}
+                  label={title}
+                  unit={t('common.users')}
+                  formatValue={(v) => v.toLocaleString()}
+                />
+              )
             ) : (
               <div className="py-12 text-center text-xs text-muted-foreground">
                 {t('funnels.noEvents')}

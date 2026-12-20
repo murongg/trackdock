@@ -4,6 +4,7 @@ import {
   ChevronDown,
   DollarSign,
   Filter,
+  GitCompareArrows,
   Globe,
   Laptop,
   Link2,
@@ -45,6 +46,7 @@ import {
   SidebarToggle,
 } from '@/components/openpanel-layout';
 import { ProjectOnboardingCard } from '@/components/project-onboarding-card';
+import { SaasKpiStrip, type SaasKpiTile } from '@/components/saas-kpi-strip';
 import {
   buildDateRange,
   toFieldRef,
@@ -127,7 +129,7 @@ function MiniSplitGauge({ bounceRate }: { bounceRate: number }) {
   const bounced = Math.max(0, Math.min(100, bounceRate));
   const engaged = Math.max(0, Number((100 - bounced).toFixed(1)));
   return (
-    <div className="mt-2.5 space-y-1">
+    <div className="mt-3 space-y-1">
       <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted/60">
         <div
           className="h-full bg-amber-500/80 transition-all duration-300"
@@ -142,32 +144,6 @@ function MiniSplitGauge({ bounceRate }: { bounceRate: number }) {
         <span>{bounced.toFixed(0)}%</span>
         <span className="text-emerald-400/90">{engaged.toFixed(0)}%</span>
       </div>
-    </div>
-  );
-}
-
-function MiniBarSpark({ values, color = '#14b8a6' }: { values: number[]; color?: string }) {
-  const slice = values.length > 0 ? values.slice(-24) : [0, 0, 0, 0, 0, 0];
-  const max = Math.max(...slice, 0.01);
-  return (
-    <div
-      className="mt-2 flex h-7 w-full items-end gap-[2px]"
-      aria-hidden="true"
-    >
-      {slice.map((v, i) => {
-        const pct = v > 0 ? Math.max(14, Math.round((v / max) * 100)) : 8;
-        return (
-          <span
-            key={i}
-            className="min-w-0 flex-1 rounded-t-[2px] transition-all duration-300"
-            style={{
-              height: `${pct}%`,
-              backgroundColor: color,
-              opacity: v > 0 ? 0.35 + (pct / 100) * 0.55 : 0.14,
-            }}
-          />
-        );
-      })}
     </div>
   );
 }
@@ -187,6 +163,7 @@ export function OverviewPage({
   const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>('visitors');
   const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
+  const [comparePeriod, setComparePeriod] = useState(false);
   const [filters, setFilters] = useState<ActiveFilter[]>([]);
   const [showAddFilter, setShowAddFilter] = useState(false);
   const [draftField, setDraftField] = useState('props.plan');
@@ -210,6 +187,7 @@ export function OverviewPage({
   });
   const [metrics, setMetrics] = useState<MetricsResultDto | null>(null);
   const [trends, setTrends] = useState<TrendResultDto | null>(null);
+  const [prevTrends, setPrevTrends] = useState<TrendResultDto | null>(null);
   const [sourceViews, setSourceViews] = useState<BreakdownRowDto[]>([]);
   const [sourceSessions, setSourceSessions] = useState<BreakdownRowDto[]>([]);
   const [pageViews, setPageViews] = useState<BreakdownRowDto[]>([]);
@@ -363,9 +341,17 @@ export function OverviewPage({
         });
       }
 
+      const prevSpanMs = dateRange.end_ms - dateRange.start_ms;
+      const prevDateRange = {
+        start_ms: dateRange.start_ms - prevSpanMs,
+        end_ms: dateRange.start_ms,
+        timezone: dateRange.timezone,
+      };
+
       const [
         liveRes,
         trendsRes,
+        prevTrendsRes,
         sourceViewsRes,
         sourceSessRes,
         pageViewsRes,
@@ -381,6 +367,13 @@ export function OverviewPage({
           bucket: interval,
           series: seriesReq,
         }, signal),
+        comparePeriod
+          ? trackdockApi.queryTrends(clientId, {
+              range: prevDateRange,
+              bucket: interval,
+              series: seriesReq,
+            }, signal)
+          : Promise.resolve(null),
         trackdockApi.queryBreakdown(clientId, {
           range: dateRange,
           dimension: sourceField,
@@ -459,6 +452,7 @@ export function OverviewPage({
       setLive(liveRes);
       setMetrics(metricsRes);
       setTrends(trendsRes);
+      setPrevTrends(prevTrendsRes);
       setSourceViews(sourceViewsRes.rows);
       setSourceSessions(sourceSessRes.rows);
       setPageViews(pageViewsRes.rows);
@@ -483,6 +477,7 @@ export function OverviewPage({
     geoTab,
     techTab,
     projectType,
+    comparePeriod,
   ]);
 
   const multiCurrency = Object.keys(metrics?.revenue_by_currency ?? {}).length > 1;
@@ -509,9 +504,10 @@ export function OverviewPage({
   const units = Object.keys(metrics?.revenue_by_currency ?? {});
   const singleUnit = units.length === 1 ? units[0] : undefined;
   const revenueLabel = [t('common.revenue'), singleUnit].filter(Boolean).join(' · ');
-  const { categories, chartSeries, kpiSeriesMap } = useMemo(() => {
+  const { categories, chartSeries, kpiSeriesMap, activePeak } = useMemo(() => {
     const sList = trends?.series ?? [];
     const byId = new Map(sList.map((s) => [s.id, s]));
+    const prevById = new Map((prevTrends?.series ?? []).map((s) => [s.id, s]));
     const basePoints = byId.get('kpi_visitors')?.points ?? sList[0]?.points ?? [];
     const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval));
 
@@ -529,42 +525,82 @@ export function OverviewPage({
       return vis > 0 ? Number((pv / vis).toFixed(2)) : 0;
     });
 
-    const primaryId =
+    const primaryValues =
       activeMetric === 'revenue'
-        ? 'kpi_revenue'
-        : activeMetric === 'pageviews'
-          ? 'kpi_pageviews'
-          : activeMetric === 'sessions'
-            ? 'kpi_sessions'
-            : 'kpi_visitors';
+        ? revenueVals
+        : activeMetric === 'pages_per_session'
+          ? pagesPerSessionVals
+          : activeMetric === 'pageviews'
+            ? pageviewsVals
+            : activeMetric === 'sessions'
+              ? sessionsVals
+              : visitorsVals;
     const primaryName =
       activeMetric === 'revenue'
         ? revenueLabel
-        : activeMetric === 'pageviews'
-          ? projectType === 'backend'
-            ? t('common.events')
-            : t('common.pageviews')
-          : activeMetric === 'sessions'
-            ? t('common.sessions')
-            : t('common.visitors');
+        : activeMetric === 'pages_per_session'
+          ? t('common.pagesPerSession')
+          : activeMetric === 'pageviews'
+            ? projectType === 'backend'
+              ? t('common.events')
+              : projectType === 'app'
+                ? t('overview.screens')
+                : t('common.pageviews')
+            : activeMetric === 'sessions'
+              ? t('common.sessions')
+              : t('common.visitors');
     const primaryColor =
       activeMetric === 'revenue'
         ? '#10b981'
-        : activeMetric === 'pageviews'
-          ? '#06b6d4'
-          : activeMetric === 'sessions'
-            ? '#8b5cf6'
-            : '#3b82f6';
+        : activeMetric === 'pages_per_session'
+          ? '#0ea5e9'
+          : activeMetric === 'pageviews'
+            ? '#06b6d4'
+            : activeMetric === 'sessions'
+              ? '#8b5cf6'
+              : '#3b82f6';
 
     const mapped: Array<{ id: string; name: string; color: string; values: number[] }> = [
       {
         id: 'primary',
         name: primaryName,
         color: primaryColor,
-        values: (byId.get(primaryId)?.points ?? []).map((p) => p.value),
+        values: primaryValues,
       },
     ];
-    if (activeMetric === 'visitors' && aiSearchVals.length > 0) {
+    if (comparePeriod && prevTrends) {
+      const prevVis = (prevById.get('kpi_visitors')?.points ?? []).map((p) => p.value);
+      const prevSess = (prevById.get('kpi_sessions')?.points ?? []).map((p) => p.value);
+      const prevPv = (prevById.get('kpi_pageviews')?.points ?? []).map((p) => p.value);
+      const prevRev = (prevById.get('kpi_revenue')?.points ?? []).map((p) => p.value);
+      const rawPrev =
+        activeMetric === 'revenue'
+          ? prevRev
+          : activeMetric === 'pages_per_session'
+            ? prevPv.map((pv, idx) => {
+                const s = prevSess[idx] ?? 0;
+                return s > 0 ? Number((pv / s).toFixed(2)) : 0;
+              })
+            : activeMetric === 'pageviews'
+              ? prevPv
+              : activeMetric === 'sessions'
+                ? prevSess
+                : prevVis;
+      if (rawPrev.length > 0 && primaryValues.length > 0) {
+        // Align previous-period buckets right-to-left with current-period categories.
+        const aligned = primaryValues.map((_, idx) => {
+          const offset = rawPrev.length - primaryValues.length + idx;
+          return offset >= 0 && offset < rawPrev.length ? rawPrev[offset] : 0;
+        });
+        mapped.push({
+          id: 'previous_period',
+          name: t('overview.previousPeriod'),
+          color: '#64748b',
+          values: aligned,
+        });
+      }
+    }
+    if (activeMetric === 'visitors' && aiSearchVals.length > 0 && !comparePeriod) {
       mapped.push({
         id: 'ai_search',
         name: t('overview.aiShare'),
@@ -596,8 +632,9 @@ export function OverviewPage({
         revenue: revenueVals,
         ai_search: aiSearchVals,
       },
+      activePeak: primaryValues.length > 0 ? Math.max(...primaryValues) : 0,
     };
-  }, [trends, interval, activeMetric, showRevenueOverlay, t, projectType, revenueLabel]);
+  }, [trends, prevTrends, comparePeriod, interval, activeMetric, showRevenueOverlay, t, projectType, revenueLabel]);
 
   const prev = metrics?.previous;
   const pagesPerSession =
@@ -722,66 +759,43 @@ export function OverviewPage({
     }
   };
 
-  const metricTiles: Array<{
-    key: MetricTabKey;
-    label: string;
-    display: React.ReactNode;
-    delta: number | null;
-    inverted?: boolean;
-    miniChart: React.ReactNode;
-  }> =
-    projectType === 'backend'
+  const prevRevDisplay =
+    singleUnit && prev?.revenue_by_currency[singleUnit] !== undefined
+      ? formatAmount(prev.revenue_by_currency[singleUnit], singleUnit)
+      : null;
+
+  const metricTiles: SaasKpiTile[] = [
+    ...(projectType === 'backend'
       ? [
           {
             key: 'visitors',
             label: t('common.visitors'),
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
+            previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.visitors.length ? kpiSeriesMap.visitors : [0, 0]}
-                label={t('common.visitors')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#3b82f6"
-              />
-            ),
+            color: '#3b82f6',
+            bars: kpiSeriesMap.visitors,
+            chartable: true,
           },
           {
             key: 'pageviews',
             label: t('common.events'),
             display: <NumberTicker value={metrics?.total_events ?? 0} />,
+            previousDisplay: prev ? prev.total_events.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.total_events ?? 0, prev?.total_events),
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.pageviews.length ? kpiSeriesMap.pageviews : [0, 0]}
-                label={t('common.events')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#06b6d4"
-              />
-            ),
+            color: '#06b6d4',
+            bars: kpiSeriesMap.pageviews,
+            chartable: true,
           },
           {
             key: 'revenue',
             label: t('common.revenue'),
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
+            previousDisplay: prevRevDisplay,
             delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.revenue.length ? kpiSeriesMap.revenue : [0, 0]}
-                label={t('common.revenue')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#10b981"
-              />
-            ),
+            color: '#10b981',
+            bars: kpiSeriesMap.revenue,
+            chartable: units.length <= 1,
           },
         ]
       : [
@@ -789,103 +803,86 @@ export function OverviewPage({
             key: 'visitors',
             label: t('common.visitors'),
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
+            previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.visitors.length ? kpiSeriesMap.visitors : [0, 0]}
-                label={t('common.visitors')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#3b82f6"
-              />
-            ),
+            color: '#3b82f6',
+            bars: kpiSeriesMap.visitors,
+            chartable: true,
           },
           {
             key: 'sessions',
             label: t('common.sessions'),
             display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
+            previousDisplay: prev ? prev.total_sessions.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.sessions.length ? kpiSeriesMap.sessions : [0, 0]}
-                label={t('common.sessions')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#8b5cf6"
-              />
-            ),
+            color: '#8b5cf6',
+            bars: kpiSeriesMap.sessions,
+            chartable: true,
           },
           {
             key: 'pageviews',
             label: projectType === 'app' ? t('overview.screens') : t('common.pageviews'),
             display: <NumberTicker value={metrics?.pageviews ?? 0} />,
+            previousDisplay: prev ? prev.pageviews.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.pageviews.length ? kpiSeriesMap.pageviews : [0, 0]}
-                label={projectType === 'app' ? t('overview.screens') : t('common.pageviews')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#06b6d4"
-              />
-            ),
+            color: '#06b6d4',
+            bars: kpiSeriesMap.pageviews,
+            chartable: true,
           },
           {
             key: 'pages_per_session',
             label: t('common.pagesPerSession'),
             display: <NumberTicker value={pagesPerSession} decimals={2} />,
+            previousDisplay: prevPagesPerSession !== undefined ? prevPagesPerSession.toFixed(2) : null,
             delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.pages_per_session.length ? kpiSeriesMap.pages_per_session : [0, 0]}
-                label={t('common.pagesPerSession')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#0ea5e9"
-              />
-            ),
+            color: '#0ea5e9',
+            bars: kpiSeriesMap.pages_per_session,
+            chartable: true,
           },
           {
             key: 'bounce_rate',
             label: t('common.bounceRate'),
             display: <NumberTicker value={Number((metrics?.bounce_rate ?? 0).toFixed(1))} decimals={1} suffix="%" />,
+            previousDisplay: prev ? `${prev.bounce_rate.toFixed(1)}%` : null,
             delta: computeDeltaPct(metrics?.bounce_rate ?? 0, prev?.bounce_rate),
             inverted: true,
-            miniChart: <MiniSplitGauge bounceRate={metrics?.bounce_rate ?? 0} />,
+            color: '#f59e0b',
+            customVisual: <MiniSplitGauge bounceRate={metrics?.bounce_rate ?? 0} />,
+            chartable: false,
           },
           {
             key: 'duration',
             label: t('common.avgDuration'),
             display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
+            previousDisplay: prev ? formatDuration(prev.avg_session_duration_ms) : null,
             delta: computeDeltaPct(metrics?.avg_session_duration_ms ?? 0, prev?.avg_session_duration_ms),
-            miniChart: <MiniBarSpark values={kpiSeriesMap.depth_per_visitor} color="#14b8a6" />,
+            color: '#14b8a6',
+            bars: kpiSeriesMap.depth_per_visitor,
+            chartable: false,
           },
           {
             key: 'revenue',
             label: t('common.revenue'),
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
+            previousDisplay: prevRevDisplay,
             delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
-            miniChart: (
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.revenue.length ? kpiSeriesMap.revenue : [0, 0]}
-                label={t('common.revenue')}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#10b981"
-              />
-            ),
+            color: '#10b981',
+            bars: kpiSeriesMap.revenue,
+            chartable: units.length <= 1,
           },
-        ];
+        ]),
+    {
+      key: 'ai_geo',
+      label: `${t('overview.aiShare')} (GEO)`,
+      icon: <Sparkles className="size-3 text-blue-400" />,
+      trailing: <ArrowRight className="size-3 text-muted-foreground transition-transform group-hover:translate-x-0.5" />,
+      display: <span>{aiSharePct}%</span>,
+      color: '#818cf8',
+      bars: kpiSeriesMap.ai_search,
+      onClick: () => onNavigate('geo'),
+    },
+  ];
+  const activeTile = metricTiles.find((m) => m.key === activeMetric) ?? metricTiles[0];
 
   return (
     <div className="min-h-full">
@@ -1046,84 +1043,60 @@ export function OverviewPage({
           </div>
         )}
 
-        {/* Hero Block: Unified 4×2 Clickable Metric Strip + Full-Width Primary Chart (`col-span-6`) */}
+        {/* Hero Block: SaaS KPI Strip (mini bar histograms + baseline deltas) + Detail Chart */}
         <div className="col-span-6 space-y-2.5">
-          <div className="grid grid-cols-2 overflow-hidden rounded-md border border-border/80 bg-card md:grid-cols-4">
-            {metricTiles.map((tile) => {
-              const selected = activeMetric === tile.key;
-              const chartable = !['pages_per_session', 'bounce_rate', 'duration'].includes(tile.key)
-                && (tile.key !== 'revenue' || units.length <= 1);
-              return (
-                <button
-                  key={tile.key}
-                  type="button"
-                  disabled={!chartable}
-                  onClick={() => setActiveMetric(tile.key)}
-                  className={cn(
-                    'relative flex cursor-pointer flex-col justify-between border-b border-r border-border/60 px-4 py-3 text-left transition-colors',
-                    selected ? 'bg-muted/45' : chartable ? 'hover:bg-muted/25' : 'cursor-default',
-                  )}
-                >
-                  {selected && (
-                    <span className="absolute inset-x-0 top-0 h-[2px] bg-blue-500" />
-                  )}
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      {tile.label}
-                    </span>
-                    <DeltaChip deltaPct={tile.delta} inverted={tile.inverted} />
-                  </div>
-                  <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums">
-                    {tile.display}
-                  </div>
-                  {tile.miniChart}
-                </button>
-              );
-            })}
+          <SaasKpiStrip
+            tiles={metricTiles}
+            activeKey={activeMetric}
+            onSelect={(key) => setActiveMetric(key as MetricTabKey)}
+            layoutId="overview-kpi-active-bar"
+            columnsClassName="grid-cols-2 md:grid-cols-4"
+          />
 
-            {/* 8th tile: AI Search (GEO) quick stat linking directly to AI & GEO */}
-            <button
-              type="button"
-              onClick={() => onNavigate('geo')}
-              className="relative flex cursor-pointer flex-col justify-between border-b border-border/60 px-4 py-3 text-left transition-colors hover:bg-muted/25"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-                  <Sparkles className="size-3 text-blue-400" />
-                  {t('overview.aiShare')} (GEO)
-                </span>
-                <ArrowRight className="size-3 text-muted-foreground" />
-              </div>
-              <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums">
-                {aiSharePct}%
-              </div>
-              <Sparkline
-                className="mt-2"
-                data={kpiSeriesMap.ai_search.length ? kpiSeriesMap.ai_search : [0, 0]}
-                label={`${t('overview.aiShare')} (GEO)`}
-                variant="area"
-                height={28}
-                strokeWidth={1.6}
-                color="#818cf8"
-              />
-            </button>
-          </div>
-
-          {/* Primary Full-Width Area Chart directly beneath the metric strip */}
+          {/* Primary Full-Width Detail Chart directly beneath the metric strip */}
           <OpWidget>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">
-                  {metricTiles.find((m) => m.key === activeMetric)?.label}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <span
+                    className="size-2 rounded-full"
+                    style={{ backgroundColor: activeTile?.color ?? '#3b82f6' }}
+                  />
+                  {activeTile?.label}
                 </span>
-                <span>·</span>
-                <span className="font-mono text-[11px]">
-                  {range} / {interval}
+                <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
+                  {activeTile?.display}
+                </span>
+                <DeltaChip deltaPct={activeTile?.delta ?? null} inverted={activeTile?.inverted} />
+                <span className="hidden text-border sm:inline">|</span>
+                <span className="font-mono text-[11px] tabular-nums">
+                  {t('overview.peak')}{' '}
+                  {activeMetric === 'revenue'
+                    ? formatAmount(activePeak, singleUnit)
+                    : activeMetric === 'pages_per_session'
+                      ? activePeak.toFixed(2)
+                      : Math.round(activePeak).toLocaleString()}
+                </span>
+                <span className="font-mono text-[11px] opacity-75">
+                  · {range} / {interval}
                 </span>
                 {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
               </div>
 
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setComparePeriod((v) => !v)}
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                    comparePeriod
+                      ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
+                      : 'border-border text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <GitCompareArrows className="size-3" />
+                  {t('overview.comparePeriod')}
+                </button>
                 {activeMetric !== 'revenue' && units.length <= 1 && (
                   <button
                     type="button"
@@ -1151,7 +1124,9 @@ export function OverviewPage({
                 formatValue={(v) =>
                   activeMetric === 'revenue'
                     ? formatAmount(v, singleUnit)
-                    : Math.round(v).toLocaleString()
+                    : activeMetric === 'pages_per_session'
+                      ? v.toFixed(2)
+                      : Math.round(v).toLocaleString()
                 }
               />
             </div>

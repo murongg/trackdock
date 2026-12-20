@@ -1169,6 +1169,7 @@ pub async fn auth_status(
         "authenticated": user.is_some(),
         "user": user,
         "orgs": orgs,
+        "oauth_providers": crate::oauth::public_providers(&state.config),
     })))
 }
 

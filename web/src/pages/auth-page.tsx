@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Building2, Lock, Mail, Radar, ShieldCheck, UserPlus } from 'lucide-react';
+import { Icon } from '@iconify/react';
+import googleIcon from '@iconify-icons/logos/google-icon';
+import githubSimpleIcon from '@iconify-icons/simple-icons/github';
+import { Building2, KeyRound, Lock, Mail, Radar, ShieldCheck, UserPlus } from 'lucide-react';
 import {
   Alert,
   AlertContent,
@@ -62,6 +65,65 @@ export function AuthPage({
   const [invitePreview, setInvitePreview] = useState<PublicInvitePreviewDto | null>(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Consume one-time OAuth fragment parameters (`#oauth_code=...` or `#oauth_error=...`) on mount.
+  useEffect(() => {
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (!rawHash) return;
+    const params = new URLSearchParams(rawHash);
+    const oauthCode = params.get('oauth_code');
+    const oauthError = params.get('oauth_error');
+    if (!oauthCode && !oauthError) return;
+
+    // Immediately scrub the fragment so one-time codes never linger in browser history.
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+
+    if (oauthError) {
+      const errorKey =
+        oauthError === 'access_denied'
+          ? 'auth.oauth.error.access_denied'
+          : oauthError === 'email_unverified'
+            ? 'auth.oauth.error.email_unverified'
+            : oauthError === 'registration_disabled'
+              ? 'auth.oauth.error.registration_disabled'
+              : oauthError === 'invite_email_mismatch'
+                ? 'auth.oauth.error.invite_email_mismatch'
+                : 'auth.oauth.error.generic';
+      setError(t(errorKey));
+      return;
+    }
+
+    if (oauthCode) {
+      let cancelled = false;
+      setSubmitting(true);
+      setError('');
+      void trackdockApi
+        .authOAuthExchange(oauthCode)
+        .then(async (res) => {
+          if (cancelled) return;
+          setStoredAuthToken(res.token);
+          await onAuthenticated(res.joined_org_id ?? res.orgs[0]?.org.id);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : t('auth.oauth.error.generic'));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setSubmitting(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, []);
+
+  const oauthProviders = authStatus?.oauth_providers ?? [];
+
+  const handleOAuthStart = (providerId: string) => {
+    const query = inviteToken ? `?invite_token=${encodeURIComponent(inviteToken)}` : '';
+    window.location.assign(`/v1/auth/oauth/${encodeURIComponent(providerId)}/start${query}`);
+  };
 
   useEffect(() => {
     if (!inviteToken) {
@@ -261,6 +323,41 @@ export function AuthPage({
               </CardHeader>
 
               <CardContent>
+                {oauthProviders.length > 0 && (
+                  <div className="mb-4 space-y-2">
+                    {oauthProviders.map((provider) => (
+                      <Button
+                        key={provider.id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="w-full justify-center gap-2"
+                        disabled={submitting}
+                        onClick={() => handleOAuthStart(provider.id)}
+                      >
+                        {provider.id === 'google' ? (
+                          <Icon icon={googleIcon} className="size-3.5 shrink-0" />
+                        ) : provider.id === 'github' ? (
+                          <Icon icon={githubSimpleIcon} className="size-3.5 shrink-0" />
+                        ) : (
+                          <KeyRound className="size-3.5 shrink-0" />
+                        )}
+                        <span>{t('auth.oauth.continueWith', { provider: provider.name })}</span>
+                      </Button>
+                    ))}
+                    <div className="relative py-1">
+                      <div className="absolute inset-0 flex items-center">
+                        <span className="w-full border-t border-border/70" />
+                      </div>
+                      <div className="relative flex justify-center text-[11px] uppercase">
+                        <span className="bg-card px-2 text-muted-foreground">
+                          {t('auth.oauth.orEmail')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <form onSubmit={handleSubmit} className="space-y-3 text-xs">
                   {mode === 'register' && (
                     <div>

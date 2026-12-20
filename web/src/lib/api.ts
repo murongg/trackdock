@@ -355,6 +355,11 @@ export interface AuthUserDto {
   created_at_ms: number;
 }
 
+export interface OAuthProviderDto {
+  id: string;
+  name: string;
+}
+
 export interface AuthStatusDto {
   has_owner: boolean;
   require_auth: boolean;
@@ -363,6 +368,7 @@ export interface AuthStatusDto {
   authenticated: boolean;
   user: AuthUserDto | null;
   orgs: OrgMembershipDto[];
+  oauth_providers?: OAuthProviderDto[];
 }
 
 export const AUTH_TOKEN_KEY = 'td_auth_token';
@@ -888,6 +894,17 @@ export const trackdockApi = {
         body: JSON.stringify({ email, password }),
       },
     ),
+
+  authOAuthExchange: (code: string) =>
+    apiFetch<{
+      user: AuthUserDto;
+      token: string;
+      orgs: OrgMembershipDto[];
+      joined_org_id?: string | null;
+    }>('/v1/auth/oauth/exchange', '', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    }),
 
   listOrgs: () => apiFetch<{ orgs: OrgMembershipDto[] }>('/v1/orgs', ''),
 

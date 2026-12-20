@@ -48,6 +48,36 @@ pub enum StorageBackend {
     S3 { url: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthProviderConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: Option<String>,
+    pub auth_url: Option<String>,
+    pub token_url: Option<String>,
+    pub userinfo_url: Option<String>,
+    pub emails_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OidcProviderConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub display_name: String,
+    pub scopes: String,
+    pub redirect_uri: Option<String>,
+    pub trust_unverified_email: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OAuthConfig {
+    pub public_url: Option<String>,
+    pub google: Option<OAuthProviderConfig>,
+    pub github: Option<OAuthProviderConfig>,
+    pub oidc: Option<OidcProviderConfig>,
+}
+
 #[derive(Debug, Clone)]
 pub struct TrackdockConfig {
     pub bind_addr: String,
@@ -70,6 +100,8 @@ pub struct TrackdockConfig {
     /// When true, trust reverse-proxy headers (`cf-connecting-ip`, `x-forwarded-for`, `cf-ipcountry`).
     /// Leave false for direct internet exposure so clients cannot spoof IP/country headers.
     pub trust_proxy: bool,
+    /// Optional OAuth2 / OIDC social & SSO login providers (Google, GitHub, generic OIDC).
+    pub oauth: OAuthConfig,
 }
 
 impl TrackdockConfig {
@@ -187,6 +219,118 @@ impl TrackdockConfig {
         let geoip_db_path = lookup("TRACKDOCK_GEOIP_DB").map(PathBuf::from);
         let trust_proxy = parse_bool("TRACKDOCK_TRUST_PROXY", None, false);
 
+        let get_alias = |primary: &str, alias: Option<&str>| -> Option<String> {
+            lookup(primary)
+                .or_else(|| alias.and_then(&lookup))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+
+        let public_url = get_alias("TRACKDOCK_PUBLIC_URL", Some("DASHBOARD_URL"))
+            .map(|u| u.trim_end_matches('/').to_string());
+        if let Some(ref url) = public_url {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(TrackdockError::InvalidInput(
+                    "TRACKDOCK_PUBLIC_URL must start with http:// or https://".into(),
+                ));
+            }
+        }
+
+        let parse_oauth_provider = |name: &str,
+                                    id_key: &str,
+                                    id_alias: &str,
+                                    sec_key: &str,
+                                    sec_alias: &str,
+                                    redir_key: &str,
+                                    redir_alias: &str,
+                                    auth_key: &str,
+                                    token_key: &str,
+                                    userinfo_key: &str,
+                                    emails_key: Option<&str>|
+         -> TrackdockResult<Option<OAuthProviderConfig>> {
+            let client_id = get_alias(id_key, Some(id_alias));
+            let client_secret = get_alias(sec_key, Some(sec_alias));
+            match (client_id, client_secret) {
+                (None, None) => Ok(None),
+                (Some(client_id), Some(client_secret)) => Ok(Some(OAuthProviderConfig {
+                    client_id,
+                    client_secret,
+                    redirect_uri: get_alias(redir_key, Some(redir_alias)),
+                    auth_url: lookup(auth_key),
+                    token_url: lookup(token_key),
+                    userinfo_url: lookup(userinfo_key),
+                    emails_url: emails_key.and_then(&lookup),
+                })),
+                _ => Err(TrackdockError::InvalidInput(format!(
+                    "{name} OAuth requires both {id_key} and {sec_key}"
+                ))),
+            }
+        };
+
+        let google = parse_oauth_provider(
+            "Google",
+            "TRACKDOCK_OAUTH_GOOGLE_CLIENT_ID",
+            "GOOGLE_CLIENT_ID",
+            "TRACKDOCK_OAUTH_GOOGLE_CLIENT_SECRET",
+            "GOOGLE_CLIENT_SECRET",
+            "TRACKDOCK_OAUTH_GOOGLE_REDIRECT_URI",
+            "GOOGLE_REDIRECT_URI",
+            "TRACKDOCK_OAUTH_GOOGLE_AUTH_URL",
+            "TRACKDOCK_OAUTH_GOOGLE_TOKEN_URL",
+            "TRACKDOCK_OAUTH_GOOGLE_USERINFO_URL",
+            None,
+        )?;
+        let github = parse_oauth_provider(
+            "GitHub",
+            "TRACKDOCK_OAUTH_GITHUB_CLIENT_ID",
+            "GITHUB_CLIENT_ID",
+            "TRACKDOCK_OAUTH_GITHUB_CLIENT_SECRET",
+            "GITHUB_CLIENT_SECRET",
+            "TRACKDOCK_OAUTH_GITHUB_REDIRECT_URI",
+            "GITHUB_REDIRECT_URI",
+            "TRACKDOCK_OAUTH_GITHUB_AUTH_URL",
+            "TRACKDOCK_OAUTH_GITHUB_TOKEN_URL",
+            "TRACKDOCK_OAUTH_GITHUB_USERINFO_URL",
+            Some("TRACKDOCK_OAUTH_GITHUB_EMAILS_URL"),
+        )?;
+
+        let oidc_issuer = lookup("TRACKDOCK_OIDC_ISSUER").map(|u| u.trim_end_matches('/').to_string());
+        let oidc_id = lookup("TRACKDOCK_OIDC_CLIENT_ID");
+        let oidc_secret = lookup("TRACKDOCK_OIDC_CLIENT_SECRET");
+        let oidc = match (oidc_issuer, oidc_id, oidc_secret) {
+            (None, None, None) => None,
+            (Some(issuer), Some(client_id), Some(client_secret)) => {
+                if !issuer.starts_with("http://") && !issuer.starts_with("https://") {
+                    return Err(TrackdockError::InvalidInput(
+                        "TRACKDOCK_OIDC_ISSUER must start with http:// or https://".into(),
+                    ));
+                }
+                Some(OidcProviderConfig {
+                    issuer,
+                    client_id,
+                    client_secret,
+                    display_name: lookup("TRACKDOCK_OIDC_DISPLAY_NAME")
+                        .unwrap_or_else(|| "SSO".to_string()),
+                    scopes: lookup("TRACKDOCK_OIDC_SCOPES")
+                        .unwrap_or_else(|| "openid email profile".to_string()),
+                    redirect_uri: lookup("TRACKDOCK_OIDC_REDIRECT_URI"),
+                    trust_unverified_email: parse_bool("TRACKDOCK_OIDC_TRUST_EMAIL", None, false),
+                })
+            }
+            _ => {
+                return Err(TrackdockError::InvalidInput(
+                    "Generic OIDC requires TRACKDOCK_OIDC_ISSUER, TRACKDOCK_OIDC_CLIENT_ID, and TRACKDOCK_OIDC_CLIENT_SECRET".into(),
+                ));
+            }
+        };
+
+        let oauth = OAuthConfig {
+            public_url,
+            google,
+            github,
+            oidc,
+        };
+
         Ok(Self {
             bind_addr,
             data_dir,
@@ -202,6 +346,7 @@ impl TrackdockConfig {
             require_auth,
             geoip_db_path,
             trust_proxy,
+            oauth,
         })
     }
 
@@ -299,5 +444,41 @@ mod tests {
         let topo = cfg.topology_summary();
         assert_eq!(topo.meta, "postgres");
         assert_eq!(topo.events, "postgres");
+    }
+
+    #[test]
+    fn parses_oauth_providers_with_openpanel_aliases_and_oidc() {
+        let map = HashMap::from([
+            ("DASHBOARD_URL", "https://analytics.example.test/".to_string()),
+            ("GOOGLE_CLIENT_ID", "g_cid".to_string()),
+            ("GOOGLE_CLIENT_SECRET", "g_sec".to_string()),
+            ("TRACKDOCK_OAUTH_GITHUB_CLIENT_ID", "gh_cid".to_string()),
+            ("TRACKDOCK_OAUTH_GITHUB_CLIENT_SECRET", "gh_sec".to_string()),
+            ("TRACKDOCK_OIDC_ISSUER", "https://sso.example.test/realms/main/".to_string()),
+            ("TRACKDOCK_OIDC_CLIENT_ID", "oidc_cid".to_string()),
+            ("TRACKDOCK_OIDC_CLIENT_SECRET", "oidc_sec".to_string()),
+            ("TRACKDOCK_OIDC_DISPLAY_NAME", "Authentik".to_string()),
+        ]);
+        let cfg = TrackdockConfig::from_lookup(|k| map.get(k).cloned()).unwrap();
+        assert_eq!(cfg.oauth.public_url.as_deref(), Some("https://analytics.example.test"));
+        assert_eq!(cfg.oauth.google.as_ref().unwrap().client_id, "g_cid");
+        assert_eq!(cfg.oauth.github.as_ref().unwrap().client_id, "gh_cid");
+        let oidc = cfg.oauth.oidc.as_ref().unwrap();
+        assert_eq!(oidc.issuer, "https://sso.example.test/realms/main");
+        assert_eq!(oidc.display_name, "Authentik");
+        assert!(!oidc.trust_unverified_email);
+    }
+
+    #[test]
+    fn rejects_partial_oauth_or_invalid_oidc_issuer() {
+        let partial = HashMap::from([("GOOGLE_CLIENT_ID", "only_id".to_string())]);
+        assert!(TrackdockConfig::from_lookup(|k| partial.get(k).cloned()).is_err());
+
+        let bad_oidc = HashMap::from([
+            ("TRACKDOCK_OIDC_ISSUER", "ftp://invalid.example.test".to_string()),
+            ("TRACKDOCK_OIDC_CLIENT_ID", "cid".to_string()),
+            ("TRACKDOCK_OIDC_CLIENT_SECRET", "sec".to_string()),
+        ]);
+        assert!(TrackdockConfig::from_lookup(|k| bad_oidc.get(k).cloned()).is_err());
     }
 }

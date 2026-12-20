@@ -136,6 +136,13 @@ export const frApp: AppDictionary = {
   'auth.inviteAccepted': 'Cette invitation a déjà été acceptée.',
   'auth.inviteExpired': 'Cette invitation a expiré. Demandez un nouveau lien à un administrateur.',
   'auth.invitedEmail': 'E-mail invité : {email}',
+  'auth.oauth.continueWith': 'Continuer avec {provider}',
+  'auth.oauth.orEmail': 'ou continuer par e-mail',
+  'auth.oauth.error.access_denied': "La connexion a été annulée auprès du fournisseur d'identité.",
+  'auth.oauth.error.email_unverified': "Le fournisseur d'identité n'a pas renvoyé d'adresse e-mail vérifiée.",
+  'auth.oauth.error.registration_disabled': "L'inscription publique est désactivée. Demandez un lien d'invitation à un administrateur.",
+  'auth.oauth.error.invite_email_mismatch': "L'adresse e-mail du compte OAuth doit correspondre à l'adresse invitée.",
+  'auth.oauth.error.generic': "L'authentification unique a échoué. Veuillez réessayer ou contacter votre administrateur.",
 
   'share.dashboardFields': 'Le lien affiche le nom du projet, le titre et la description du tableau et les noms et types de graphiques. Les mesures et requêtes restent privées.',
   'share.invalidPassword': 'Mot de passe incorrect. Réessayez.',

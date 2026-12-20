@@ -136,6 +136,13 @@ export const deApp: AppDictionary = {
   'auth.inviteAccepted': 'Diese Einladung wurde bereits angenommen.',
   'auth.inviteExpired': 'Diese Einladung ist abgelaufen. Bitte einen Administrator um einen neuen Link.',
   'auth.invitedEmail': 'Eingeladene E-Mail: {email}',
+  'auth.oauth.continueWith': 'Mit {provider} fortfahren',
+  'auth.oauth.orEmail': 'oder mit E-Mail fortfahren',
+  'auth.oauth.error.access_denied': 'Die Anmeldung beim Identitätsanbieter wurde abgebrochen.',
+  'auth.oauth.error.email_unverified': 'Der Identitätsanbieter hat keine verifizierte E-Mail-Adresse zurückgegeben.',
+  'auth.oauth.error.registration_disabled': 'Die öffentliche Registrierung ist deaktiviert. Bitte einen Administrator um einen Einladungslink.',
+  'auth.oauth.error.invite_email_mismatch': 'Die E-Mail-Adresse des OAuth-Kontos muss mit der eingeladenen E-Mail übereinstimmen.',
+  'auth.oauth.error.generic': 'Single Sign-On ist fehlgeschlagen. Bitte erneut versuchen oder Administrator kontaktieren.',
 
   'share.dashboardFields': 'Der Link zeigt Projektname, Dashboard-Titel und Beschreibung sowie Diagrammnamen und -typen. Kennzahlen und Abfragen bleiben privat.',
   'share.invalidPassword': 'Falsches Passwort. Bitte erneut versuchen.',

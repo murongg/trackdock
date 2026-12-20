@@ -301,6 +301,32 @@ For the [script tag](https://openpanel.dev/docs/sdks/script), keep the existing 
 
 This compatibility layer covers ingestion. Trackdock uses its own queries and dashboards. Rebuild the dashboard before building the server to include both OpenPanel scripts.
 
+## Social Login & OIDC SSO
+
+Email + password login is enabled by default. Configure any combination of the following environment variables to automatically display **GitHub**, **Google**, or generic **OIDC SSO** (Authentik, Authelia, Pocket ID, Keycloak, Okta, etc.) buttons on `/login` — with PKCE (`S256`), double-submit `state` CSRF protection, verified-email enforcement, and zero extra Node/Auth runtime processes:
+
+```env
+# Public base URL used to build OAuth callback URLs (alias: DASHBOARD_URL)
+TRACKDOCK_PUBLIC_URL=https://analytics.example.com
+
+# GitHub OAuth (callback: ${TRACKDOCK_PUBLIC_URL}/v1/auth/oauth/github/callback)
+# OpenPanel aliases GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET are also supported
+TRACKDOCK_OAUTH_GITHUB_CLIENT_ID=...
+TRACKDOCK_OAUTH_GITHUB_CLIENT_SECRET=...
+
+# Google OAuth (callback: ${TRACKDOCK_PUBLIC_URL}/v1/auth/oauth/google/callback)
+# OpenPanel aliases GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are also supported
+TRACKDOCK_OAUTH_GOOGLE_CLIENT_ID=...
+TRACKDOCK_OAUTH_GOOGLE_CLIENT_SECRET=...
+
+# Generic OIDC SSO (auto-discovers /.well-known/openid-configuration)
+# Callback: ${TRACKDOCK_PUBLIC_URL}/v1/auth/oauth/oidc/callback
+TRACKDOCK_OIDC_ISSUER=https://auth.example.com/application/o/trackdock
+TRACKDOCK_OIDC_CLIENT_ID=...
+TRACKDOCK_OIDC_CLIENT_SECRET=...
+TRACKDOCK_OIDC_DISPLAY_NAME=Company SSO
+```
+
 ## Documentation & Specifications
 
 - [`AGENTS.md`](./AGENTS.md) — Engineering contract, workspace map, SQL/security invariants & verification commands

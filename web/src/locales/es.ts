@@ -136,6 +136,13 @@ export const esApp: AppDictionary = {
   'auth.inviteAccepted': 'Esta invitación ya ha sido aceptada.',
   'auth.inviteExpired': 'Esta invitación ha expirado. Solicita un nuevo enlace a un administrador.',
   'auth.invitedEmail': 'Correo invitado: {email}',
+  'auth.oauth.continueWith': 'Continuar con {provider}',
+  'auth.oauth.orEmail': 'o continuar con correo',
+  'auth.oauth.error.access_denied': 'El inicio de sesión se canceló en el proveedor de identidad.',
+  'auth.oauth.error.email_unverified': 'Tu proveedor de identidad no devolvió un correo verificado.',
+  'auth.oauth.error.registration_disabled': 'El registro público está desactivado. Pide un enlace de invitación a un administrador.',
+  'auth.oauth.error.invite_email_mismatch': 'El correo de la cuenta OAuth debe coincidir con el correo invitado.',
+  'auth.oauth.error.generic': 'Falló el inicio de sesión único. Inténtalo de nuevo o contacta a tu administrador.',
 
   'share.dashboardFields': 'El enlace muestra el nombre del proyecto, el título y la descripción del panel y los nombres y tipos de gráficos. Las métricas y consultas son privadas.',
   'share.invalidPassword': 'Contraseña incorrecta. Inténtalo de nuevo.',

@@ -1,6 +1,7 @@
 mod auth;
 pub mod cache;
 pub mod mcp;
+mod oauth;
 mod openpanel;
 pub mod realtime;
 mod routes_platform;
@@ -77,6 +78,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/auth/status", get(routes_platform::auth_status))
         .route("/v1/auth/register", post(routes_platform::auth_register))
         .route("/v1/auth/login", post(routes_platform::auth_login))
+        .route("/v1/auth/oauth/{provider}/start", get(oauth::start))
+        .route("/v1/auth/oauth/{provider}/callback", get(oauth::callback))
+        .route("/v1/auth/oauth/exchange", post(oauth::exchange))
         .route(
             "/v1/orgs",
             get(routes_platform::list_orgs).post(routes_platform::create_org),

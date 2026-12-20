@@ -136,6 +136,13 @@ export const koApp: AppDictionary = {
   'auth.inviteAccepted': '이 초대는 이미 수락되었습니다.',
   'auth.inviteExpired': '이 초대는 만료되었습니다. 관리자에게 새 링크를 요청하세요.',
   'auth.invitedEmail': '초대 이메일: {email}',
+  'auth.oauth.continueWith': '{provider}로 계속하기',
+  'auth.oauth.orEmail': '또는 이메일로 계속하기',
+  'auth.oauth.error.access_denied': 'ID 공급자에서 로그인이 취소되었습니다.',
+  'auth.oauth.error.email_unverified': 'ID 공급자가 인증된 이메일 주소를 반환하지 않았습니다.',
+  'auth.oauth.error.registration_disabled': '공개 가입이 비활성화되어 있습니다. 조직 관리자에게 초대 링크를 요청하세요.',
+  'auth.oauth.error.invite_email_mismatch': 'OAuth 계정 이메일은 초대된 이메일 주소와 일치해야 합니다.',
+  'auth.oauth.error.generic': '싱글 사인온에 실패했습니다. 다시 시도하거나 관리자에게 문의하세요.',
 
   'share.dashboardFields': '프로젝트 이름, 대시보드 제목과 설명, 차트 이름과 유형이 공개됩니다. 지표와 쿼리는 비공개입니다.',
   'share.invalidPassword': '비밀번호가 잘못되었습니다. 다시 시도하세요.',

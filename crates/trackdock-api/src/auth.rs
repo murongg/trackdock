@@ -369,6 +369,9 @@ pub(crate) fn hash_password(password: &str) -> String {
 }
 
 pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with("oauth-disabled:") {
+        return false;
+    }
     let Some(params) = stored.strip_prefix("pbkdf2-sha256:") else {
         return verify_secret(password, stored);
     };

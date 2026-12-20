@@ -6,7 +6,8 @@ pub mod query;
 pub mod slug;
 
 pub use config::{
-    CacheBackend, EventBackend, MetaBackend, QueueBackend, RunMode, StorageBackend, TrackdockConfig,
+    CacheBackend, EventBackend, MetaBackend, OAuthConfig, OAuthProviderConfig, OidcProviderConfig,
+    QueueBackend, RunMode, StorageBackend, TrackdockConfig,
 };
 pub use error::{TrackdockError, TrackdockResult};
 pub use model::*;

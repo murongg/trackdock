@@ -140,6 +140,13 @@ export const enApp = {
   'auth.inviteAccepted': 'This invitation has already been accepted.',
   'auth.inviteExpired': 'This invitation has expired. Ask an organization admin for a new link.',
   'auth.invitedEmail': 'Invited email: {email}',
+  'auth.oauth.continueWith': 'Continue with {provider}',
+  'auth.oauth.orEmail': 'or continue with email',
+  'auth.oauth.error.access_denied': 'Sign-in was canceled at the identity provider.',
+  'auth.oauth.error.email_unverified': 'Your identity provider did not return a verified email address.',
+  'auth.oauth.error.registration_disabled': 'Public registration is disabled. Ask an organization admin for an invitation link.',
+  'auth.oauth.error.invite_email_mismatch': 'The OAuth account email must match the invited email address.',
+  'auth.oauth.error.generic': 'Single sign-on failed. Please try again or contact your administrator.',
 
   // Public Share
   'share.dashboardFields': 'The link shows the project name, dashboard title and description, and chart names and types. Metrics and queries stay private.',

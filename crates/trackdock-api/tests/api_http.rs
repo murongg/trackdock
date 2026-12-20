@@ -2723,3 +2723,494 @@ async fn openpanel_assign_group_requires_profile_and_refreshes_cached_group_meta
     assert_eq!(e1["properties"]["group_name"], "Original Co");
     assert_eq!(e2["properties"]["group_name"], "Renamed Co");
 }
+
+#[tokio::test]
+async fn oauth_google_github_and_oidc_login_security_and_invites() {
+    use axum::routing::{get, post};
+    use std::collections::HashMap;
+
+    // Spin up a local mock OAuth2 / OIDC Identity Provider for hermetic end-to-end testing.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let idp_addr = listener.local_addr().unwrap();
+    let idp_base = format!("http://{idp_addr}");
+    let idp_base_clone = idp_base.clone();
+
+    let idp_router = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let base = idp_base_clone.clone();
+                async move {
+                    axum::Json(json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/oidc/authorize"),
+                        "token_endpoint": format!("{base}/token"),
+                        "userinfo_endpoint": format!("{base}/oidc/userinfo"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(|body: String| async move {
+                // Ensure PKCE code_verifier is always included in token exchange.
+                assert!(
+                    body.contains("code_verifier=") && body.contains("grant_type=authorization_code"),
+                    "missing PKCE fields in token exchange body: {body}"
+                );
+                let code = body
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("code="))
+                    .unwrap_or("unknown");
+                axum::Json(json!({
+                    "access_token": format!("tok_{code}"),
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/google/userinfo",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                match auth {
+                    "Bearer tok_google_owner" => axum::Json(json!({
+                        "email": "owner@example.test",
+                        "email_verified": true,
+                        "name": "Owner Synth"
+                    })),
+                    _ => axum::Json(json!({
+                        "email": "unverified@example.test",
+                        "email_verified": false,
+                        "name": "Bad"
+                    })),
+                }
+            }),
+        )
+        .route(
+            "/github/user",
+            get(|| async move {
+                axum::Json(json!({
+                    "login": "synth_gh",
+                    "name": "GitHub Invitee",
+                    "email": null
+                }))
+            }),
+        )
+        .route(
+            "/github/emails",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                match auth {
+                    "Bearer tok_gh_unverified" => axum::Json(json!([
+                        { "email": "ghost@example.test", "primary": true, "verified": false }
+                    ])),
+                    "Bearer tok_gh_stranger" => axum::Json(json!([
+                        { "email": "stranger@example.test", "primary": true, "verified": true }
+                    ])),
+                    "Bearer tok_gh_invitee" => axum::Json(json!([
+                        { "email": "old@example.test", "primary": false, "verified": false },
+                        { "email": "invitee@example.test", "primary": true, "verified": true }
+                    ])),
+                    _ => axum::Json(json!([])),
+                }
+            }),
+        )
+        .route(
+            "/oidc/userinfo",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth == "Bearer tok_oidc_owner" {
+                    axum::Json(json!({
+                        "email": "owner@example.test",
+                        "email_verified": true,
+                        "preferred_username": "owner_sso"
+                    }))
+                } else {
+                    axum::Json(json!({
+                        "email": "owner@example.test"
+                    }))
+                }
+            }),
+        );
+
+    let idp_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, idp_router).await;
+    });
+
+    let env_map = HashMap::from([
+        ("TRACKDOCK_REQUIRE_AUTH", "true".to_string()),
+        ("TRACKDOCK_ALLOW_REGISTRATION", "false".to_string()),
+        ("TRACKDOCK_PUBLIC_URL", "https://analytics.example.test".to_string()),
+        ("GOOGLE_CLIENT_ID", "g_cid".to_string()),
+        ("GOOGLE_CLIENT_SECRET", "g_sec".to_string()),
+        ("TRACKDOCK_OAUTH_GOOGLE_AUTH_URL", format!("{idp_base}/google/authorize")),
+        ("TRACKDOCK_OAUTH_GOOGLE_TOKEN_URL", format!("{idp_base}/token")),
+        ("TRACKDOCK_OAUTH_GOOGLE_USERINFO_URL", format!("{idp_base}/google/userinfo")),
+        ("GITHUB_CLIENT_ID", "gh_cid".to_string()),
+        ("GITHUB_CLIENT_SECRET", "gh_sec".to_string()),
+        ("TRACKDOCK_OAUTH_GITHUB_AUTH_URL", format!("{idp_base}/github/authorize")),
+        ("TRACKDOCK_OAUTH_GITHUB_TOKEN_URL", format!("{idp_base}/token")),
+        ("TRACKDOCK_OAUTH_GITHUB_USERINFO_URL", format!("{idp_base}/github/user")),
+        ("TRACKDOCK_OAUTH_GITHUB_EMAILS_URL", format!("{idp_base}/github/emails")),
+        ("TRACKDOCK_OIDC_ISSUER", idp_base.clone()),
+        ("TRACKDOCK_OIDC_CLIENT_ID", "oidc_cid".to_string()),
+        ("TRACKDOCK_OIDC_CLIENT_SECRET", "oidc_sec".to_string()),
+        ("TRACKDOCK_OIDC_DISPLAY_NAME", "SynthSSO".to_string()),
+    ]);
+    let config = TrackdockConfig::from_lookup(|k| env_map.get(k).cloned()).unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().await.unwrap());
+    let _ = store.ensure_default_project().await.unwrap();
+    let dispatcher = ShardedIngestDispatcher::spawn_with_meta(
+        store.clone(),
+        Some(store.clone()),
+        2,
+        128,
+        50,
+        Duration::from_millis(25),
+    );
+    let cache = trackdock_api::cache::build_cache(&config.cache);
+    let realtime = trackdock_api::realtime::build_realtime_broker(&config.queue, &dispatcher).await;
+    let auth_secret =
+        trackdock_api::resolve_or_create_auth_secret(&(store.clone() as Arc<dyn MetadataStore>))
+            .await
+            .unwrap();
+    let app = build_router(AppState {
+        config: Arc::new(config),
+        meta: store.clone(),
+        events: store,
+        dispatcher,
+        geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        cache,
+        realtime,
+        auth_secret,
+    });
+
+    // 1. `/v1/auth/status` advertises all 3 configured providers without exposing secrets.
+    let status_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/v1/auth/status").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status_body: Value = serde_json::from_slice(
+        &status_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        status_body["oauth_providers"],
+        json!([
+            { "id": "github", "name": "GitHub" },
+            { "id": "google", "name": "Google" },
+            { "id": "oidc", "name": "SynthSSO" }
+        ])
+    );
+
+    // Helper to invoke `/start` and extract (state, cookie, authorize_location).
+    async fn start_oauth(
+        app: axum::Router,
+        provider: &str,
+        invite: Option<&str>,
+    ) -> (String, String, String) {
+        let uri = match invite {
+            Some(tok) => format!("/v1/auth/oauth/{provider}/start?invite_token={tok}"),
+            None => format!("/v1/auth/oauth/{provider}/start"),
+        };
+        let resp = app
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        let loc = resp
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let set_cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("Secure"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+        let parsed = reqwest::Url::parse(&loc).unwrap();
+        let state_val = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+        assert!(parsed
+            .query_pairs()
+            .any(|(k, v)| k == "code_challenge_method" && v == "S256"));
+        (state_val, cookie_pair, loc)
+    }
+
+    // 2. Login CSRF check: mismatched cookie is rejected without consuming valid state.
+    let (state_val, cookie_pair, _) = start_oauth(app.clone(), "google", None).await;
+    let csrf_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/v1/auth/oauth/google/callback?code=google_owner&state={state_val}"
+                ))
+                .header(header::COOKIE, "td_oauth_state=forged_state")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csrf_resp.status(), StatusCode::FOUND);
+    assert_eq!(
+        csrf_resp.headers().get(header::LOCATION).unwrap(),
+        "/login#oauth_error=invalid_state"
+    );
+
+    // 3. Google OAuth claims first Owner, issues one-time exchange code, and rejects code replay.
+    let cb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/v1/auth/oauth/google/callback?code=google_owner&state={state_val}"
+                ))
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cb_resp.status(), StatusCode::FOUND);
+    let cb_loc = cb_resp
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let exchange_code = cb_loc
+        .strip_prefix("/login#oauth_code=")
+        .expect("expected fragment oauth_code")
+        .to_string();
+
+    let ex_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/oauth/exchange")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "code": exchange_code })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ex_resp.status(), StatusCode::OK);
+    let ex_body: Value = serde_json::from_slice(
+        &ex_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(ex_body["user"]["email"], "owner@example.test");
+    let owner_token = ex_body["token"].as_str().unwrap().to_string();
+    let owner_org_id = ex_body["orgs"][0]["org"]["id"].as_str().unwrap().to_string();
+
+    // Replay of one-time exchange code must be rejected.
+    let replay_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/oauth/exchange")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "code": exchange_code })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Password login on an OAuth-provisioned account must never succeed.
+    let pw_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "owner@example.test",
+                        "password": "any-password-attempt"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pw_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. GitHub OAuth rejects unverified email and rejects uninvited user when registration disabled.
+    for (gh_code, expected_err) in [
+        ("gh_unverified", "email_unverified"),
+        ("gh_stranger", "registration_disabled"),
+    ] {
+        let (st, ck, _) = start_oauth(app.clone(), "github", None).await;
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/v1/auth/oauth/github/callback?code={gh_code}&state={st}"
+                    ))
+                    .header(header::COOKIE, &ck)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.headers().get(header::LOCATION).unwrap(),
+            &format!("/login#oauth_error={expected_err}")
+        );
+    }
+
+    // 5. GitHub OAuth with valid org invite registers the invited user and joins the org.
+    let inv_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/v1/orgs/{owner_org_id}/invites"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "invitee@example.test",
+                        "role": "write"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inv_resp.status(), StatusCode::CREATED);
+    let inv_body: Value = serde_json::from_slice(
+        &inv_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let invite_token = inv_body["token"].as_str().unwrap().to_string();
+
+    let (st_inv, ck_inv, _) = start_oauth(app.clone(), "github", Some(&invite_token)).await;
+    let gh_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/v1/auth/oauth/github/callback?code=gh_invitee&state={st_inv}"
+                ))
+                .header(header::COOKIE, &ck_inv)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let gh_code = gh_ok
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("/login#oauth_code=")
+        .unwrap()
+        .to_string();
+    let gh_ex = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/oauth/exchange")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "code": gh_code })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gh_ex.status(), StatusCode::OK);
+    let gh_ex_body: Value = serde_json::from_slice(
+        &gh_ex.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(gh_ex_body["user"]["email"], "invitee@example.test");
+    assert_eq!(gh_ex_body["joined_org_id"], owner_org_id);
+    assert_eq!(gh_ex_body["orgs"][0]["role"], "write");
+
+    // 6. Generic OIDC auto-discovers endpoints and signs in the existing owner.
+    let (st_oidc, ck_oidc, oidc_loc) = start_oauth(app.clone(), "oidc", None).await;
+    assert!(oidc_loc.starts_with(&format!("{idp_base}/oidc/authorize")));
+    let oidc_cb = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/v1/auth/oauth/oidc/callback?code=oidc_owner&state={st_oidc}"
+                ))
+                .header(header::COOKIE, &ck_oidc)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let oidc_code = oidc_cb
+        .headers()
+        .get(header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix("/login#oauth_code=")
+        .unwrap()
+        .to_string();
+    let oidc_ex = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/oauth/exchange")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "code": oidc_code })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oidc_ex.status(), StatusCode::OK);
+    let oidc_ex_body: Value = serde_json::from_slice(
+        &oidc_ex.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(oidc_ex_body["user"]["email"], "owner@example.test");
+    assert!(!oidc_ex_body["token"].as_str().unwrap().is_empty());
+
+    idp_handle.abort();
+}

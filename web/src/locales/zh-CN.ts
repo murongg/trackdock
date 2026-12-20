@@ -136,6 +136,13 @@ export const zhCnApp: AppDictionary = {
   'auth.inviteAccepted': '此邀请链接已被使用。',
   'auth.inviteExpired': '此邀请链接已过期，请联系组织管理员重新生成。',
   'auth.invitedEmail': '受邀邮箱：{email}',
+  'auth.oauth.continueWith': '使用 {provider} 继续',
+  'auth.oauth.orEmail': '或使用邮箱密码登录',
+  'auth.oauth.error.access_denied': '已在身份提供商处取消登录。',
+  'auth.oauth.error.email_unverified': '身份提供商未返回已验证的邮箱地址。',
+  'auth.oauth.error.registration_disabled': '当前已关闭公开注册，请联系组织管理员获取邀请链接。',
+  'auth.oauth.error.invite_email_mismatch': '第三方登录账号的邮箱必须与受邀邮箱一致。',
+  'auth.oauth.error.generic': '单点登录失败，请重试或联系管理员。',
 
   'share.dashboardFields': '链接会公开项目名、看板标题和描述，以及图表名称和类型，不公开指标或查询条件。',
   'share.invalidPassword': '密码错误，请重试。',

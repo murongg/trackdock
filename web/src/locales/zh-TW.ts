@@ -136,6 +136,13 @@ export const zhTwApp: AppDictionary = {
   'auth.inviteAccepted': '此邀請連結已被接受。',
   'auth.inviteExpired': '此邀請連結已過期，請向組織管理員索取新連結。',
   'auth.invitedEmail': '受邀信箱：{email}',
+  'auth.oauth.continueWith': '使用 {provider} 繼續',
+  'auth.oauth.orEmail': '或使用信箱密碼登入',
+  'auth.oauth.error.access_denied': '已在身分提供者處取消登入。',
+  'auth.oauth.error.email_unverified': '身分提供者未傳回已驗證的電子郵件地址。',
+  'auth.oauth.error.registration_disabled': '目前已關閉公開註冊，請向組織管理員索取邀請連結。',
+  'auth.oauth.error.invite_email_mismatch': '第三方帳號的信箱必須與受邀信箱一致。',
+  'auth.oauth.error.generic': '單一登入失敗，請重試或聯繫管理員。',
 
   'share.dashboardFields': '連結會公開專案名稱、儀表板標題與描述，以及圖表名稱和類型。指標和查詢條件保持私密。',
   'share.invalidPassword': '密碼錯誤，請重試。',

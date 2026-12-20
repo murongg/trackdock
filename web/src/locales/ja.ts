@@ -136,6 +136,13 @@ export const jaApp: AppDictionary = {
   'auth.inviteAccepted': 'この招待はすでに受諾されています。',
   'auth.inviteExpired': 'この招待は期限切れです。管理者に新しいリンクを依頼してください。',
   'auth.invitedEmail': '招待メール: {email}',
+  'auth.oauth.continueWith': '{provider} で続行',
+  'auth.oauth.orEmail': 'またはメールで続行',
+  'auth.oauth.error.access_denied': 'ID プロバイダーでのサインインがキャンセルされました。',
+  'auth.oauth.error.email_unverified': 'ID プロバイダーから確認済みメールアドレスが返されませんでした。',
+  'auth.oauth.error.registration_disabled': '公開登録は無効です。組織の管理者に招待リンクを依頼してください。',
+  'auth.oauth.error.invite_email_mismatch': 'OAuth アカウントのメールアドレスは招待されたメールアドレスと一致する必要があります。',
+  'auth.oauth.error.generic': 'シングルサインオンに失敗しました。再試行するか管理者にお問い合わせください。',
 
   'share.dashboardFields': 'プロジェクト名、ダッシュボードのタイトルと説明、グラフ名と種類を公開します。指標とクエリは非公開です。',
   'share.invalidPassword': 'パスワードが正しくありません。再試行してください。',

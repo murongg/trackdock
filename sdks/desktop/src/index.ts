@@ -1,5 +1,16 @@
 export type EventProperties = Record<string, unknown>;
 
+export interface AiGenerationInput {
+  model: string;
+  provider?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  latencyMs?: number;
+  status?: 'ok' | 'error';
+  properties?: EventProperties;
+}
+
 export interface DesktopStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
@@ -248,6 +259,10 @@ export class TrackdockDesktopClient {
     });
   }
 
+  screenView(screenName: string, properties: EventProperties = {}): void {
+    this.screen(screenName, properties);
+  }
+
   /** Track a custom desktop product event. */
   track(name: string, properties: EventProperties = {}): void {
     this.enqueue({
@@ -285,6 +300,57 @@ export class TrackdockDesktopClient {
   /** Clear signed-in user identity (e.g. on sign-out) while keeping device `install_id`. */
   clearIdentity(): void {
     this.profileId = undefined;
+  }
+
+  /** Reset user-scoped state without changing the persisted installation ID. */
+  clear(): void {
+    this.clearIdentity();
+    this.globalProperties = {};
+  }
+
+  alias(profileId: string, deviceId = this.deviceId): void {
+    // A rejected alias would block replay of the entire offline batch.
+    if (!profileId?.trim() || !deviceId?.trim() || profileId === deviceId) return;
+    this.profileId = profileId;
+    this.enqueue({
+      type: 'alias',
+      payload: { source: 'desktop', deviceId, profileId, timestamp: Date.now() },
+    });
+  }
+
+  increment(property: string, value = 1): void {
+    this.updateCounter('increment', property, value);
+  }
+
+  decrement(property: string, value = 1): void {
+    this.updateCounter('decrement', property, value);
+  }
+
+  private updateCounter(type: 'increment' | 'decrement', property: string, value: number): void {
+    this.enqueue({
+      type,
+      payload: {
+        source: 'desktop',
+        deviceId: this.deviceId,
+        profileId: this.profileId,
+        property,
+        value,
+        timestamp: Date.now(),
+      },
+    });
+  }
+
+  trackAiGeneration(input: AiGenerationInput): void {
+    this.track('$ai_generation', {
+      model: input.model,
+      provider: input.provider ?? 'custom',
+      input_tokens: input.inputTokens ?? 0,
+      output_tokens: input.outputTokens ?? 0,
+      cost_usd: input.costUsd ?? 0,
+      latency_ms: input.latencyMs ?? 0,
+      status: input.status ?? 'ok',
+      ...(input.properties ?? {}),
+    });
   }
 
   /** Record desktop in-app purchase or license activation revenue. */

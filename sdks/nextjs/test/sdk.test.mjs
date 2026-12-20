@@ -56,3 +56,44 @@ test('createAiCrawlerReporter only reports AI crawlers and ignores human browser
   assert.equal(calls[0].url, 'https://analytics.example.test/v1/ingest/crawlers');
   assert.equal(calls[0].init.headers['trackdock-client-id'], 'td_pub_next123');
 });
+
+test('client helpers are SSR-safe and preserve command order across script loading', async () => {
+  const td = await import('../dist/index.js');
+  td.trackScreenView('/server');
+  assert.equal(typeof window, 'undefined');
+
+  globalThis.window = {};
+  try {
+    td.setGlobalProperties({ channel: 'synth' });
+    td.identifyUser('synth_u1');
+    td.trackScreenView('/editor', { tab: 'drafts' });
+    td.aliasUser('synth_u1', 'synth_u1');
+    td.aliasUser('synth_u1', 'synth_device');
+    td.increment('exports');
+    td.decrement('credits', 3);
+    td.trackRevenue(12, 'EUR', { plan: 'demo' });
+    assert.deepEqual(window.td.q, [
+      ['setGlobalProperties', { channel: 'synth' }],
+      ['identify', { profileId: 'synth_u1' }],
+      ['screenView', '/editor', { tab: 'drafts' }],
+      ['alias', 'synth_u1', 'synth_device'],
+      ['increment', 'exports', 1],
+      ['decrement', 'credits', 3],
+      ['revenue', 12, 'EUR', { plan: 'demo' }],
+    ]);
+
+    const live = [];
+    window.td = (...args) => live.push(args);
+    td.clear();
+    td.trackAiGeneration({ model: 'synth_model' });
+    assert.deepEqual(live, [
+      ['clear'],
+      ['track', '$ai_generation', {
+        model: 'synth_model', provider: 'custom', input_tokens: 0, output_tokens: 0,
+        cost_usd: 0, latency_ms: 0, status: 'ok',
+      }],
+    ]);
+  } finally {
+    delete globalThis.window;
+  }
+});

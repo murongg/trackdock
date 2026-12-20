@@ -93,3 +93,34 @@ test('shutdown waits for remaining requests on failure and preserves the retry b
   await client.shutdown();
   assert.equal(calls, 3);
 });
+
+test('mobile batches app launches and AI usage with device, profile and app context', async () => {
+  const events = [];
+  const td = createTrackdockMobile({
+    clientId: 'td_pub_demo', apiUrl: 'https://example.test', deviceId: 'synth_device',
+    appContext: { appVersion: '1.0.0' }, flushIntervalMs: 0,
+    fetchImpl: async (_, init) => {
+      events.push(...JSON.parse(init.body));
+      return { ok: true };
+    },
+  });
+  td.appLaunch({ cold: true });
+  td.identify({ profileId: 'synth_u1' });
+  td.trackAiGeneration({
+    model: 'synth_model', provider: 'synth_provider', inputTokens: 12, outputTokens: 4,
+    costUsd: 0.01, latencyMs: 50, status: 'error', properties: { feature: 'draft' },
+  });
+  await td.shutdown();
+
+  const [launch, , ai] = events;
+  assert.equal(launch.payload.name, 'app_launch');
+  assert.equal(launch.payload.properties.cold, true);
+  assert.equal(ai.payload.name, '$ai_generation');
+  assert.equal(ai.payload.source, 'mobile');
+  assert.equal(ai.payload.deviceId, 'synth_device');
+  assert.equal(ai.payload.profileId, 'synth_u1');
+  assert.deepEqual(ai.payload.properties, {
+    app_version: '1.0.0', feature: 'draft', model: 'synth_model', provider: 'synth_provider',
+    input_tokens: 12, output_tokens: 4, cost_usd: 0.01, latency_ms: 50, status: 'error',
+  });
+});

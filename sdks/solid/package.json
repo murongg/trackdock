@@ -1,0 +1,25 @@
+{
+  "name": "@trackdock/solid",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Trackdock Web SDK integration for SolidJS",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "@trackdock/web": "link:../web",
+    "solid-js": "^1.9.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "peerDependencies": {
+    "solid-js": "^1.8.0",
+    "@trackdock/web": "^0.1.0"
+  }
+}

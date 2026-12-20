@@ -1,5 +1,16 @@
 export type EventProperties = Record<string, unknown>;
 
+export interface AiGenerationInput {
+  model: string;
+  provider?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  latencyMs?: number;
+  status?: 'ok' | 'error';
+  properties?: EventProperties;
+}
+
 export interface MobileAppContext {
   appVersion?: string;
   buildNumber?: string;
@@ -100,6 +111,10 @@ export class TrackdockMobileClient {
     this.globalProperties = {};
   }
 
+  appLaunch(properties: EventProperties = {}): void {
+    this.track('app_launch', properties);
+  }
+
   screenView(screenName: string, properties: EventProperties = {}): void {
     const normalizedPath = screenName.startsWith('/') ? screenName : `/${screenName}`;
     this.enqueue({
@@ -184,6 +199,19 @@ export class TrackdockMobileClient {
         value,
         timestamp: Date.now(),
       },
+    });
+  }
+
+  trackAiGeneration(input: AiGenerationInput): void {
+    this.track('$ai_generation', {
+      model: input.model,
+      provider: input.provider ?? 'custom',
+      input_tokens: input.inputTokens ?? 0,
+      output_tokens: input.outputTokens ?? 0,
+      cost_usd: input.costUsd ?? 0,
+      latency_ms: input.latencyMs ?? 0,
+      status: input.status ?? 'ok',
+      ...(input.properties ?? {}),
     });
   }
 

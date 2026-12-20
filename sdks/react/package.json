@@ -1,0 +1,27 @@
+{
+  "name": "@trackdock/react",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Trackdock Web SDK integration for React",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "@trackdock/web": "link:../web",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "@types/react": "^19.0.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "peerDependencies": {
+    "react": ">=18 <20",
+    "@trackdock/web": "^0.1.0"
+  }
+}

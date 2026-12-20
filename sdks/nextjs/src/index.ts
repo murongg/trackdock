@@ -61,15 +61,33 @@ declare global {
   }
 }
 
-/** Safe client-side dispatch helper compatible with SSR & React Server Components. */
-export function trackEvent(name: string, properties?: Record<string, unknown>): void {
+type EventProperties = Record<string, unknown>;
+
+export interface AiGenerationInput {
+  model: string;
+  provider?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  latencyMs?: number;
+  status?: 'ok' | 'error';
+  properties?: EventProperties;
+}
+
+function dispatch(...args: unknown[]): void {
   if (typeof window === 'undefined') return;
-  window.td =
-    window.td ||
-    ((...args: unknown[]) => {
-      (window.td!.q = window.td!.q || []).push(args);
-    });
-  window.td('track', name, properties ?? {});
+  window.td ??= (...queued: unknown[]) => {
+    (window.td!.q ??= []).push(queued);
+  };
+  window.td(...args);
+}
+
+export function trackEvent(name: string, properties: EventProperties = {}): void {
+  dispatch('track', name, properties);
+}
+
+export function trackScreenView(path?: string, properties: EventProperties = {}): void {
+  dispatch('screenView', path, properties);
 }
 
 export function identifyUser(
@@ -82,13 +100,45 @@ export function identifyUser(
     properties?: Record<string, unknown>;
   },
 ): void {
-  if (typeof window === 'undefined') return;
-  window.td =
-    window.td ||
-    ((...args: unknown[]) => {
-      (window.td!.q = window.td!.q || []).push(args);
-    });
-  window.td('identify', { profileId, ...(traits ?? {}) });
+  dispatch('identify', { profileId, ...traits });
+}
+
+export function aliasUser(profileId: string, deviceId: string): void {
+  if (!profileId?.trim() || !deviceId?.trim() || profileId === deviceId) return;
+  dispatch('alias', profileId, deviceId);
+}
+
+export function increment(property: string, value = 1): void {
+  dispatch('increment', property, value);
+}
+
+export function decrement(property: string, value = 1): void {
+  dispatch('decrement', property, value);
+}
+
+export function trackRevenue(amount: number, currency = 'USD', properties: EventProperties = {}): void {
+  dispatch('revenue', amount, currency, properties);
+}
+
+export function setGlobalProperties(properties: EventProperties): void {
+  dispatch('setGlobalProperties', properties);
+}
+
+export function clear(): void {
+  dispatch('clear');
+}
+
+export function trackAiGeneration(input: AiGenerationInput): void {
+  trackEvent('$ai_generation', {
+    model: input.model,
+    provider: input.provider ?? 'custom',
+    input_tokens: input.inputTokens ?? 0,
+    output_tokens: input.outputTokens ?? 0,
+    cost_usd: input.costUsd ?? 0,
+    latency_ms: input.latencyMs ?? 0,
+    status: input.status ?? 'ok',
+    ...(input.properties ?? {}),
+  });
 }
 
 const AI_BOT_PATTERN =

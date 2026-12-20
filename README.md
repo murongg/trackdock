@@ -239,7 +239,7 @@ Use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to deploy any tier, upgrade f
 ./deploy/trackdock.sh upgrade l4
 
 # 5. Upgrade Trackdock app version in-place on the current tier (with pre-upgrade backup)
-./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.2.0
+./deploy/trackdock.sh update --image ghcr.io/murongg/trackdock:v0.1.0
 
 # Day-2 operations
 ./deploy/trackdock.sh status

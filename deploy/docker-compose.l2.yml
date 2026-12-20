@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   trackdock:
-    image: ${TRACKDOCK_IMAGE:-ghcr.io/trackdock/trackdock:latest}
+    image: ${TRACKDOCK_IMAGE:-ghcr.io/murongg/trackdock:latest}
     build:
       context: ..
       dockerfile: Dockerfile

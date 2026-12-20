@@ -110,6 +110,7 @@ pub async fn create_project(
     headers: HeaderMap,
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let _ingest = state.dispatcher.begin_ingest().await;
     let name = req.name.trim();
     if name.is_empty() || name.len() > 100 {
         return Err(TrackdockError::InvalidInput(
@@ -241,18 +242,22 @@ pub async fn delete_project(
         .get_project(project_id)
         .await?
         .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+    let _guard = state
+        .dispatcher
+        .prepare_erasure(&[project_id], None)
+        .await?;
     if state.meta.list_projects_for_org(proj.org_id).await?.len() <= 1 {
         return Err(TrackdockError::InvalidInput(
             "cannot delete the last remaining project in an organization".into(),
         )
         .into());
     }
+    state.events.delete_project_data(project_id).await?;
+    crate::cache::invalidate_project_queries(&state.cache, project_id).await;
     let deleted = state.meta.delete_project(project_id).await?;
     if !deleted {
         return Err(TrackdockError::NotFound("project not found".into()).into());
     }
-    let _ = state.events.delete_project_data(project_id).await;
-    crate::cache::invalidate_project_queries(&state.cache, project_id).await;
     reload_alerts(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -519,18 +524,26 @@ pub async fn view_public_share(
     }
 
     let project = state.meta.get_project(share.project_id).await?;
-    let dashboard = if let Some(dash_id) = share.dashboard_id {
+    if let Some(dash_id) = share.dashboard_id {
         let d = state
             .meta
             .list_dashboards(share.project_id)
             .await?
             .into_iter()
-            .find(|d| d.id == dash_id);
-        let charts = state.meta.list_charts(dash_id).await?;
-        d.map(|dash| json!({ "dashboard": dash, "charts": charts }))
-    } else {
-        None
-    };
+            .find(|d| d.id == dash_id)
+            .ok_or_else(|| TrackdockError::NotFound("dashboard not found".into()))?;
+        let charts: Vec<_> = state
+            .meta
+            .list_charts(dash_id)
+            .await?
+            .into_iter()
+            .map(|c| json!({"id":c.id,"name":c.name,"chart_type":c.chart_type}))
+            .collect();
+        return Ok(Json(json!({
+            "share":share, "project_name":project.map(|p|p.name),
+            "dashboard_view":{"dashboard":{"name":d.name,"description":d.description},"charts":charts}
+        })));
+    }
 
     let hours = params.hours.unwrap_or(168).clamp(1, 24 * 90);
     // Align public share end_ms upward to coarse boundaries (1m / 5m / 1h) so high-concurrency
@@ -597,7 +610,7 @@ pub async fn view_public_share(
     Ok(Json(json!({
         "share": share,
         "project_name": project.map(|p| p.name).unwrap_or_else(|| "Project".into()),
-        "dashboard_view": dashboard,
+        "dashboard_view": null,
         "metrics": metrics,
         "trends": trends,
     })))
@@ -629,8 +642,24 @@ pub async fn list_alerts(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let project_id = resolve_read_project(&state, &headers).await?;
-    let alerts = state.meta.list_alerts(project_id).await?;
-    let deliveries = state.meta.list_alert_deliveries(project_id, 30).await?;
+    let mut alerts = state.meta.list_alerts(project_id).await?;
+    for alert in &mut alerts {
+        alert.channels_spec = Value::Array(
+            alert
+                .channels_spec
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["type"].as_str())
+                .map(|kind| json!({"type":kind}))
+                .collect(),
+        );
+    }
+    let mut deliveries = state.meta.list_alert_deliveries(project_id, 30).await?;
+    // Historical transport errors may contain credentials embedded in the target URL.
+    for delivery in &mut deliveries {
+        delivery.message.clear();
+    }
     Ok(Json(json!({
         "alerts": alerts,
         "deliveries": deliveries,
@@ -870,6 +899,7 @@ pub async fn webhook_stripe(
     Query(query): Query<WebhookQueryParams>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ingest = state.dispatcher.begin_ingest().await;
     let secret = std::env::var("TRACKDOCK_STRIPE_WEBHOOK_SECRET")
         .ok()
         .map(|s| s.trim().to_string())
@@ -899,10 +929,7 @@ pub async fn webhook_stripe(
     if let Some(mut ev) = parse_stripe_webhook(client.project_id, &payload, now_ms) {
         hydrate_webhook_attribution(&state, &mut ev).await;
         let shard_key = format!("{}:{}", client.project_id, ev.profile_id);
-        state
-            .dispatcher
-            .submit(&shard_key, WorkerItem::Event(ev))
-            .await?;
+        ingest.submit(&shard_key, WorkerItem::Event(ev)).await?;
         return Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": 1 }))));
     }
     Ok((StatusCode::OK, Json(json!({ "accepted": 0, "ignored": true }))))
@@ -914,6 +941,7 @@ pub async fn webhook_polar(
     Query(query): Query<WebhookQueryParams>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ingest = state.dispatcher.begin_ingest().await;
     let secret = std::env::var("TRACKDOCK_POLAR_WEBHOOK_SECRET")
         .ok()
         .map(|s| s.trim().to_string())
@@ -951,10 +979,7 @@ pub async fn webhook_polar(
     if let Some(mut ev) = parse_polar_webhook(client.project_id, &payload, now_ms) {
         hydrate_webhook_attribution(&state, &mut ev).await;
         let shard_key = format!("{}:{}", client.project_id, ev.profile_id);
-        state
-            .dispatcher
-            .submit(&shard_key, WorkerItem::Event(ev))
-            .await?;
+        ingest.submit(&shard_key, WorkerItem::Event(ev)).await?;
         return Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": 1 }))));
     }
     Ok((StatusCode::OK, Json(json!({ "accepted": 0, "ignored": true }))))
@@ -982,6 +1007,7 @@ pub async fn ingest_replay(
     Query(query): Query<WebhookQueryParams>,
     Json(req): Json<IncomingReplaySegment>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let _ingest = state.dispatcher.begin_ingest().await;
     if req.session_id.trim().is_empty() {
         return Err(TrackdockError::InvalidInput("session_id is required".into()).into());
     }
@@ -1193,72 +1219,31 @@ pub async fn auth_register(
         .into());
     }
 
-    // Atomically claim the single-use invitation *before* creating the user so concurrent
-    // registrations with the same token cannot both redeem it.
-    if let Some(ref inv) = pending_invite {
-        if !state.meta.mark_org_invite_accepted(inv.id).await? {
-            return Err(TrackdockError::InvalidInput("invitation already accepted".into()).into());
-        }
-    }
-
-    let pw_hash = hash_secret(&req.password);
-    let user = state.meta.create_user(&email, name, &pw_hash).await?;
-
-    if let Some(inv) = pending_invite {
-        state
-            .meta
-            .upsert_org_member(inv.org_id, user.id, inv.role)
-            .await?;
-    } else if existing_users == 0 {
-        // First registered user claims the bootstrapped default organization so any seeded
-        // or pre-existing projects remain accessible without data loss. Re-check owner count
-        // to eliminate concurrent first-boot Owner races.
-        let orgs = state.meta.list_all_orgs().await?;
-        if let Some(default_org) = orgs.first() {
-            if state.meta.count_org_owners(default_org.id).await? == 0 {
-                if let Some(custom_name) = req
-                    .org_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let _ = state.meta.update_org(default_org.id, custom_name).await?;
-                }
-                state
-                    .meta
-                    .upsert_org_member(default_org.id, user.id, OrgRole::Owner)
-                    .await?;
-            } else {
-                let org_label = req
-                    .org_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| format!("{name}'s Workspace"));
-                let _ = state.meta.create_org(&org_label, user.id).await?;
-            }
-        } else {
-            let org_label = req
-                .org_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("{name}'s Workspace"));
-            let _ = state.meta.create_org(&org_label, user.id).await?;
-        }
-    } else {
-        let org_label = req
-            .org_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
+    let pw_hash = tokio::task::spawn_blocking(move || crate::auth::hash_password(&req.password))
+        .await
+        .map_err(|_| TrackdockError::Internal("password hashing failed".into()))?;
+    let label = req
+        .org_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (user, personal) = state
+        .meta
+        .register_user(
+            &email,
+            name,
+            &pw_hash,
+            pending_invite.as_ref(),
+            state.config.allow_registration,
+            label,
+        )
+        .await?;
+    if personal {
+        let org_label = label
+            .map(str::to_owned)
             .unwrap_or_else(|| format!("{name}'s Workspace"));
-        let _ = state.meta.create_org(&org_label, user.id).await?;
+        state.meta.create_org(&org_label, user.id).await?;
     }
-
     let orgs = state.meta.list_user_orgs(user.id).await?;
     let token = issue_session_token(user.id, 7 * 86_400_000, &signing_secret(&state));
     Ok((
@@ -1282,7 +1267,21 @@ pub async fn auth_login(
         .find_user_with_hash(&req.email)
         .await?
         .ok_or_else(|| TrackdockError::Unauthorized("invalid email or password".into()))?;
-    if !verify_secret(&req.password, &stored_hash) {
+    let (valid, upgrade, stored_hash) = tokio::task::spawn_blocking(move || {
+        let valid = crate::auth::verify_password(&req.password, &stored_hash);
+        let upgrade = (valid && !stored_hash.starts_with("pbkdf2-sha256:"))
+            .then(|| crate::auth::hash_password(&req.password));
+        (valid, upgrade, stored_hash)
+    })
+    .await
+    .map_err(|_| TrackdockError::Internal("password verification failed".into()))?;
+    if let Some(hash) = upgrade {
+        state
+            .meta
+            .upgrade_password(user.id, &stored_hash, &hash)
+            .await?;
+    }
+    if !valid {
         return Err(TrackdockError::Unauthorized("invalid email or password".into()).into());
     }
     let orgs = state.meta.list_user_orgs(user.id).await?;
@@ -1386,13 +1385,14 @@ pub async fn delete_org(
         .into());
     }
     let org_projects = state.meta.list_projects_for_org(org_id).await?;
-    let deleted = state.meta.delete_org(org_id).await?;
-    if !deleted {
-        return Err(TrackdockError::NotFound("organization not found".into()).into());
-    }
+    let ids = org_projects.iter().map(|p| p.id).collect::<Vec<_>>();
+    let _guard = state.dispatcher.prepare_erasure(&ids, None).await?;
     for proj in org_projects {
-        let _ = state.events.delete_project_data(proj.id).await;
+        state.events.delete_project_data(proj.id).await?;
         crate::cache::invalidate_project_queries(&state.cache, proj.id).await;
+    }
+    if !state.meta.delete_org(org_id).await? {
+        return Err(TrackdockError::NotFound("organization not found".into()).into());
     }
     reload_alerts(&state).await;
     Ok(StatusCode::NO_CONTENT)
@@ -1600,15 +1600,6 @@ pub async fn get_public_invite(
     })))
 }
 
-fn role_rank(role: OrgRole) -> u8 {
-    match role {
-        OrgRole::Read => 1,
-        OrgRole::Write => 2,
-        OrgRole::Admin => 3,
-        OrgRole::Owner => 4,
-    }
-}
-
 pub async fn accept_org_invite(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1637,21 +1628,7 @@ pub async fn accept_org_invite(
         )
         .into());
     }
-    if !state.meta.mark_org_invite_accepted(inv.id).await? {
-        return Err(TrackdockError::InvalidInput("invitation already accepted".into()).into());
-    }
-
-    // Never silently downgrade an existing higher-privileged member (e.g. Owner accepting Read invite).
-    let effective_role = match state.meta.get_member_role(inv.org_id, user_id).await? {
-        Some(existing) if role_rank(existing) >= role_rank(inv.role) => existing,
-        _ => {
-            state
-                .meta
-                .upsert_org_member(inv.org_id, user_id, inv.role)
-                .await?;
-            inv.role
-        }
-    };
+    let effective_role = state.meta.accept_invite(&inv, &user).await?;
     let orgs = state.meta.list_user_orgs(user_id).await?;
     Ok(Json(json!({
         "joined_org_id": inv.org_id,

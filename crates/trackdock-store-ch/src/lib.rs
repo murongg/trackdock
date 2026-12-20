@@ -58,6 +58,39 @@ struct ChJsonResponse<T> {
 }
 
 impl ClickHouseStore {
+    async fn maintain(
+        &self,
+        project: Option<Uuid>,
+        retention_days: u32,
+    ) -> TrackdockResult<MaintenanceStats> {
+        let cutoff = Utc::now().timestamp_millis() - (retention_days as i64) * 86_400_000;
+        let hour_cutoff = (cutoff / 3_600_000) * 3_600_000;
+        let day_cutoff = (cutoff / 86_400_000) * 86_400_000;
+        let scope = project
+            .map(|id| format!("project_id = toUUID('{}') AND ", id))
+            .unwrap_or_default();
+        for (table, col, bound) in [
+            ("events", "created_at", cutoff),
+            ("events_hourly_rollup", "hour_ts", hour_cutoff),
+            ("events_overview_hourly_rollup", "hour_ts", hour_cutoff),
+            ("events_daily_dim_rollup", "day_ts", day_cutoff),
+            ("sessions", "ended_at", cutoff),
+            ("ai_crawler_hits", "created_at", cutoff),
+            ("replay_segments", "started_at", cutoff),
+        ] {
+            let _ = self
+                .exec_raw(
+                    &format!("ALTER TABLE {table} DELETE WHERE {scope}{col} < {bound} SETTINGS mutations_sync = 1"),
+                    Some(&self.database),
+                )
+                .await?;
+        }
+        Ok(MaintenanceStats {
+            deleted_events: 0,
+            dropped_partitions: 0,
+        })
+    }
+
     /// Connects to a ClickHouse URL (`clickhouse://user:pass@host:8123/db` or `http(s)://...`)
     /// and ensures core analytical tables exist.
     pub async fn connect(raw_url: &str) -> TrackdockResult<Self> {
@@ -154,6 +187,7 @@ impl ClickHouseStore {
             CORE_MIGRATION_SQL,
             ROLLUP_MIGRATION_SQL,
             OVERVIEW_DIM_ROLLUP_MIGRATION_SQL,
+            include_str!("../../../migrations/clickhouse/0004_counter_operations.sql"),
         ] {
             for stmt in migration_sql.split(';') {
                 let trimmed = stmt.trim();
@@ -370,7 +404,8 @@ impl ClickHouseStore {
         let span_ms = range.end_ms.saturating_sub(range.start_ms);
         let use_approx = span_ms > APPROX_UNIQ_SPAN_THRESHOLD_MS;
         let (first_full_hour, last_full_hour) = full_hour_bounds(range.start_ms, range.end_ms);
-        let use_overview_mv = filters.is_empty()
+        // Incremental views see retries before ReplacingMergeTree deduplication.
+        let use_overview_mv = !self.select_final && filters.is_empty()
             && use_approx
             && first_full_hour == range.start_ms
             && last_full_hour == range.end_ms
@@ -382,9 +417,15 @@ impl ClickHouseStore {
             unique_visitors: Value,
             total_sessions: Value,
             pageviews: Value,
-            total_revenue: Value,
+            revenue_by_currency: Vec<(String, f64)>,
         }
 
+        // The overview rollup has no currency dimension. Never add its mixed revenue states.
+        let revenue_sql=format!(
+            "(SELECT groupArray((unit,amount)) FROM (SELECT ifNull(nullIf(currency,''),'XXX') AS unit, sum(revenue) AS amount \
+             FROM {events_src} WHERE project_id=toUUID({pid}) AND created_at >= {} AND created_at < {} \
+             AND revenue IS NOT NULL{filter_sql} GROUP BY unit)) AS revenue_by_currency",
+             range.start_ms,range.end_ms);
         let ev_sql = if use_overview_mv {
             // Long-range (>30d) unfiltered Overview reads pre-aggregated HLL/count states (~10-30ms).
             format!(
@@ -393,7 +434,7 @@ impl ClickHouseStore {
                     uniqMerge(uv_state) AS unique_visitors, \
                     uniqIfMerge(sessions_state) AS total_sessions, \
                     countIfMerge(pv_state) AS pageviews, \
-                    sumMerge(revenue_state) AS total_revenue \
+                    {revenue_sql} \
                  FROM events_overview_hourly_rollup \
                  WHERE project_id = toUUID({pid}) AND hour_ts >= {} AND hour_ts < {}",
                 range.start_ms, range.end_ms
@@ -404,7 +445,7 @@ impl ClickHouseStore {
                  FROM identity_map FINAL WHERE project_id = toUUID({pid}) GROUP BY device_id) AS im \
                  ON events.device_id = im.device_id"
             );
-            let resolved_prof = "if(im.mapped_profile != '', im.mapped_profile, events.profile_id)";
+            let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
             let uniq_fn = if use_approx { "uniq" } else { "uniqExact" };
             let uniq_if_fn = if use_approx { "uniqIf" } else { "uniqExactIf" };
             format!(
@@ -413,7 +454,7 @@ impl ClickHouseStore {
                     {uniq_fn}({resolved_prof}) AS unique_visitors, \
                     {uniq_if_fn}(events.session_id, events.session_id != '') AS total_sessions, \
                     countIf(events.name = 'screen_view') AS pageviews, \
-                    sum(ifNull(events.revenue, 0.0)) AS total_revenue \
+                    {revenue_sql} \
                  FROM {events_src} {im_join} \
                  WHERE events.project_id = toUUID({pid}) AND events.created_at >= {} AND events.created_at < {}{filter_sql}",
                 range.start_ms, range.end_ms
@@ -459,18 +500,25 @@ impl ClickHouseStore {
         let ev_row = ev_rows.into_iter().next();
         let srow = s_rows.into_iter().next();
 
-        let (total_events, unique_visitors, total_sessions, pageviews, total_revenue) = match ev_row {
-            Some(r) => (
-                val_u64(&r.total_events),
-                val_u64(&r.unique_visitors),
-                val_u64(&r.total_sessions),
-                val_u64(&r.pageviews),
-                val_f64(&r.total_revenue),
-            ),
-            None => (0, 0, 0, 0, 0.0),
-        };
+        let (total_events, unique_visitors, total_sessions, pageviews, revenue_by_currency) =
+            match ev_row {
+                Some(r) => (
+                    val_u64(&r.total_events),
+                    val_u64(&r.unique_visitors),
+                    val_u64(&r.total_sessions),
+                    val_u64(&r.pageviews),
+                    r.revenue_by_currency
+                        .into_iter()
+                        .collect::<std::collections::BTreeMap<_, _>>(),
+                ),
+                None => (0, 0, 0, 0, Default::default()),
+            };
         let (sess_cnt, avg_dur, bounced) = match srow {
-            Some(r) => (val_u64(&r.sess_cnt), val_f64(&r.avg_dur), val_u64(&r.bounced)),
+            Some(r) => (
+                val_u64(&r.sess_cnt),
+                val_f64(&r.avg_dur),
+                val_u64(&r.bounced),
+            ),
             None => (0, 0.0, 0),
         };
         let bounce_rate = if sess_cnt > 0 {
@@ -486,7 +534,12 @@ impl ClickHouseStore {
             pageviews,
             bounce_rate,
             avg_session_duration_ms: avg_dur,
-            total_revenue,
+            total_revenue: if revenue_by_currency.len() == 1 {
+                revenue_by_currency.values().sum()
+            } else {
+                0.0
+            },
+            revenue_by_currency,
             previous: None,
         })
     }
@@ -543,7 +596,18 @@ struct ExistingChProfile {
 
 #[async_trait]
 impl EventStore for ClickHouseStore {
-    async fn insert_events(&self, batch: &[EnrichedEvent], _idempotent: bool) -> TrackdockResult<()> {
+    async fn has_events(&self) -> TrackdockResult<bool> {
+        Ok(!self
+            .query_json::<Value>("SELECT 1 FROM events LIMIT 1")
+            .await?
+            .is_empty())
+    }
+
+    async fn insert_events(
+        &self,
+        batch: &[EnrichedEvent],
+        _idempotent: bool,
+    ) -> TrackdockResult<()> {
         let rows: Vec<Value> = batch
             .iter()
             .map(|e| {
@@ -679,6 +743,7 @@ impl EventStore for ClickHouseStore {
                     }
                 }
                 ProfileMutation::Increment {
+                    operation_id,
                     project_id,
                     profile_id,
                     metric_key,
@@ -686,6 +751,7 @@ impl EventStore for ClickHouseStore {
                     updated_at_ms,
                 } => {
                     counters.push(json!({
+                        "operation_id": operation_id.to_string(),
                         "project_id": project_id.to_string(),
                         "profile_id": profile_id,
                         "metric_key": metric_key,
@@ -711,7 +777,8 @@ impl EventStore for ClickHouseStore {
         }
 
         self.insert_json_each_row("profiles", &profiles).await?;
-        self.insert_json_each_row("profile_counters", &counters).await?;
+        self.insert_json_each_row("counter_operations", &counters)
+            .await?;
         self.insert_json_each_row("identity_map", &aliases).await?;
         Ok(())
     }
@@ -795,7 +862,7 @@ impl EventStore for ClickHouseStore {
              FROM identity_map FINAL WHERE project_id = toUUID({pid}) GROUP BY device_id) AS im \
              ON events.device_id = im.device_id"
         );
-        let resolved_prof = "if(im.mapped_profile != '', im.mapped_profile, events.profile_id)";
+        let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
         let online_sql = format!(
             "SELECT \
                 uniqExact({resolved_prof}) AS online_visitors, \
@@ -869,6 +936,19 @@ impl EventStore for ClickHouseStore {
                 series: ordered.into_iter().flat_map(|(_, v)| v).collect(),
             });
         }
+        for series in &q.series {
+            trackdock_core::validate_revenue_aggregation(
+                self,
+                q.project_id,
+                &q.range,
+                series.agg,
+                series.agg_field.as_ref(),
+                q.breakdown.as_ref(),
+                series.event_name.as_deref(),
+                &series.filters,
+            )
+            .await?;
+        }
         let pid = escape_ch_str(&q.project_id.to_string());
         let events_src = self.events_from();
         let use_approx = q.range.end_ms.saturating_sub(q.range.start_ms) > APPROX_UNIQ_SPAN_THRESHOLD_MS;
@@ -900,11 +980,11 @@ impl EventStore for ClickHouseStore {
              FROM identity_map FINAL WHERE project_id = toUUID({pid}) GROUP BY device_id) AS im \
              ON events.device_id = im.device_id"
         );
-        let resolved_prof = "if(im.mapped_profile != '', im.mapped_profile, events.profile_id)";
+        let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
 
         let mut series_results = Vec::new();
         for s in &q.series {
-            let rollup_merge = if breakdown_expr.is_none()
+            let rollup_merge = if !self.select_final && breakdown_expr.is_none()
                 && s.filters.is_empty()
                 && !matches!(effective_bucket, TimeBucket::Minute)
             {
@@ -1053,7 +1133,7 @@ impl EventStore for ClickHouseStore {
              FROM identity_map FINAL WHERE project_id = toUUID({pid}) GROUP BY device_id) AS im \
              ON events.device_id = im.device_id"
         );
-        let resolved_prof = "if(im.mapped_profile != '', im.mapped_profile, events.profile_id)";
+        let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
         let step_count = q.steps.len();
 
         let reached: Vec<u64> = if matches!(q.order, FunnelOrder::Loose) {
@@ -1221,7 +1301,7 @@ impl EventStore for ClickHouseStore {
              FROM identity_map FINAL WHERE project_id = toUUID({pid}) GROUP BY device_id) AS im \
              ON events.device_id = im.device_id"
         );
-        let resolved_prof = "if(im.mapped_profile != '', im.mapped_profile, events.profile_id)";
+        let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
         let events_src = self.events_from();
 
         // Compute cohort assignment and retention counts entirely inside ClickHouse so long-range
@@ -1289,6 +1369,17 @@ impl EventStore for ClickHouseStore {
 
     async fn query_breakdown(&self, q: &BreakdownQuery) -> TrackdockResult<BreakdownResult> {
         q.range.validate()?;
+        trackdock_core::validate_revenue_aggregation(
+            self,
+            q.project_id,
+            &q.range,
+            q.agg,
+            q.agg_field.as_ref(),
+            Some(&q.dimension),
+            q.event_name.as_deref(),
+            &q.filters,
+        )
+        .await?;
         let pid = escape_ch_str(&q.project_id.to_string());
         let events_src = self.events_from();
         let limit = q.limit.clamp(1, 200) as usize;
@@ -1307,7 +1398,7 @@ impl EventStore for ClickHouseStore {
             .as_deref()
             .map(|n| n.is_empty() || n == "$all")
             .unwrap_or(true);
-        let rollup_merge = if is_all_events && q.filters.is_empty() {
+        let rollup_merge = if !self.select_final && is_all_events && q.filters.is_empty() {
             match (q.agg, &q.agg_field) {
                 (MetricAgg::Count, _) => Some("toFloat64(countMerge(count_state))"),
                 (MetricAgg::Sum, None)
@@ -1383,7 +1474,7 @@ impl EventStore for ClickHouseStore {
         let (join_sql, prof_expr) = if use_join {
             (
                 im_join.as_str(),
-                "if(im.mapped_profile != '', im.mapped_profile, events.profile_id)",
+                "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)",
             )
         } else {
             ("", "events.profile_id")
@@ -1576,6 +1667,8 @@ impl EventStore for ClickHouseStore {
         struct StatsRow {
             cnt: Value,
             rev: Value,
+            unit: String,
+            purchases: Value,
         }
         #[derive(Deserialize)]
         struct CounterRow {
@@ -1590,29 +1683,32 @@ impl EventStore for ClickHouseStore {
             let stats = self
                 .query_json_params::<StatsRow>(
                     &format!(
-                        "SELECT count() AS cnt, sum(ifNull(revenue, 0.0)) AS rev FROM events FINAL \
+                        "SELECT count() AS cnt,ifNull(nullIf(currency,''),'XXX') AS unit,count(revenue) AS purchases,sum(ifNull(revenue, 0.0)) AS rev FROM events FINAL \
                          WHERE project_id = toUUID({pid}) AND ( \
-                             profile_id = {prof_ph} OR device_id IN ( \
+                             profile_id = {prof_ph} OR profile_id = device_id AND device_id IN ( \
                                  SELECT device_id FROM identity_map FINAL \
                                  WHERE project_id = toUUID({pid}) AND profile_id = {prof_ph} \
                              ) \
-                         )"
+                         ) GROUP BY unit"
                     ),
                     &p_params,
                 )
-                .await?
-                .into_iter()
-                .next();
+                .await?;
             let counter_rows = self
                 .query_json_params::<CounterRow>(
                     &format!(
-                        "SELECT metric_key, sum(value) AS val FROM profile_counters \
+                        "SELECT metric_key, sum(value) AS val FROM (SELECT project_id, profile_id, metric_key, value FROM profile_counters UNION ALL SELECT project_id, profile_id, metric_key, value FROM counter_operations FINAL) \
                          WHERE project_id = toUUID({pid}) AND profile_id = {prof_ph} \
                          GROUP BY metric_key ORDER BY metric_key ASC"
                     ),
                     &p_params,
                 )
                 .await?;
+            let revenue_by_currency = stats
+                .iter()
+                .filter(|r| val_u64(&r.purchases) > 0)
+                .map(|r| (r.unit.clone(), val_f64(&r.rev)))
+                .collect::<std::collections::BTreeMap<_, _>>();
             profiles.push(ProfileSummary {
                 profile_id: r.profile_id,
                 email: r.email,
@@ -1623,8 +1719,13 @@ impl EventStore for ClickHouseStore {
                     .unwrap_or(Value::Object(Default::default())),
                 first_seen_ms: val_i64(&r.first_seen),
                 last_seen_ms: val_i64(&r.last_seen),
-                event_count: stats.as_ref().map(|s| val_u64(&s.cnt)).unwrap_or(0),
-                total_revenue: stats.as_ref().map(|s| val_f64(&s.rev)).unwrap_or(0.0),
+                event_count: stats.iter().map(|s| val_u64(&s.cnt)).sum(),
+                total_revenue: if revenue_by_currency.len() == 1 {
+                    revenue_by_currency.values().sum()
+                } else {
+                    0.0
+                },
+                revenue_by_currency,
                 counters: counter_rows
                     .into_iter()
                     .map(|c| (c.metric_key, val_f64(&c.val)))
@@ -1645,7 +1746,7 @@ impl EventStore for ClickHouseStore {
         let limit = q.limit.clamp(1, 200);
         let identity_clause = if q.include_anonymous_history {
             format!(
-                "(profile_id = {prof} OR device_id IN ( \
+                "(profile_id = {prof} OR profile_id = device_id AND device_id IN ( \
                     SELECT device_id FROM identity_map FINAL \
                     WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
                  ))"
@@ -1690,7 +1791,7 @@ impl EventStore for ClickHouseStore {
         let counter_rows = self
             .query_json_params::<CounterRow>(
                 &format!(
-                    "SELECT metric_key, sum(value) AS val FROM profile_counters \
+                    "SELECT metric_key, sum(value) AS val FROM (SELECT project_id, profile_id, metric_key, value FROM profile_counters UNION ALL SELECT project_id, profile_id, metric_key, value FROM counter_operations FINAL) \
                      WHERE project_id = toUUID({pid}) AND profile_id = {prof} GROUP BY metric_key ORDER BY metric_key ASC"
                 ),
                 &params,
@@ -1739,7 +1840,7 @@ impl EventStore for ClickHouseStore {
                      WHERE project_id = toUUID({pid}) \
                        AND source != 'webhook' \
                        AND ( \
-                         profile_id = {prof} OR device_id IN ( \
+                         profile_id = {prof} OR profile_id = device_id AND device_id IN ( \
                            SELECT device_id FROM identity_map FINAL \
                            WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
                          ) \
@@ -2115,7 +2216,7 @@ impl EventStore for ClickHouseStore {
                 &format!(
                     "SELECT count() AS cnt FROM events FINAL \
                      WHERE project_id = toUUID({pid}) AND ( \
-                         profile_id = {prof} OR device_id IN ( \
+                         profile_id = {prof} OR profile_id = device_id AND device_id IN ( \
                              SELECT device_id FROM identity_map FINAL \
                              WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
                          ) \
@@ -2139,7 +2240,7 @@ impl EventStore for ClickHouseStore {
                     "SELECT DISTINCT intDiv(created_at, 3600000) * 3600000 AS hour_ts \
                      FROM events FINAL \
                      WHERE project_id = toUUID({pid}) AND ( \
-                         profile_id = {prof} OR device_id IN ( \
+                         profile_id = {prof} OR profile_id = device_id AND device_id IN ( \
                              SELECT device_id FROM identity_map FINAL \
                              WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
                          ) \
@@ -2162,10 +2263,10 @@ impl EventStore for ClickHouseStore {
                         profile_id = {prof} OR profile_id IN ( \
                             SELECT device_id FROM identity_map FINAL \
                             WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
-                        ) OR session_id IN ( \
+                        ) OR profile_id = '' AND session_id IN ( \
                             SELECT session_id FROM sessions FINAL \
                             WHERE project_id = toUUID({pid}) AND ( \
-                                profile_id = {prof} OR device_id IN ( \
+                                profile_id = {prof} OR profile_id = device_id AND device_id IN ( \
                                     SELECT device_id FROM identity_map FINAL \
                                     WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
                                 ) \
@@ -2182,7 +2283,7 @@ impl EventStore for ClickHouseStore {
         for table in ["events", "sessions"] {
             let sql = format!(
                 "ALTER TABLE {table} DELETE WHERE project_id = toUUID({pid}) AND ( \
-                    profile_id = {prof} OR device_id IN ( \
+                    profile_id = {prof} OR profile_id = device_id AND device_id IN ( \
                         SELECT device_id FROM identity_map FINAL \
                         WHERE project_id = toUUID({pid}) AND profile_id = {prof} \
                     ) \
@@ -2285,7 +2386,12 @@ impl EventStore for ClickHouseStore {
                 )
                 .await?;
         }
-        for table in ["profiles", "profile_counters", "identity_map"] {
+        for table in [
+            "profiles",
+            "profile_counters",
+            "counter_operations",
+            "identity_map",
+        ] {
             let sql = format!(
                 "ALTER TABLE {table} DELETE WHERE project_id = toUUID({pid}) AND profile_id = {prof} SETTINGS mutations_sync = 1"
             );
@@ -2306,6 +2412,7 @@ impl EventStore for ClickHouseStore {
             "sessions",
             "profiles",
             "profile_counters",
+            "counter_operations",
             "identity_map",
             "ai_crawler_hits",
             "replay_segments",
@@ -2318,30 +2425,86 @@ impl EventStore for ClickHouseStore {
         Ok(0)
     }
 
-    async fn run_maintenance(&self, retention_days: u32) -> TrackdockResult<MaintenanceStats> {
-        let cutoff = Utc::now().timestamp_millis() - (retention_days as i64) * 86_400_000;
-        let hour_cutoff = (cutoff / 3_600_000) * 3_600_000;
-        let day_cutoff = (cutoff / 86_400_000) * 86_400_000;
-        for (table, col, bound) in [
-            ("events", "created_at", cutoff),
-            ("events_hourly_rollup", "hour_ts", hour_cutoff),
-            ("events_overview_hourly_rollup", "hour_ts", hour_cutoff),
-            ("events_daily_dim_rollup", "day_ts", day_cutoff),
-            ("sessions", "ended_at", cutoff),
-            ("ai_crawler_hits", "created_at", cutoff),
-            ("replay_segments", "started_at", cutoff),
-        ] {
-            let _ = self
-                .exec_raw(
-                    &format!("ALTER TABLE {table} DELETE WHERE {col} < {bound}"),
-                    Some(&self.database),
-                )
-                .await?;
+    async fn run_maintenance(&self, days: u32) -> TrackdockResult<MaintenanceStats> {
+        self.maintain(None, days).await
+    }
+
+    async fn run_project_maintenance(
+        &self,
+        project: Uuid,
+        days: u32,
+    ) -> TrackdockResult<MaintenanceStats> {
+        self.maintain(Some(project), days).await
+    }
+
+    async fn alias_page(
+        &self,
+        project_id: Uuid,
+        after: &str,
+        profile: Option<&str>,
+    ) -> TrackdockResult<Vec<ProfileMutation>> {
+        let mut params = ChParams::new();
+        let cursor = params.bind_str(after);
+        let filter = profile.map(|id| format!(" AND profile_id = {}", params.bind_str(id))).unwrap_or_default();
+        #[derive(Deserialize)]
+        struct AliasRow {
+            device_id: String,
+            profile_id: String,
+            updated_at: Value,
         }
-        Ok(MaintenanceStats {
-            deleted_events: 0,
-            dropped_partitions: 0,
-        })
+        let rows=self.query_json_params::<AliasRow>(&format!("SELECT device_id,profile_id,updated_at FROM identity_map FINAL WHERE project_id=toUUID('{project_id}') AND device_id>{cursor}{filter} ORDER BY device_id LIMIT 200"), &params).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ProfileMutation::Alias {
+                project_id,
+                device_id: r.device_id,
+                profile_id: r.profile_id,
+                updated_at_ms: val_i64(&r.updated_at),
+            })
+            .collect())
+    }
+
+    async fn session_page(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<SessionDelta>> {
+        range.validate()?;
+        let mut params = ChParams::new();
+        let cursor = params.bind_str(after);
+        self.query_json_params(
+            &format!(
+                "SELECT project_id, session_id, profile_id, device_id, started_at AS started_at_ms, ended_at AS ended_at_ms, \
+                    duration_ms, event_count, pageview_count, entry_path, exit_path, referrer, channel, \
+                    ai_engine, utm_source, utm_medium, utm_campaign, country, device, browser, os, updated_at AS updated_at_ms \
+                 FROM sessions FINAL WHERE project_id = toUUID('{project}') AND started_at >= {} \
+                 AND started_at < {} AND session_id > {cursor} ORDER BY session_id LIMIT 200 \
+                 SETTINGS output_format_json_quote_64bit_integers = 0",
+                range.start_ms, range.end_ms
+            ),
+            &params,
+        )
+        .await
+    }
+
+    async fn replay_session_ids(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<String>> {
+        range.validate()?;
+        let mut params = ChParams::new();
+        let cursor = params.bind_str(after);
+        #[derive(Deserialize)]
+        struct Session {
+            session_id: String,
+        }
+        let rows = self.query_json_params::<Session>(&format!(
+            "SELECT DISTINCT session_id FROM replay_segments FINAL WHERE project_id = toUUID('{project}') AND started_at >= {} AND started_at < {} AND session_id > {cursor} ORDER BY session_id LIMIT 100",
+            range.start_ms, range.end_ms), &params).await?;
+        Ok(rows.into_iter().map(|r| r.session_id).collect())
     }
 
     fn engine_name(&self) -> &'static str {
@@ -2592,6 +2755,27 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        loop {
+            assert!(socket.read_buf(&mut buf).await.unwrap() > 0 && buf.len() <= 65536);
+            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let size: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                if buf.len() >= end + 4 + size {
+                    return String::from_utf8(buf).unwrap();
+                }
+            }
+        }
+    }
+
     use trackdock_core::{FunnelStep, SeriesSpec};
 
     async fn spawn_mock_ch(response_body: &'static str) -> (std::net::SocketAddr, tokio::task::JoinHandle<String>) {
@@ -2599,9 +2783,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let handle = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 16384];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req = read_request(&mut sock).await;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
                 response_body.len(),
@@ -2636,7 +2818,9 @@ mod tests {
             r#"{"data":[{"bucket_ms":"1760054400000","bval":"","val":120}]}"#,
         )
         .await;
-        let store = ClickHouseStore::from_url(&format!("http://{addr}/trackdock")).unwrap();
+        let store = ClickHouseStore::from_url(&format!("http://{addr}/trackdock"))
+            .unwrap()
+            .with_select_final(false);
         let start = 1_760_054_400_000_i64; // exact day/hour boundary
         let end = start + 90 * 86_400_000; // 90d span -> auto-coarsens Hour to Day
         let res = store
@@ -2774,9 +2958,7 @@ mod tests {
 
         let mock = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 8192];
-            let n = sock.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req = read_request(&mut sock).await;
             sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                 .await
                 .unwrap();
@@ -2832,11 +3014,9 @@ mod tests {
             let mut reqs = Vec::new();
             for _ in 0..2 {
                 let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = vec![0u8; 16384];
-                let n = sock.read(&mut buf).await.unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let req = read_request(&mut sock).await;
                 let body = if req.contains("events_overview_hourly_rollup") {
-                    r#"{"data":[{"total_events":"1000","unique_visitors":"250","total_sessions":"300","pageviews":"600","total_revenue":1234.5}]}"#
+                    r#"{"data":[{"total_events":"1000","unique_visitors":"250","total_sessions":"300","pageviews":"600","revenue_by_currency":[["USD",1234.5]]}]}"#
                 } else {
                     r#"{"data":[{"sess_cnt":"300","avg_dur":45000.0,"bounced":"90"}]}"#
                 };
@@ -2851,7 +3031,9 @@ mod tests {
             reqs
         });
 
-        let store = ClickHouseStore::from_url(&format!("http://{addr}/trackdock")).unwrap();
+        let store = ClickHouseStore::from_url(&format!("http://{addr}/trackdock"))
+            .unwrap()
+            .with_select_final(false);
         let start = 1_760_054_400_000_i64; // exact hour/day boundary
         let end = start + 90 * 86_400_000;
         let metrics = store

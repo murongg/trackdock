@@ -313,13 +313,23 @@ pub fn parse_stripe_webhook(
     if amount_cents <= 0.0 {
         return None;
     }
-    let abs_revenue = (amount_cents / 100.0 * 100.0).round() / 100.0;
-    let revenue = if is_refund { -abs_revenue } else { abs_revenue };
     let currency = obj
         .get("currency")
         .and_then(Value::as_str)
         .unwrap_or("USD")
         .to_ascii_uppercase();
+
+    let unit = match currency.as_str() {
+        "BIF" | "CLP" | "DJF" | "GNF" | "JPY" | "KMF" | "KRW" | "MGA" | "PYG" | "RWF" | "VND"
+        | "VUV" | "XAF" | "XOF" | "XPF" => 1.0,
+        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 1000.0,
+        _ => 100.0,
+    };
+    let revenue = if is_refund {
+        -amount_cents
+    } else {
+        amount_cents
+    } / unit;
 
     let profile_id = obj
         .pointer("/metadata/profileId")
@@ -662,4 +672,15 @@ mod tests {
         assert_eq!(ev_a.revenue, Some(-15.0));
         assert_eq!(ev_b.revenue, Some(-15.0));
     }
+}
+
+#[test]
+fn stripe_zero_decimal_amounts_are_already_in_major_units() {
+    let event = serde_json::json!({"type":"charge.succeeded","id":"synth_jpy","data":{"object":{"amount":500,"currency":"jpy"}}});
+    assert_eq!(
+        parse_stripe_webhook(Uuid::nil(), &event, 1)
+            .unwrap()
+            .revenue,
+        Some(500.0)
+    );
 }

@@ -16,3 +16,6 @@ tracing.workspace = true
 trackdock-core.workspace = true
 url = "2.5"
 uuid.workspace = true
+
+[dev-dependencies]
+trackdock-store-conformance.workspace = true

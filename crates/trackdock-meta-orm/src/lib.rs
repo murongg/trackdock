@@ -26,6 +26,168 @@ use crate::entities::{
     org_members, organizations, projects, share_links, system_state, users,
 };
 
+fn role_rank(role: OrgRole) -> u8 {
+    match role {
+        OrgRole::Read => 1,
+        OrgRole::Write => 2,
+        OrgRole::Admin => 3,
+        OrgRole::Owner => 4,
+    }
+}
+
+async fn insert_user(
+    db: &impl sea_orm::ConnectionTrait,
+    email: &str,
+    name: &str,
+    password_hash: &str,
+) -> TrackdockResult<UserRecord> {
+    let id = Uuid::now_v7();
+    let now = Utc::now().timestamp_millis();
+    let normalized_email = email.trim().to_ascii_lowercase();
+    let inserted = users::ActiveModel {
+        id: Set(id),
+        email: Set(normalized_email),
+        name: Set(name.to_string()),
+        password_hash: Set(password_hash.to_string()),
+        created_at: Set(now),
+        updated_at: Set(now),
+    }
+    .insert(db)
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("UNIQUE") || msg.contains("duplicate key") {
+            TrackdockError::InvalidInput("email is already registered".into())
+        } else {
+            map_db(e)
+        }
+    })?;
+
+    Ok(UserRecord {
+        id: inserted.id,
+        email: inserted.email,
+        name: inserted.name,
+        created_at_ms: inserted.created_at,
+    })
+}
+
+async fn write_member(
+    db: &impl sea_orm::ConnectionTrait,
+    org_id: Uuid,
+    user_id: Uuid,
+    role: OrgRole,
+) -> TrackdockResult<()> {
+    let now = Utc::now().timestamp_millis();
+    org_members::Entity::insert(org_members::ActiveModel {
+        org_id: Set(org_id),
+        user_id: Set(user_id),
+        role: Set(role.as_str().to_string()),
+        created_at: Set(now),
+    })
+    .on_conflict(
+        OnConflict::columns([org_members::Column::OrgId, org_members::Column::UserId])
+            .update_column(org_members::Column::Role)
+            .to_owned(),
+    )
+    .exec(db)
+    .await
+    .map_err(map_db)?;
+    Ok(())
+}
+
+async fn lock_membership(
+    tx: &sea_orm::DatabaseTransaction,
+    org_id: Uuid,
+    user_id: Uuid,
+    may_remove_owner: bool,
+) -> TrackdockResult<Option<OrgRole>> {
+    // Serialize changes to different owners of the same organization before counting them.
+    organizations::Entity::update_many()
+        .col_expr(
+            organizations::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(Utc::now().timestamp_millis()),
+        )
+        .filter(organizations::Column::Id.eq(org_id))
+        .exec(tx)
+        .await
+        .map_err(map_db)?;
+    let existing = org_members::Entity::find_by_id((org_id, user_id))
+        .one(tx)
+        .await
+        .map_err(map_db)?
+        .map(|m| parse_org_role(&m.role))
+        .transpose()?;
+    if existing == Some(OrgRole::Owner)
+        && may_remove_owner
+        && org_members::Entity::find()
+            .filter(org_members::Column::OrgId.eq(org_id))
+            .filter(org_members::Column::Role.eq("owner"))
+            .count(tx)
+            .await
+            .map_err(map_db)?
+            <= 1
+    {
+        return Err(TrackdockError::InvalidInput(
+            "cannot remove the last owner".into(),
+        ));
+    }
+    Ok(existing)
+}
+
+async fn join_invite(
+    tx: &sea_orm::DatabaseTransaction,
+    inv: &OrgInviteRecord,
+    user: &UserRecord,
+) -> TrackdockResult<OrgRole> {
+    let current = lock_membership(tx, inv.org_id, user.id, false).await?;
+    let now = Utc::now().timestamp_millis();
+    let claimed = org_invitations::Entity::update_many()
+        .col_expr(
+            org_invitations::Column::AcceptedAt,
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .filter(org_invitations::Column::Id.eq(inv.id))
+        .filter(org_invitations::Column::OrgId.eq(inv.org_id))
+        .filter(org_invitations::Column::Email.eq(&user.email))
+        .filter(org_invitations::Column::Role.eq(inv.role.as_str()))
+        .filter(org_invitations::Column::AcceptedAt.is_null())
+        .filter(org_invitations::Column::ExpiresAt.gt(now))
+        .exec(tx)
+        .await
+        .map_err(map_db)?;
+    if claimed.rows_affected != 1 {
+        return Err(TrackdockError::InvalidInput(
+            "invalid, expired or used invitation".into(),
+        ));
+    }
+    if let Some(role) = current.filter(|r| role_rank(*r) >= role_rank(inv.role)) {
+        return Ok(role);
+    }
+    write_member(tx, inv.org_id, user.id, inv.role).await?;
+    Ok(inv.role)
+}
+
+async fn initialize_state(
+    db: &impl sea_orm::ConnectionTrait,
+    key: &str,
+    value: &str,
+) -> TrackdockResult<()> {
+    system_state::Entity::insert(system_state::ActiveModel {
+        key: Set(key.into()),
+        value: Set(value.into()),
+        updated_at: Set(Utc::now().timestamp_millis()),
+    })
+    .on_conflict(
+        OnConflict::column(system_state::Column::Key)
+            .update_column(system_state::Column::UpdatedAt)
+            .to_owned(),
+    )
+    .exec(db)
+    .await
+    .map_err(map_db)?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct SeaOrmMetadataStore {
     write_db: DatabaseConnection,
@@ -354,7 +516,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             client_id: Set(public_client_id.clone()),
             secret_hash: Set(String::new()),
             mode: Set("root".to_string()),
-            cors_origins: Set(cors_val),
+            cors_origins: Set(json!([])),
             revoked_at: Set(None),
             created_at: Set(now),
         }
@@ -381,7 +543,7 @@ impl MetadataStore for SeaOrmMetadataStore {
                 client_id: public_client_id,
                 secret_hash: String::new(),
                 mode: ClientMode::Root,
-                cors_origins: cors_vec,
+                cors_origins: vec![],
             },
             client_secret: String::new(),
         };
@@ -459,12 +621,8 @@ impl MetadataStore for SeaOrmMetadataStore {
         let public_client_id = format!("{prefix}{}", &Uuid::new_v4().simple().to_string()[..16]);
         let plain_secret = format!("td_sec_{}", Uuid::new_v4().simple());
         let secret_hash = hash_secret(&plain_secret);
-        let cors_vec: Vec<String> = if cors_origins.is_empty() {
-            vec!["*".into()]
-        } else {
-            cors_origins.to_vec()
-        };
-        let cors_val = serde_json::to_value(&cors_vec).unwrap_or_else(|_| json!(["*"]));
+        let cors_vec = cors_origins.to_vec();
+        let cors_val = json!(cors_vec);
 
         clients::ActiveModel {
             id: Set(id),
@@ -521,6 +679,9 @@ impl MetadataStore for SeaOrmMetadataStore {
     }
 
     async fn set_system_state(&self, key: &str, value: &str) -> TrackdockResult<()> {
+        if key == "auth_signing_secret" {
+            return initialize_state(&self.write_db, key, value).await;
+        }
         let now = Utc::now().timestamp_millis();
         system_state::Entity::insert(system_state::ActiveModel {
             key: Set(key.to_string()),
@@ -1050,40 +1211,80 @@ impl MetadataStore for SeaOrmMetadataStore {
             .map_err(map_db)
     }
 
+    async fn register_user(
+        &self,
+        email: &str,
+        name: &str,
+        password_hash: &str,
+        invite: Option<&OrgInviteRecord>,
+        allow: bool,
+        org_name: Option<&str>,
+    ) -> TrackdockResult<(UserRecord, bool)> {
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        // Lock a stable row even when the users table is empty.
+        initialize_state(&tx, "registration_lock", "").await?;
+        let first = users::Entity::find().count(&tx).await.map_err(map_db)? == 0;
+        if !first && !allow && invite.is_none() {
+            return Err(TrackdockError::Unauthorized(
+                "public registration is disabled".into(),
+            ));
+        }
+        let user = insert_user(&tx, email, name, password_hash).await?;
+        if let Some(inv) = invite {
+            join_invite(&tx, inv, &user).await?;
+        } else if first {
+            let org = organizations::Entity::find()
+                .order_by_asc(organizations::Column::CreatedAt)
+                .one(&tx)
+                .await
+                .map_err(map_db)?
+                .ok_or_else(|| TrackdockError::Internal("missing default organization".into()))?;
+            if let Some(label) = org_name {
+                organizations::Entity::update_many()
+                    .col_expr(
+                        organizations::Column::Name,
+                        sea_orm::sea_query::Expr::value(label.to_owned()),
+                    )
+                    .filter(organizations::Column::Id.eq(org.id))
+                    .exec(&tx)
+                    .await
+                    .map_err(map_db)?;
+            }
+            write_member(&tx, org.id, user.id, OrgRole::Owner).await?;
+        }
+        tx.commit().await.map_err(map_db)?;
+        Ok((user, !first && invite.is_none()))
+    }
+    async fn accept_invite(
+        &self,
+        inv: &OrgInviteRecord,
+        user: &UserRecord,
+    ) -> TrackdockResult<OrgRole> {
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        let role = join_invite(&tx, inv, user).await?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(role)
+    }
+    async fn upgrade_password(&self, id: Uuid, old: &str, new: &str) -> TrackdockResult<()> {
+        users::Entity::update_many()
+            .col_expr(
+                users::Column::PasswordHash,
+                sea_orm::sea_query::Expr::value(new.to_owned()),
+            )
+            .filter(users::Column::Id.eq(id))
+            .filter(users::Column::PasswordHash.eq(old))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(())
+    }
     async fn create_user(
         &self,
         email: &str,
         name: &str,
         password_hash: &str,
     ) -> TrackdockResult<UserRecord> {
-        let id = Uuid::now_v7();
-        let now = Utc::now().timestamp_millis();
-        let normalized_email = email.trim().to_ascii_lowercase();
-        let inserted = users::ActiveModel {
-            id: Set(id),
-            email: Set(normalized_email),
-            name: Set(name.to_string()),
-            password_hash: Set(password_hash.to_string()),
-            created_at: Set(now),
-            updated_at: Set(now),
-        }
-        .insert(&self.write_db)
-        .await
-        .map_err(|e| {
-            let msg = e.to_string();
-            if msg.contains("UNIQUE") || msg.contains("duplicate key") {
-                TrackdockError::InvalidInput("email is already registered".into())
-            } else {
-                map_db(e)
-            }
-        })?;
-
-        Ok(UserRecord {
-            id: inserted.id,
-            email: inserted.email,
-            name: inserted.name,
-            created_at_ms: inserted.created_at,
-        })
+        insert_user(&self.write_db, email, name, password_hash).await
     }
 
     async fn find_user_with_hash(
@@ -1277,29 +1478,20 @@ impl MetadataStore for SeaOrmMetadataStore {
         user_id: Uuid,
         role: OrgRole,
     ) -> TrackdockResult<()> {
-        let now = Utc::now().timestamp_millis();
-        org_members::Entity::insert(org_members::ActiveModel {
-            org_id: Set(org_id),
-            user_id: Set(user_id),
-            role: Set(role.as_str().to_string()),
-            created_at: Set(now),
-        })
-        .on_conflict(
-            OnConflict::columns([org_members::Column::OrgId, org_members::Column::UserId])
-                .update_column(org_members::Column::Role)
-                .to_owned(),
-        )
-        .exec(&self.write_db)
-        .await
-        .map_err(map_db)?;
-        Ok(())
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        lock_membership(&tx, org_id, user_id, role != OrgRole::Owner).await?;
+        write_member(&tx, org_id, user_id, role).await?;
+        tx.commit().await.map_err(map_db)
     }
 
     async fn remove_org_member(&self, org_id: Uuid, user_id: Uuid) -> TrackdockResult<bool> {
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        lock_membership(&tx, org_id, user_id, true).await?;
         let res = org_members::Entity::delete_by_id((org_id, user_id))
-            .exec(&self.write_db)
+            .exec(&tx)
             .await
             .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
         Ok(res.rows_affected > 0)
     }
 
@@ -1421,6 +1613,7 @@ impl MetadataStore for SeaOrmMetadataStore {
                 sea_orm::sea_query::Expr::value(now),
             )
             .filter(org_invitations::Column::Id.eq(invite_id))
+            .filter(org_invitations::Column::ExpiresAt.gt(now))
             .filter(org_invitations::Column::AcceptedAt.is_null())
             .exec(&self.write_db)
             .await
@@ -1912,6 +2105,34 @@ macro_rules! delegate_metadata_store {
             }
             async fn count_users(&self) -> trackdock_core::TrackdockResult<u64> {
                 self.$field.count_users().await
+            }
+            async fn register_user(
+                &self,
+                email: &str,
+                name: &str,
+                password_hash: &str,
+                invite: Option<&trackdock_core::OrgInviteRecord>,
+                allow: bool,
+                org_name: Option<&str>,
+            ) -> trackdock_core::TrackdockResult<(trackdock_core::UserRecord, bool)> {
+                self.$field
+                    .register_user(email, name, password_hash, invite, allow, org_name)
+                    .await
+            }
+            async fn accept_invite(
+                &self,
+                inv: &trackdock_core::OrgInviteRecord,
+                user: &trackdock_core::UserRecord,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::OrgRole> {
+                self.$field.accept_invite(inv, user).await
+            }
+            async fn upgrade_password(
+                &self,
+                id: uuid::Uuid,
+                old: &str,
+                new: &str,
+            ) -> trackdock_core::TrackdockResult<()> {
+                self.$field.upgrade_password(id, old, new).await
             }
             async fn create_user(
                 &self,

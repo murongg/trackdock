@@ -72,7 +72,7 @@ pub fn field_num_expr(field: &FieldRef) -> TrackdockResult<String> {
     })
 }
 
-pub const RESOLVED_PROFILE_EXPR: &str = "COALESCE((SELECT im.profile_id FROM identity_map im WHERE im.project_id = events.project_id AND im.device_id = events.device_id), profile_id)";
+pub const RESOLVED_PROFILE_EXPR: &str = "COALESCE((SELECT im.profile_id FROM identity_map im WHERE events.profile_id = events.device_id AND im.project_id = events.project_id AND im.device_id = events.device_id), profile_id)";
 
 pub fn agg_sql_expr(agg: MetricAgg, agg_field: Option<&FieldRef>) -> TrackdockResult<String> {
     Ok(match agg {

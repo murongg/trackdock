@@ -108,6 +108,9 @@ pub enum ProfileMutation {
         seen_at_ms: i64,
     },
     Increment {
+        // Persist the operation ID in the WAL so retries on either side of a dual write are safe.
+        #[serde(default = "Uuid::now_v7")]
+        operation_id: Uuid,
         project_id: Uuid,
         profile_id: String,
         metric_key: String,
@@ -291,6 +294,7 @@ pub struct ProfileSummary {
     pub last_seen_ms: i64,
     pub event_count: u64,
     pub total_revenue: f64,
+    pub revenue_by_currency: std::collections::BTreeMap<String, f64>,
     pub counters: Vec<(String, f64)>,
 }
 

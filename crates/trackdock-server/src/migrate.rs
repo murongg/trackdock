@@ -7,10 +7,10 @@ use tracing::info;
 use trackdock_core::{
     AiCrawlerHit, AiObservabilityResult, BreakdownQuery, BreakdownResult, CrawlerSummaryResult,
     DateRange, EnrichedEvent, EventListQuery, EventPage, EventStore, FunnelQuery, FunnelResult,
-    LiveStatsResult, MaintenanceStats, MetadataStore, MetricsQuery, MetricsResult,
-    ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ReplaySegment,
-    ReplaySessionSummary, RetentionQuery, RetentionResult, SessionBreakdownQuery, SessionDelta,
-    TimelinePage, TrackdockResult, TrendQuery, TrendResult,
+    LiveStatsResult, MaintenanceStats, MetadataStore, MetricsQuery, MetricsResult, ProfileListPage,
+    ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary,
+    RetentionQuery, RetentionResult, SessionBreakdownQuery, SessionDelta, TimelinePage,
+    TrackdockResult, TrendQuery, TrendResult,
 };
 use uuid::Uuid;
 
@@ -48,7 +48,15 @@ impl DualEventStore {
 
 #[async_trait]
 impl EventStore for DualEventStore {
-    async fn insert_events(&self, batch: &[EnrichedEvent], idempotent: bool) -> TrackdockResult<()> {
+    async fn has_events(&self) -> TrackdockResult<bool> {
+        Ok(self.primary.has_events().await? || self.secondary.has_events().await?)
+    }
+
+    async fn insert_events(
+        &self,
+        batch: &[EnrichedEvent],
+        idempotent: bool,
+    ) -> TrackdockResult<()> {
         self.primary.insert_events(batch, idempotent).await?;
         self.secondary.insert_events(batch, true).await?;
         Ok(())
@@ -211,6 +219,47 @@ impl EventStore for DualEventStore {
         Ok(a)
     }
 
+    async fn alias_page(
+        &self,
+        project_id: Uuid,
+        after: &str,
+        profile: Option<&str>,
+    ) -> TrackdockResult<Vec<ProfileMutation>> {
+        self.reader().alias_page(project_id, after, profile).await
+    }
+
+    async fn session_page(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<SessionDelta>> {
+        self.reader().session_page(project, range, after).await
+    }
+
+    async fn replay_session_ids(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<String>> {
+        self.reader()
+            .replay_session_ids(project, range, after)
+            .await
+    }
+
+    async fn run_project_maintenance(
+        &self,
+        project: Uuid,
+        days: u32,
+    ) -> TrackdockResult<MaintenanceStats> {
+        let stats = self.primary.run_project_maintenance(project, days).await?;
+        self.secondary
+            .run_project_maintenance(project, days)
+            .await?;
+        Ok(stats)
+    }
+
     async fn run_maintenance(&self, retention_days: u32) -> TrackdockResult<MaintenanceStats> {
         let s1 = self.primary.run_maintenance(retention_days).await?;
         let _ = self.secondary.run_maintenance(retention_days).await?;
@@ -230,13 +279,13 @@ impl EventStore for DualEventStore {
 pub struct MigrationReport {
     pub projects: usize,
     pub events_copied: u64,
-    pub sessions_rebuilt: u64,
+    pub sessions_copied: u64,
     pub profiles_copied: u64,
     pub replay_segments_copied: u64,
     pub crawler_hits_copied: u64,
 }
 
-/// Streams historical events, reconstructed sessions, profiles (with counters & identity aliases),
+/// Streams historical events, session snapshots, profiles (with counters & identity aliases),
 /// and paginated replay segments across any pair of `EventStore` implementations using idempotent
 /// batch writes and cursor pagination so large migrations are restart-safe.
 pub async fn backfill_event_store(
@@ -247,12 +296,17 @@ pub async fn backfill_event_store(
 ) -> Result<MigrationReport> {
     let projects = meta.list_projects().await?;
     let now_ms = Utc::now().timestamp_millis() + 60_000;
-    let start_ms = now_ms - lookback_days.max(1) * 86_400_000;
-    let range = DateRange {
-        start_ms,
-        end_ms: now_ms,
-        timezone: "UTC".into(),
-    };
+    anyhow::ensure!((1..=3650).contains(&lookback_days), "days must be 1..3650");
+    let start_ms = now_ms - lookback_days * 86_400_000;
+    // Half-open windows keep long backfills inside the interactive query limit.
+    let windows: Vec<_> = (start_ms..now_ms)
+        .step_by(365 * 86_400_000usize)
+        .map(|start_ms| DateRange {
+            start_ms,
+            end_ms: (start_ms + 365 * 86_400_000).min(now_ms),
+            timezone: "UTC".into(),
+        })
+        .collect();
 
     let mut report = MigrationReport {
         projects: projects.len(),
@@ -260,110 +314,59 @@ pub async fn backfill_event_store(
     };
 
     for proj in &projects {
-        // 1. Stream events with keyset cursor pagination, reconstructing sessions & identity_map aliases
-        let mut cursor = None;
-        let mut sessions_map: std::collections::HashMap<String, SessionDelta> =
-            std::collections::HashMap::new();
-        let mut seen_aliases: std::collections::HashSet<(String, String)> =
-            std::collections::HashSet::new();
-        let mut alias_mutations: Vec<ProfileMutation> = Vec::new();
-
-        loop {
-            let page = source
-                .query_events(&EventListQuery {
-                    project_id: proj.id,
-                    range: range.clone(),
-                    event_name: None,
-                    profile_id: None,
-                    filters: vec![],
-                    cursor,
-                    limit: 200,
-                })
-                .await?;
-            if page.events.is_empty() {
-                break;
-            }
-            target.insert_events(&page.events, true).await?;
-            report.events_copied += page.events.len() as u64;
-
-            for ev in &page.events {
-                if !ev.device_id.is_empty()
-                    && !ev.profile_id.is_empty()
-                    && ev.device_id != ev.profile_id
-                    && seen_aliases.insert((ev.device_id.clone(), ev.profile_id.clone()))
-                {
-                    alias_mutations.push(ProfileMutation::Alias {
+        // 1. Stream historical events and their stored session snapshots.
+        for range in windows.iter().rev() {
+            let mut cursor = None;
+            loop {
+                let page = source
+                    .query_events(&EventListQuery {
                         project_id: proj.id,
-                        device_id: ev.device_id.clone(),
-                        profile_id: ev.profile_id.clone(),
-                        updated_at_ms: ev.created_at_ms,
-                    });
+                        range: range.clone(),
+                        event_name: None,
+                        profile_id: None,
+                        filters: vec![],
+                        cursor,
+                        limit: 200,
+                    })
+                    .await?;
+                if page.events.is_empty() {
+                    break;
                 }
-                if !ev.session_id.is_empty() {
-                    let is_pv = u32::from(ev.name == "screen_view");
-                    sessions_map
-                        .entry(ev.session_id.clone())
-                        .and_modify(|s| {
-                            if ev.created_at_ms < s.started_at_ms {
-                                s.started_at_ms = ev.created_at_ms;
-                                if !ev.path.is_empty() {
-                                    s.entry_path = ev.path.clone();
-                                }
-                            }
-                            if ev.created_at_ms > s.ended_at_ms {
-                                s.ended_at_ms = ev.created_at_ms;
-                                if !ev.path.is_empty() {
-                                    s.exit_path = ev.path.clone();
-                                }
-                            }
-                            s.duration_ms = (s.ended_at_ms - s.started_at_ms).max(0) as u64;
-                            s.event_count += 1;
-                            s.pageview_count += is_pv;
-                            s.updated_at_ms = s.updated_at_ms.max(ev.created_at_ms);
-                        })
-                        .or_insert_with(|| SessionDelta {
-                            project_id: proj.id,
-                            session_id: ev.session_id.clone(),
-                            profile_id: ev.profile_id.clone(),
-                            device_id: ev.device_id.clone(),
-                            started_at_ms: ev.created_at_ms,
-                            ended_at_ms: ev.created_at_ms,
-                            duration_ms: 0,
-                            event_count: 1,
-                            pageview_count: is_pv,
-                            entry_path: ev.path.clone(),
-                            exit_path: ev.path.clone(),
-                            referrer: ev.referrer.clone(),
-                            channel: ev.channel.clone(),
-                            ai_engine: ev.ai_engine.clone(),
-                            utm_source: ev.utm_source.clone(),
-                            utm_medium: ev.utm_medium.clone(),
-                            utm_campaign: ev.utm_campaign.clone(),
-                            country: ev.country.clone(),
-                            device: ev.device.clone(),
-                            browser: ev.browser.clone(),
-                            os: ev.os.clone(),
-                            updated_at_ms: ev.created_at_ms,
-                        });
+                target.insert_events(&page.events, true).await?;
+                report.events_copied += page.events.len() as u64;
+
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
                 }
             }
 
-            match page.next_cursor {
-                Some(next) => cursor = Some(next),
-                None => break,
+            // Reconstructing from a partial event history changes attribution and session duration.
+            let mut after = String::new();
+            loop {
+                let sessions = source.session_page(proj.id, range, &after).await?;
+                let Some(last) = sessions.last() else {
+                    break;
+                };
+                after.clone_from(&last.session_id);
+                target.upsert_sessions(&sessions).await?;
+                report.sessions_copied += sessions.len() as u64;
+                if sessions.len() < 200 {
+                    break;
+                }
             }
         }
-
-        if !sessions_map.is_empty() {
-            let all_sessions: Vec<SessionDelta> = sessions_map.into_values().collect();
-            for chunk in all_sessions.chunks(200) {
-                target.upsert_sessions(chunk).await?;
-                report.sessions_rebuilt += chunk.len() as u64;
-            }
-        }
-        if !alias_mutations.is_empty() {
-            for chunk in alias_mutations.chunks(200) {
-                target.apply_profile_mutations(chunk).await?;
+        // Only the source identity map establishes ownership, never a shared server IP or UA.
+        let mut after = String::new();
+        loop {
+            let aliases = source.alias_page(proj.id, &after, None).await?;
+            let Some(ProfileMutation::Alias { device_id, .. }) = aliases.last() else {
+                break;
+            };
+            after.clone_from(device_id);
+            target.apply_profile_mutations(&aliases).await?;
+            if aliases.len() < 200 {
+                break;
             }
         }
 
@@ -404,12 +407,12 @@ pub async fn backfill_event_store(
                             cursor: None,
                             limit: 1,
                         })
-                        .await
-                        .map(|t| t.counters)
-                        .unwrap_or_default();
+                        .await?
+                        .counters;
                     for (k, val) in &prof.counters {
                         if !existing.iter().any(|(ek, _)| ek == k) {
                             mutations.push(ProfileMutation::Increment {
+                                operation_id: Uuid::now_v7(),
                                 project_id: proj.id,
                                 profile_id: prof.profile_id.clone(),
                                 metric_key: k.clone(),
@@ -428,55 +431,42 @@ pub async fn backfill_event_store(
             }
         }
 
-        // 3. Copy replay segments across paginated time windows (removes 100-session cap)
-        let mut replay_end_ms = range.end_ms;
-        let mut seen_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
-        while replay_end_ms > range.start_ms {
-            let win = DateRange {
-                start_ms: range.start_ms,
-                end_ms: replay_end_ms,
-                timezone: "UTC".into(),
-            };
-            let sessions = source.list_replay_sessions(proj.id, &win, 100).await?;
-            if sessions.is_empty() {
-                break;
-            }
-            let mut min_start = replay_end_ms;
-            let mut new_in_batch = 0usize;
-            for sess in &sessions {
-                min_start = min_start.min(sess.started_at_ms);
-                if !seen_sessions.insert(sess.session_id.clone()) {
-                    continue;
+        let mut seen_sessions = std::collections::HashSet::new();
+        for range in &windows {
+            // Session IDs are unique even when hundreds of recordings start in one millisecond.
+            let mut after = String::new();
+            loop {
+                let ids = source.replay_session_ids(proj.id, range, &after).await?;
+                for id in &ids {
+                    if !seen_sessions.insert(id.clone()) {
+                        continue;
+                    }
+                    for segment in source.query_replay_segments(proj.id, id).await? {
+                        target.insert_replay_segment(&segment).await?;
+                        report.replay_segments_copied += 1;
+                    }
                 }
-                new_in_batch += 1;
-                let segs = source
-                    .query_replay_segments(proj.id, &sess.session_id)
-                    .await?;
-                for seg in segs {
-                    target.insert_replay_segment(&seg).await?;
-                    report.replay_segments_copied += 1;
+                if ids.len() < 100 {
+                    break;
                 }
+                after = ids.last().unwrap().clone();
             }
-            if sessions.len() < 100 || new_in_batch == 0 || min_start >= replay_end_ms {
-                break;
-            }
-            replay_end_ms = min_start;
-        }
 
-        // 4. Stream GEO AI crawler hits using (created_at_ms, hit_id) keyset cursor pagination
-        let mut crawler_cursor = None;
-        loop {
-            let (hits, next_cursor) = source
-                .query_crawler_hits(proj.id, &range, crawler_cursor, 200)
-                .await?;
-            if hits.is_empty() {
-                break;
-            }
-            target.insert_crawler_hits(&hits).await?;
-            report.crawler_hits_copied += hits.len() as u64;
-            match next_cursor {
-                Some(next) => crawler_cursor = Some(next),
-                None => break,
+            // 4. Stream GEO AI crawler hits using (created_at_ms, hit_id) keyset cursor pagination
+            let mut crawler_cursor = None;
+            loop {
+                let (hits, next_cursor) = source
+                    .query_crawler_hits(proj.id, &range, crawler_cursor, 200)
+                    .await?;
+                if hits.is_empty() {
+                    break;
+                }
+                target.insert_crawler_hits(&hits).await?;
+                report.crawler_hits_copied += hits.len() as u64;
+                match next_cursor {
+                    Some(next) => crawler_cursor = Some(next),
+                    None => break,
+                }
             }
         }
     }
@@ -486,7 +476,7 @@ pub async fn backfill_event_store(
         to = target.engine_name(),
         projects = report.projects,
         events = report.events_copied,
-        sessions = report.sessions_rebuilt,
+        sessions = report.sessions_copied,
         profiles = report.profiles_copied,
         replays = report.replay_segments_copied,
         crawler_hits = report.crawler_hits_copied,
@@ -504,7 +494,10 @@ pub async fn migrate_metadata_store(
 ) -> Result<usize> {
     let snapshot = source.export_metadata_snapshot().await?;
     let migrated = target.import_metadata_snapshot(&snapshot).await?;
-    info!(migrated_projects = migrated, "completed lossless metadata store migration");
+    info!(
+        migrated_projects = migrated,
+        "completed lossless metadata store migration"
+    );
     Ok(migrated)
 }
 
@@ -529,6 +522,37 @@ mod tests {
             .unwrap();
         assert!(seeded.events >= 40);
 
+        let now = Utc::now().timestamp_millis();
+        src.apply_profile_mutations(&[ProfileMutation::Alias {
+            project_id: client.project_id,
+            device_id: "synth_device_only".into(),
+            profile_id: "synth_account".into(),
+            updated_at_ms: now,
+        }])
+        .await
+        .unwrap();
+        for i in 0..101 {
+            src.insert_replay_segment(&ReplaySegment {
+                segment_id: Uuid::now_v7(),
+                project_id: client.project_id,
+                session_id: format!("synth_{i}"),
+                profile_id: "synth".into(),
+                seq: 1,
+                started_at_ms: now,
+                ended_at_ms: now,
+                event_count: 1,
+                payload: serde_json::json!([]),
+                created_at_ms: now,
+            })
+            .await
+            .unwrap();
+        }
+        let long = backfill_event_store(&src_meta, &src_events, &dst_events, 730)
+            .await
+            .unwrap();
+        assert!(long.replay_segments_copied >= 101);
+        let aliases = dst.alias_page(client.project_id, "", None).await.unwrap();
+        assert!(aliases.iter().any(|m|matches!(m,ProfileMutation::Alias{device_id,profile_id,..} if device_id=="synth_device_only" && profile_id=="synth_account")));
         let report1 = backfill_event_store(&src_meta, &src_events, &dst_events, 7)
             .await
             .unwrap();
@@ -556,6 +580,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(metrics.total_events, seeded.events as u64);
+        let exits = SessionBreakdownQuery {
+            project_id: client.project_id,
+            range: range.clone(),
+            dimension: trackdock_core::SessionDimension::ExitPath,
+            limit: 20,
+        };
+        let expected = src.query_session_breakdown(&exits).await.unwrap();
+        let actual = dst.query_session_breakdown(&exits).await.unwrap();
+        assert_eq!(actual.rows.len(), expected.rows.len());
+        assert_eq!(actual.rows[0].key, expected.rows[0].key);
 
         let crawlers = dst_events
             .query_crawler_summary(client.project_id, &range)
@@ -631,8 +665,17 @@ mod tests {
         let count = migrate_metadata_store(&src_meta, &dst_meta).await.unwrap();
         assert_eq!(count, 1);
         let dst_proj = dst_meta.get_project(src_client.project_id).await.unwrap();
-        assert!(dst_proj.is_some(), "migrated project must preserve exact UUID");
-        let dst_cli = dst_meta.resolve_client(&src_client.client_id).await.unwrap();
-        assert!(dst_cli.is_some(), "migrated API client key must remain valid");
+        assert!(
+            dst_proj.is_some(),
+            "migrated project must preserve exact UUID"
+        );
+        let dst_cli = dst_meta
+            .resolve_client(&src_client.client_id)
+            .await
+            .unwrap();
+        assert!(
+            dst_cli.is_some(),
+            "migrated API client key must remain valid"
+        );
     }
 }

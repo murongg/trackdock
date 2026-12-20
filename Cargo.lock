@@ -3321,6 +3321,7 @@ dependencies = [
  "blake3",
  "chrono",
  "futures-core",
+ "futures-util",
  "hex",
  "hmac",
  "http-body-util",
@@ -3328,6 +3329,7 @@ dependencies = [
  "moka",
  "redis",
  "reqwest",
+ "ring",
  "rust-embed",
  "serde",
  "serde_json",
@@ -3430,6 +3432,7 @@ dependencies = [
  "tokio",
  "tracing",
  "trackdock-core",
+ "trackdock-store-conformance",
  "url",
  "uuid",
 ]

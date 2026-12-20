@@ -113,6 +113,9 @@ impl RedisCache {
 
 #[async_trait]
 impl CacheStore for RedisCache {
+    fn backend(&self) -> &'static str {
+        "redis"
+    }
     async fn get_bytes(&self, key: &str) -> TrackdockResult<Option<Vec<u8>>> {
         let mut conn = match self.client.get_multiplexed_async_connection().await {
             Ok(c) => c,

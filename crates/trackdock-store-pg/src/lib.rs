@@ -39,6 +39,67 @@ pub struct PgStore {
 }
 
 impl PgStore {
+    async fn maintain(
+        &self,
+        project: Option<Uuid>,
+        retention_days: u32,
+    ) -> TrackdockResult<MaintenanceStats> {
+        let now_ms = Utc::now().timestamp_millis();
+        // Ensure upcoming daily child partitions exist before traffic arrives.
+        ensure_pg_daily_partitions(&self.pool, now_ms).await;
+
+        let cutoff = now_ms - (retention_days as i64) * 86_400_000;
+        // Prefer O(1) metadata `DROP TABLE` for expired `events_YYYYMMDD` child partitions
+        // to avoid PostgreSQL VACUUM bloat on large historical ranges.
+        let dropped_partitions = if project.is_none() {
+            drop_expired_pg_daily_partitions(&self.pool, cutoff).await
+        } else {
+            0
+        };
+
+        // Clean any remaining straggler rows (e.g. from `events_default`).
+        let res = sqlx::query(
+            "DELETE FROM events WHERE ($2::uuid IS NULL OR project_id = $2) AND created_at < $1",
+        )
+        .bind(cutoff)
+        .bind(&project)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        let _ = sqlx::query(
+            "DELETE FROM sessions WHERE ($2::uuid IS NULL OR project_id = $2) AND ended_at < $1",
+        )
+        .bind(cutoff)
+        .bind(&project)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        let _ = sqlx::query("DELETE FROM ai_crawler_hits WHERE ($2::uuid IS NULL OR project_id = $2) AND created_at < $1")
+            .bind(cutoff)
+            .bind(&project)
+            .execute(&self.pool)
+            .await.map_err(map_sqlx)?;
+        let _ = sqlx::query("DELETE FROM events_hourly_rollup WHERE ($2::uuid IS NULL OR project_id = $2) AND hour_ts < $1")
+            .bind((cutoff / 3_600_000) * 3_600_000)
+            .bind(&project)
+            .execute(&self.pool)
+            .await.map_err(map_sqlx)?;
+        let _ = sqlx::query("DELETE FROM events_daily_dim_rollup WHERE ($2::uuid IS NULL OR project_id = $2) AND day_ts < $1")
+            .bind((cutoff / 86_400_000) * 86_400_000)
+            .bind(&project)
+            .execute(&self.pool)
+            .await.map_err(map_sqlx)?;
+        let _ = sqlx::query("DELETE FROM replay_segments WHERE ($2::uuid IS NULL OR project_id = $2) AND started_at < $1")
+            .bind(cutoff)
+            .bind(&project)
+            .execute(&self.pool)
+            .await.map_err(map_sqlx)?;
+        Ok(MaintenanceStats {
+            deleted_events: res.rows_affected(),
+            dropped_partitions,
+        })
+    }
+
     pub async fn connect(database_url: &str) -> TrackdockResult<Self> {
         let pool = PgPoolOptions::new()
             .max_connections(16)
@@ -67,8 +128,7 @@ impl PgStore {
                 COUNT(*) AS total_events, \
                 COUNT(DISTINCT {RESOLVED_PROFILE_EXPR}) AS unique_visitors, \
                 COUNT(DISTINCT NULLIF(session_id, '')) AS total_sessions, \
-                COALESCE(SUM(CASE WHEN name = 'screen_view' THEN 1 ELSE 0 END), 0) AS pageviews, \
-                COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION AS total_revenue \
+                COALESCE(SUM(CASE WHEN name = 'screen_view' THEN 1 ELSE 0 END), 0) AS pageviews \
              FROM events WHERE project_id = "
         ));
         qb.push_bind(project_id);
@@ -77,6 +137,18 @@ impl PgStore {
         qb.push(" AND created_at < ");
         qb.push_bind(range.end_ms);
         push_filters(&mut qb, filters)?;
+
+        let mut revenue_qb=QueryBuilder::<Postgres>::new(
+            "SELECT COALESCE(NULLIF(currency,''),'XXX') AS unit, SUM(revenue) AS amount FROM events WHERE project_id = ");
+        revenue_qb
+            .push_bind(project_id)
+            .push(" AND created_at >= ")
+            .push_bind(range.start_ms)
+            .push(" AND created_at < ")
+            .push_bind(range.end_ms)
+            .push(" AND revenue IS NOT NULL");
+        push_filters(&mut revenue_qb, filters)?;
+        revenue_qb.push(" GROUP BY COALESCE(NULLIF(currency,''),'XXX')");
 
         let mut sess_qb = QueryBuilder::<Postgres>::new(
             "SELECT \
@@ -105,9 +177,22 @@ impl PgStore {
             sess_qb.push(")");
         }
 
-        let (row, srow) = tokio::try_join!(
+        let (revenue_rows, row, srow) = tokio::try_join!(
+            async {
+                revenue_qb
+                    .build()
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(map_sqlx)
+            },
             async { qb.build().fetch_one(&self.pool).await.map_err(map_sqlx) },
-            async { sess_qb.build().fetch_one(&self.pool).await.map_err(map_sqlx) }
+            async {
+                sess_qb
+                    .build()
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(map_sqlx)
+            }
         )?;
 
         let sess_cnt = srow.get::<i64, _>("sess_cnt");
@@ -118,6 +203,10 @@ impl PgStore {
             0.0
         };
 
+        let revenue_by_currency: std::collections::BTreeMap<String, f64> = revenue_rows
+            .into_iter()
+            .map(|r| (r.get("unit"), r.get("amount")))
+            .collect();
         Ok(MetricsResult {
             total_events: row.get::<i64, _>("total_events").max(0) as u64,
             unique_visitors: row.get::<i64, _>("unique_visitors").max(0) as u64,
@@ -125,7 +214,12 @@ impl PgStore {
             pageviews: row.get::<i64, _>("pageviews").max(0) as u64,
             bounce_rate,
             avg_session_duration_ms: srow.get::<f64, _>("avg_dur"),
-            total_revenue: row.get::<f64, _>("total_revenue"),
+            total_revenue: if revenue_by_currency.len() == 1 {
+                revenue_by_currency.values().sum()
+            } else {
+                0.0
+            },
+            revenue_by_currency,
             previous: None,
         })
     }
@@ -133,7 +227,19 @@ impl PgStore {
 
 #[async_trait]
 impl EventStore for PgStore {
-    async fn insert_events(&self, batch: &[EnrichedEvent], idempotent: bool) -> TrackdockResult<()> {
+    async fn has_events(&self) -> TrackdockResult<bool> {
+        Ok(sqlx::query("SELECT 1 FROM events LIMIT 1")
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_sqlx)?
+            .is_some())
+    }
+
+    async fn insert_events(
+        &self,
+        batch: &[EnrichedEvent],
+        idempotent: bool,
+    ) -> TrackdockResult<()> {
         if batch.is_empty() {
             return Ok(());
         }
@@ -334,12 +440,19 @@ impl EventStore for PgStore {
                     }
                 }
                 ProfileMutation::Increment {
+                    operation_id,
                     project_id,
                     profile_id,
                     metric_key,
                     delta,
                     updated_at_ms,
                 } => {
+                    let claim = sqlx::query("INSERT INTO counter_operations (project_id, profile_id, operation_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+                        .bind(project_id).bind(profile_id).bind(operation_id)
+                        .execute(&mut *tx).await.map_err(map_sqlx)?;
+                    if claim.rows_affected() == 0 {
+                        continue;
+                    }
                     sqlx::query(
                         "INSERT INTO profile_counters (project_id, profile_id, metric_key, value, updated_at) \
                          VALUES ($1, $2, $3, $4, $5) \
@@ -534,6 +647,19 @@ impl EventStore for PgStore {
             return Ok(TrendResult {
                 series: ordered.into_iter().flat_map(|(_, v)| v).collect(),
             });
+        }
+        for series in &q.series {
+            trackdock_core::validate_revenue_aggregation(
+                self,
+                q.project_id,
+                &q.range,
+                series.agg,
+                series.agg_field.as_ref(),
+                q.breakdown.as_ref(),
+                series.event_name.as_deref(),
+                &series.filters,
+            )
+            .await?;
         }
         let effective_bucket = q.range.effective_bucket(q.bucket);
         let bucket_ms = match effective_bucket {
@@ -913,6 +1039,17 @@ impl EventStore for PgStore {
 
     async fn query_breakdown(&self, q: &BreakdownQuery) -> TrackdockResult<BreakdownResult> {
         q.range.validate()?;
+        trackdock_core::validate_revenue_aggregation(
+            self,
+            q.project_id,
+            &q.range,
+            q.agg,
+            q.agg_field.as_ref(),
+            Some(&q.dimension),
+            q.event_name.as_deref(),
+            &q.filters,
+        )
+        .await?;
         let dim_expr = field_text_expr(&q.dimension)?;
         let limit = q.limit.clamp(1, 200) as usize;
 
@@ -1090,7 +1227,7 @@ impl EventStore for PgStore {
             if !pid.is_empty() {
                 qb.push(" AND (profile_id = ");
                 qb.push_bind(pid);
-                qb.push(" OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = ");
+                qb.push(" OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = ");
                 qb.push_bind(q.project_id);
                 qb.push(" AND profile_id = ");
                 qb.push_bind(pid);
@@ -1186,14 +1323,14 @@ impl EventStore for PgStore {
         let mut profiles = Vec::with_capacity(rows.len());
         for r in rows {
             let pid_str: String = r.get("profile_id");
-            let stats_row = sqlx::query(
-                "SELECT COUNT(*) AS cnt, COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION AS rev \
+            let stats_rows = sqlx::query(
+                "SELECT COUNT(*) AS cnt,COALESCE(NULLIF(currency,''),'XXX') AS unit, SUM(revenue)::DOUBLE PRECISION AS rev \
                  FROM events WHERE project_id = $1 \
-                 AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
+                 AND (profile_id = $2 OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2)) GROUP BY unit",
             )
             .bind(q.project_id)
             .bind(&pid_str)
-            .fetch_one(&self.pool)
+            .fetch_all(&self.pool)
             .await
             .map_err(map_sqlx)?;
 
@@ -1206,6 +1343,13 @@ impl EventStore for PgStore {
             .await
             .map_err(map_sqlx)?;
 
+            let revenue_by_currency = stats_rows
+                .iter()
+                .filter_map(|r| {
+                    r.get::<Option<f64>, _>("rev")
+                        .map(|v| (r.get::<String, _>("unit"), v))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
             profiles.push(ProfileSummary {
                 profile_id: pid_str,
                 email: r.get("email"),
@@ -1215,8 +1359,16 @@ impl EventStore for PgStore {
                 properties: r.get("properties"),
                 first_seen_ms: r.get("first_seen"),
                 last_seen_ms: r.get("last_seen"),
-                event_count: stats_row.get::<i64, _>("cnt").max(0) as u64,
-                total_revenue: stats_row.get("rev"),
+                event_count: stats_rows
+                    .iter()
+                    .map(|r| r.get::<i64, _>("cnt") as u64)
+                    .sum(),
+                total_revenue: if revenue_by_currency.len() == 1 {
+                    revenue_by_currency.values().sum()
+                } else {
+                    0.0
+                },
+                revenue_by_currency,
                 counters: counter_rows
                     .into_iter()
                     .map(|cr| (cr.get("metric_key"), cr.get("value")))
@@ -1245,7 +1397,7 @@ impl EventStore for PgStore {
         if q.include_anonymous_history {
             qb.push(" AND (profile_id = ");
             qb.push_bind(&q.profile_id);
-            qb.push(" OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = ");
+            qb.push(" OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = ");
             qb.push_bind(q.project_id);
             qb.push(" AND profile_id = ");
             qb.push_bind(&q.profile_id);
@@ -1311,7 +1463,7 @@ impl EventStore for PgStore {
              WHERE project_id = $1 \
                AND source != 'webhook' \
                AND ( \
-                 profile_id = $2 OR device_id IN ( \
+                 profile_id = $2 OR profile_id = device_id AND device_id IN ( \
                    SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2 \
                  ) \
                ) \
@@ -1678,7 +1830,7 @@ impl EventStore for PgStore {
             "SELECT ((created_at / 3600000) * 3600000)::BIGINT AS hour_ts, name, \
                     COUNT(*)::BIGINT AS cnt, COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION AS rev \
              FROM events WHERE project_id = $1 \
-             AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2)) \
+             AND (profile_id = $2 OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2)) \
              GROUP BY hour_ts, name",
         )
         .bind(project_id)
@@ -1689,7 +1841,7 @@ impl EventStore for PgStore {
 
         let ev_res = sqlx::query(
             "DELETE FROM events WHERE project_id = $1 \
-             AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
+             AND (profile_id = $2 OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
         )
         .bind(project_id)
         .bind(profile_id)
@@ -1768,9 +1920,9 @@ impl EventStore for PgStore {
             "DELETE FROM replay_segments WHERE project_id = $1 AND ( \
                 profile_id = $2 \
                 OR profile_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2) \
-                OR session_id IN ( \
+                OR profile_id = '' AND session_id IN ( \
                     SELECT session_id FROM sessions WHERE project_id = $1 AND ( \
-                        profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2) \
+                        profile_id = $2 OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2) \
                     ) \
                 ) \
              )",
@@ -1783,13 +1935,21 @@ impl EventStore for PgStore {
 
         let _ = sqlx::query(
             "DELETE FROM sessions WHERE project_id = $1 \
-             AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
+             AND (profile_id = $2 OR profile_id = device_id AND device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
         )
         .bind(project_id)
         .bind(profile_id)
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx)?;
+
+        let _ =
+            sqlx::query("DELETE FROM counter_operations WHERE project_id = $1 AND profile_id = $2")
+                .bind(project_id)
+                .bind(profile_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx)?;
 
         let _ = sqlx::query(
             "DELETE FROM profile_counters WHERE project_id = $1 AND profile_id = $2",
@@ -1831,6 +1991,7 @@ impl EventStore for PgStore {
             "sessions",
             "profiles",
             "profile_counters",
+            "counter_operations",
             "identity_map",
             "ai_crawler_hits",
             "replay_segments",
@@ -1845,46 +2006,98 @@ impl EventStore for PgStore {
         Ok(ev_res.rows_affected())
     }
 
-    async fn run_maintenance(&self, retention_days: u32) -> TrackdockResult<MaintenanceStats> {
-        let now_ms = Utc::now().timestamp_millis();
-        // Ensure upcoming daily child partitions exist before traffic arrives.
-        ensure_pg_daily_partitions(&self.pool, now_ms).await;
+    async fn run_maintenance(&self, days: u32) -> TrackdockResult<MaintenanceStats> {
+        self.maintain(None, days).await
+    }
 
-        let cutoff = now_ms - (retention_days as i64) * 86_400_000;
-        // Prefer O(1) metadata `DROP TABLE` for expired `events_YYYYMMDD` child partitions
-        // to avoid PostgreSQL VACUUM bloat on large historical ranges.
-        let dropped_partitions = drop_expired_pg_daily_partitions(&self.pool, cutoff).await;
+    async fn run_project_maintenance(
+        &self,
+        project: Uuid,
+        days: u32,
+    ) -> TrackdockResult<MaintenanceStats> {
+        self.maintain(Some(project), days).await
+    }
 
-        // Clean any remaining straggler rows (e.g. from `events_default`).
-        let res = sqlx::query("DELETE FROM events WHERE created_at < $1")
-            .bind(cutoff)
-            .execute(&self.pool)
-            .await
-            .map_err(map_sqlx)?;
-        let _ = sqlx::query("DELETE FROM sessions WHERE ended_at < $1")
-            .bind(cutoff)
-            .execute(&self.pool)
-            .await;
-        let _ = sqlx::query("DELETE FROM ai_crawler_hits WHERE created_at < $1")
-            .bind(cutoff)
-            .execute(&self.pool)
-            .await;
-        let _ = sqlx::query("DELETE FROM events_hourly_rollup WHERE hour_ts < $1")
-            .bind((cutoff / 3_600_000) * 3_600_000)
-            .execute(&self.pool)
-            .await;
-        let _ = sqlx::query("DELETE FROM events_daily_dim_rollup WHERE day_ts < $1")
-            .bind((cutoff / 86_400_000) * 86_400_000)
-            .execute(&self.pool)
-            .await;
-        let _ = sqlx::query("DELETE FROM replay_segments WHERE started_at < $1")
-            .bind(cutoff)
-            .execute(&self.pool)
-            .await;
-        Ok(MaintenanceStats {
-            deleted_events: res.rows_affected(),
-            dropped_partitions,
-        })
+    async fn alias_page(
+        &self,
+        project_id: Uuid,
+        after: &str,
+        profile: Option<&str>,
+    ) -> TrackdockResult<Vec<ProfileMutation>> {
+        let rows=sqlx::query("SELECT device_id,profile_id,updated_at FROM identity_map WHERE project_id=$1 AND device_id>$2 AND ($3::text IS NULL OR profile_id = $3::text) ORDER BY device_id LIMIT 200")
+            .bind(project_id).bind(after).bind(profile).fetch_all(&self.pool).await.map_err(map_sqlx)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ProfileMutation::Alias {
+                project_id,
+                device_id: r.get("device_id"),
+                profile_id: r.get("profile_id"),
+                updated_at_ms: r.get("updated_at"),
+            })
+            .collect())
+    }
+
+    async fn session_page(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<SessionDelta>> {
+        range.validate()?;
+        let rows = sqlx::query(
+            "SELECT session_id, profile_id, device_id, started_at AS started_at_ms, ended_at AS ended_at_ms, \
+                    duration_ms, event_count, pageview_count, entry_path, exit_path, referrer, channel, \
+                    ai_engine, utm_source, utm_medium, utm_campaign, country, device, browser, os, updated_at AS updated_at_ms \
+             FROM sessions WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
+             AND session_id > $4 ORDER BY session_id LIMIT 200",
+        )
+        .bind(project)
+        .bind(range.start_ms)
+        .bind(range.end_ms)
+        .bind(after)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SessionDelta {
+                    project_id: project,
+                    session_id: row.try_get("session_id").map_err(map_sqlx)?,
+                    profile_id: row.try_get("profile_id").map_err(map_sqlx)?,
+                    device_id: row.try_get("device_id").map_err(map_sqlx)?,
+                    started_at_ms: row.try_get("started_at_ms").map_err(map_sqlx)?,
+                    ended_at_ms: row.try_get("ended_at_ms").map_err(map_sqlx)?,
+                    duration_ms: row.try_get::<i64, _>("duration_ms").map_err(map_sqlx)? as u64,
+                    event_count: row.try_get::<i32, _>("event_count").map_err(map_sqlx)? as u32,
+                    pageview_count: row.try_get::<i32, _>("pageview_count").map_err(map_sqlx)? as u32,
+                    entry_path: row.try_get("entry_path").map_err(map_sqlx)?,
+                    exit_path: row.try_get("exit_path").map_err(map_sqlx)?,
+                    referrer: row.try_get("referrer").map_err(map_sqlx)?,
+                    channel: row.try_get("channel").map_err(map_sqlx)?,
+                    ai_engine: row.try_get("ai_engine").map_err(map_sqlx)?,
+                    utm_source: row.try_get("utm_source").map_err(map_sqlx)?,
+                    utm_medium: row.try_get("utm_medium").map_err(map_sqlx)?,
+                    utm_campaign: row.try_get("utm_campaign").map_err(map_sqlx)?,
+                    country: row.try_get("country").map_err(map_sqlx)?,
+                    device: row.try_get("device").map_err(map_sqlx)?,
+                    browser: row.try_get("browser").map_err(map_sqlx)?,
+                    os: row.try_get("os").map_err(map_sqlx)?,
+                    updated_at_ms: row.try_get("updated_at_ms").map_err(map_sqlx)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn replay_session_ids(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<String>> {
+        range.validate()?;
+        sqlx::query_scalar("SELECT DISTINCT session_id FROM replay_segments WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 AND session_id > $4 ORDER BY session_id LIMIT 100")
+            .bind(project).bind(range.start_ms).bind(range.end_ms).bind(after)
+            .fetch_all(&self.pool).await.map_err(map_sqlx)
     }
 
     fn engine_name(&self) -> &'static str {

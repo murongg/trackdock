@@ -32,22 +32,52 @@ pub enum WorkerItem {
     CrawlerHit(AiCrawlerHit),
 }
 
+enum Command {
+    Ingest(QueuedWorkerItem),
+    ForgetAnonymous(Uuid, String),
+    Erase(Uuid, Option<String>, tokio::sync::oneshot::Sender<bool>),
+}
+
 struct QueuedWorkerItem {
     item: WorkerItem,
     wal_gen: Option<u64>,
 }
 
-/// Sharded lock-free FIFO ingestion dispatcher with optional per-shard disk WAL and graceful drain.
+/// Sharded FIFO ingestion dispatcher with optional per-shard disk WAL and graceful drain.
 /// Routes every event/mutation for a given `(project_id, identity)` to the same Tokio worker task
 /// so `identify`, `alias`, `increment`, `track`, and 30-minute session transitions stay strictly ordered.
 #[derive(Clone)]
 pub struct ShardedIngestDispatcher {
-    shards: Vec<mpsc::Sender<QueuedWorkerItem>>,
+    ingest_gate: Arc<tokio::sync::RwLock<()>>,
+    shards: Vec<mpsc::Sender<Command>>,
     wals: Vec<Option<Arc<ShardWal>>>,
     live_tx: broadcast::Sender<LiveEventDto>,
     alert_engine: AlertEngine,
     shutdown_tx: watch::Sender<bool>,
     handles: Arc<AsyncMutex<Vec<JoinHandle<()>>>>,
+}
+
+/// Hold from client resolution through the last write so a deletion cannot split a request.
+pub struct IngestPermit<'a> {
+    dispatcher: &'a ShardedIngestDispatcher,
+    _guard: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl IngestPermit<'_> {
+    pub async fn submit(&self, shard_key: &str, item: WorkerItem) -> TrackdockResult<()> {
+        let idx = (xxh3_64(shard_key.as_bytes()) as usize) % self.dispatcher.shards.len();
+        let slot = self.dispatcher.shards[idx]
+            .reserve()
+            .await
+            .map_err(|_| TrackdockError::Internal("ingest shard channel closed".into()))?;
+        let wal_gen = match &self.dispatcher.wals[idx] {
+            Some(wal) => Some(wal.append(shard_key, &item)?),
+            None => None,
+        };
+        // No await after appending: cancellation must not strand an unqueued WAL entry.
+        slot.send(Command::Ingest(QueuedWorkerItem { item, wal_gen }));
+        Ok(())
+    }
 }
 
 impl ShardedIngestDispatcher {
@@ -180,6 +210,7 @@ impl ShardedIngestDispatcher {
             "started sharded ingest workers"
         );
         Ok(Self {
+            ingest_gate: Default::default(),
             shards,
             wals,
             live_tx,
@@ -193,16 +224,67 @@ impl ShardedIngestDispatcher {
         &self.alert_engine
     }
 
+    pub async fn begin_ingest(&self) -> IngestPermit<'_> {
+        IngestPermit {
+            dispatcher: self,
+            _guard: self.ingest_gate.read().await,
+        }
+    }
+
     pub async fn submit(&self, shard_key: &str, item: WorkerItem) -> TrackdockResult<()> {
-        let idx = (xxh3_64(shard_key.as_bytes()) as usize) % self.shards.len();
-        let wal_gen = match &self.wals[idx] {
-            Some(wal) => Some(wal.append(shard_key, &item)?),
-            None => None,
-        };
-        self.shards[idx]
-            .send(QueuedWorkerItem { item, wal_gen })
-            .await
-            .map_err(|_| TrackdockError::Internal("ingest shard channel closed".into()))
+        self.begin_ingest().await.submit(shard_key, item).await
+    }
+
+    // Keep new submissions behind the FIFO flush until the storage delete commits.
+    pub async fn prepare_erasure(
+        &self,
+        projects: &[Uuid],
+        profile: Option<&str>,
+    ) -> TrackdockResult<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let guard = self.ingest_gate.write().await;
+        for &project in projects {
+            for shard in &self.shards {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let cmd = Command::Erase(project, profile.map(str::to_owned), tx);
+                if shard.send(cmd).await.is_err() || !rx.await.unwrap_or(false) {
+                    return Err(TrackdockError::Storage(
+                        "cannot erase while ingest writes are pending recovery".into(),
+                    ));
+                }
+            }
+        }
+        Ok(guard)
+    }
+
+    pub async fn prepare_profile_erasure<'a>(
+        &'a self,
+        store: &dyn EventStore,
+        project: Uuid,
+        profile: &str,
+    ) -> TrackdockResult<tokio::sync::RwLockWriteGuard<'a, ()>> {
+        let guard = self.prepare_erasure(&[project], Some(profile)).await?;
+        // Aliases may have been written in the batch just drained. Read them before deletion.
+        let mut after = String::new();
+        loop {
+            let page = store.alias_page(project, &after, Some(profile)).await?;
+            let done = page.len() < 200;
+            for alias in page {
+                let ProfileMutation::Alias { device_id, .. } = alias else {
+                    return Err(TrackdockError::Internal("invalid identity mapping".into()));
+                };
+                after.clone_from(&device_id);
+                let key = format!("{project}:{device_id}");
+                let idx = xxh3_64(key.as_bytes()) as usize % self.shards.len();
+                self.shards[idx]
+                    .send(Command::ForgetAnonymous(project, device_id))
+                    .await
+                    .map_err(|_| TrackdockError::Internal("ingest shard channel closed".into()))?;
+            }
+            if done {
+                break;
+            }
+        }
+        Ok(guard)
     }
 
     pub fn subscribe_live(&self) -> broadcast::Receiver<LiveEventDto> {
@@ -227,7 +309,7 @@ impl ShardedIngestDispatcher {
 #[allow(clippy::too_many_arguments)]
 async fn run_shard_loop(
     shard_id: usize,
-    mut rx: mpsc::Receiver<QueuedWorkerItem>,
+    mut rx: mpsc::Receiver<Command>,
     store: Arc<dyn EventStore>,
     meta: Option<Arc<dyn MetadataStore>>,
     wal: Option<Arc<ShardWal>>,
@@ -300,7 +382,8 @@ async fn run_shard_loop(
             biased;
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
-                    while let Ok(queued) = rx.try_recv() {
+                    while let Ok(cmd) = rx.try_recv() {
+                        let Command::Ingest(queued) = cmd else { continue };
                         handle_item(
                             queued,
                             &mut events,
@@ -327,7 +410,16 @@ async fn run_shard_loop(
             }
             maybe_item = rx.recv() => {
                 match maybe_item {
-                    Some(queued) => {
+                    Some(Command::ForgetAnonymous(project, device)) => {
+                        session_tracker.forget_anonymous(project, device);
+                    }
+                    Some(Command::Erase(project, profile, done)) => {
+                        flush_batch(shard_id, &store, wal.as_deref(), &mut events, &mut sessions_buf,
+                            &mut mutations, &mut crawler_hits, &mut batch_wal_gens).await;
+                        session_tracker.forget(project, profile.as_deref());
+                        let _ = done.send(!wal.as_ref().is_some_and(|w| w.has_failed_segments()));
+                    }
+                    Some(Command::Ingest(queued)) => {
                         handle_item(
                             queued,
                             &mut events,
@@ -410,9 +502,7 @@ async fn flush_batch(
         w.rotate();
     }
 
-    // Flush idempotent streams first with bounded backoff retry, and apply non-idempotent
-    // profile mutations (such as `Increment`) last. That way a transient DB failure on
-    // events/sessions never causes `Increment` to be double-applied on WAL replay.
+    // Retain failed generations. Increment operation IDs survive both retries and replay.
     let mut all_ok = true;
 
     if !sessions_buf.is_empty() {
@@ -496,7 +586,15 @@ mod tests {
 
     #[async_trait]
     impl EventStore for MockEventStore {
-        async fn insert_events(&self, batch: &[EnrichedEvent], _idempotent: bool) -> TrackdockResult<()> {
+        async fn has_events(&self) -> TrackdockResult<bool> {
+            Ok(false)
+        }
+
+        async fn insert_events(
+            &self,
+            batch: &[EnrichedEvent],
+            _idempotent: bool,
+        ) -> TrackdockResult<()> {
             self.events.lock().unwrap().extend_from_slice(batch);
             Ok(())
         }
@@ -580,6 +678,16 @@ mod tests {
                 .unwrap();
         }
 
+        let request = dispatcher.begin_ingest().await;
+        assert!(tokio::time::timeout(
+            Duration::from_millis(20),
+            dispatcher.prepare_erasure(&[pid], None)
+        )
+        .await
+        .is_err());
+        drop(request);
+        drop(dispatcher.prepare_erasure(&[pid], None).await.unwrap());
+        assert_eq!(store.events.lock().unwrap().len(), 25);
         dispatcher.shutdown_and_drain().await;
 
         assert_eq!(store.events.lock().unwrap().len(), 25);

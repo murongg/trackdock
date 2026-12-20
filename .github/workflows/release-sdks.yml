@@ -98,11 +98,11 @@ jobs:
               if [ "$DRY_RUN" = "true" ]; then
                 echo "=== [dry-run] ${NAME}@${VER} ==="
                 npm publish --dry-run --access public
-                continue
+                exit 0
               fi
               if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
                 echo "Skipping already-published ${NAME}@${VER}"
-                continue
+                exit 0
               fi
               echo "=== Publishing ${NAME}@${VER} ==="
               npm publish --provenance --access public

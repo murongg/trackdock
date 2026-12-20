@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -5,7 +6,36 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
   base: '/',
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'openpanel-tracker',
+      generateBundle() {
+        const sdk = (file: string) => readFileSync(path.resolve(__dirname, 'node_modules/@openpanel/web', file), 'utf8');
+        const license = '/*' + sdk('LICENSE') + '*/\n';
+        // Never let an omitted apiUrl send a self-hosted project's data to the SDK cloud default.
+        const tracker = `
+if (window.op?.q?.[0]?.[0] === 'init') {
+  const options = { ...window.op.q[0][1] };
+  const base = new URL('.', document.currentScript?.src || window.location.href);
+  options.apiUrl = (options.apiUrl || base.href).replace(/\\/+$/, '') || base.origin;
+  if (options.sessionReplay?.enabled) {
+    // Leave room for escaping the JSON string inside Trackdock's 1 MiB request limit.
+    options.sessionReplay = {
+      maxPayloadBytes: 480 * 1024,
+      ...options.sessionReplay,
+      scriptUrl: options.sessionReplay.scriptUrl || new URL('op1-replay.js', base).href,
+    };
+  }
+  window.op.q.splice(0, 1, ['init', options]);
+  ${sdk('dist/src/tracker.global.js')}
+}`;
+        this.emitFile({ type: 'asset', fileName: 'op1.js', source: license + tracker });
+        this.emitFile({ type: 'asset', fileName: 'op1-replay.js', source: license + sdk('dist/src/replay.global.js') });
+      },
+    },
+  ],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

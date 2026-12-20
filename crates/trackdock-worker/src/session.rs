@@ -20,6 +20,13 @@ impl ShardSessionTracker {
         }
     }
 
+    pub(crate) fn current(&self, project: Uuid, device: String, now: i64) -> Option<String> {
+        self.active
+            .get(&(project, device))
+            .filter(|s| now - s.ended_at_ms <= SESSION_IDLE_TIMEOUT_MS)
+            .map(|s| s.session_id.clone())
+    }
+
     pub fn forget_anonymous(&mut self, project: Uuid, device: String) {
         let key = (project, device);
         if self

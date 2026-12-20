@@ -22,7 +22,7 @@ use trackdock_ingest::hash_secret;
 use uuid::Uuid;
 
 use crate::entities::{
-    alert_deliveries, alert_rules, chart_reports, clients, dashboards, org_invitations,
+    alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards, org_invitations,
     org_members, organizations, projects, share_links, system_state, users,
 };
 
@@ -668,6 +668,39 @@ impl MetadataStore for SeaOrmMetadataStore {
             .await
             .map_err(map_db)?;
         Ok(res.rows_affected > 0)
+    }
+
+    async fn upsert_analytics_group(
+        &self,
+        project: Uuid,
+        id: &str,
+        data: Value,
+    ) -> TrackdockResult<()> {
+        use analytics_groups::Column::{Data, GroupId, ProjectId};
+        analytics_groups::Entity::insert(analytics_groups::ActiveModel {
+            project_id: Set(project),
+            group_id: Set(id.to_owned()),
+            data: Set(data),
+        })
+        .on_conflict(
+            OnConflict::columns([ProjectId, GroupId])
+                .update_column(Data)
+                .to_owned(),
+        )
+        .exec_without_returning(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(())
+    }
+
+    async fn analytics_group(&self, project: Uuid, id: &str) -> TrackdockResult<Option<Value>> {
+        Ok(
+            analytics_groups::Entity::find_by_id((project, id.to_owned()))
+                .one(&self.read_db)
+                .await
+                .map_err(map_db)?
+                .map(|row| row.data),
+        )
     }
 
     async fn get_system_state(&self, key: &str) -> TrackdockResult<Option<String>> {
@@ -1633,6 +1666,7 @@ impl MetadataStore for SeaOrmMetadataStore {
 
     async fn export_metadata_snapshot(&self) -> TrackdockResult<Value> {
         Ok(json!({
+            "analytics_groups": analytics_groups::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "system_state": system_state::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "organizations": organizations::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "users": users::Entity::find().all(&self.read_db).await.map_err(map_db)?,
@@ -1652,6 +1686,8 @@ impl MetadataStore for SeaOrmMetadataStore {
         let parse_vec = |field: &str| -> Value {
             snapshot.get(field).cloned().unwrap_or_else(|| json!([]))
         };
+        let groups: Vec<analytics_groups::Model> = serde_json::from_value(parse_vec("analytics_groups"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot analytics_groups: {e}")))?;
         let sys: Vec<system_state::Model> = serde_json::from_value(parse_vec("system_state"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot system_state: {e}")))?;
         let orgs: Vec<organizations::Model> = serde_json::from_value(parse_vec("organizations"))
@@ -1726,6 +1762,19 @@ impl MetadataStore for SeaOrmMetadataStore {
                 .on_conflict(OnConflict::column(projects::Column::Id).do_nothing().to_owned())
                 .exec(&tx)
                 .await;
+        }
+        for row in groups {
+            use analytics_groups::Column::{GroupId, ProjectId};
+            let am: analytics_groups::ActiveModel = row.into();
+            analytics_groups::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::columns([ProjectId, GroupId])
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec_without_returning(&tx)
+                .await
+                .map_err(map_db)?;
         }
         for row in clis {
             let am: clients::ActiveModel = row.into();
@@ -1902,6 +1951,21 @@ macro_rules! delegate_metadata_store {
                 client_record_id: uuid::Uuid,
             ) -> trackdock_core::TrackdockResult<bool> {
                 self.$field.revoke_client(project_id, client_record_id).await
+            }
+            async fn upsert_analytics_group(
+                &self,
+                project: uuid::Uuid,
+                id: &str,
+                data: serde_json::Value,
+            ) -> trackdock_core::TrackdockResult<()> {
+                self.$field.upsert_analytics_group(project, id, data).await
+            }
+            async fn analytics_group(
+                &self,
+                project: uuid::Uuid,
+                id: &str,
+            ) -> trackdock_core::TrackdockResult<Option<serde_json::Value>> {
+                self.$field.analytics_group(project, id).await
             }
             async fn get_system_state(
                 &self,

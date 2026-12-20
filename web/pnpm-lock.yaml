@@ -11,6 +11,15 @@ importers:
       '@floating-ui/dom':
         specifier: ^1.8.1
         version: 1.8.1
+      '@iconify-icons/logos':
+        specifier: ^2.0.8
+        version: 2.0.8
+      '@iconify-icons/simple-icons':
+        specifier: ^2.0.14
+        version: 2.0.14
+      '@iconify/react':
+        specifier: ^6.0.5
+        version: 6.0.5(react@19.3.1)
       '@tanstack/react-query':
         specifier: ^5.108.9
         version: 5.108.9(@types/react@19.3.4)(react@19.3.1)
@@ -340,6 +349,20 @@ packages:
 
   '@floating-ui/utils@0.2.13':
     resolution: {integrity: sha512-5dSoJ3TQsGLtUbvINWs/cpQv8VIzMF7s3axJYsYdhE7D8CFVwT60c3RTEuXZVCmwlIp36dqaeBQ5mvy4c0A2jg==}
+
+  '@iconify-icons/logos@2.0.8':
+    resolution: {integrity: sha512-bSyN4dgRCQl70JTY9uRjl+YHhTJNhq9JGltGJmhf7rAce3GMAU1JZwLYJiZuoB1YAwVOGDHTbtARZhgd7v7ERg==}
+
+  '@iconify-icons/simple-icons@2.0.14':
+    resolution: {integrity: sha512-UT55PW/4Mu0DI1UHxhxy/ddplfvKcN+y1xUZz99l2N7vewTZTtscS/PvTcAhCJvmfVwhEkCm2Lx5RnlksRUxyw==}
+
+  '@iconify/react@6.0.5':
+    resolution: {integrity: sha512-0NVoAnrV5d+yx0uDZysI7cJp8/7WItJOz0TUZknKosgNNVsGF+WLChhWrosxyCKWa8LfWrq7eXJZSUT95LKKMA==}
+    peerDependencies:
+      react: '>=18.0.0'
+
+  '@iconify/types@2.0.0':
+    resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1405,6 +1428,21 @@ snapshots:
       '@floating-ui/utils': 0.2.13
 
   '@floating-ui/utils@0.2.13': {}
+
+  '@iconify-icons/logos@2.0.8':
+    dependencies:
+      '@iconify/types': 2.0.0
+
+  '@iconify-icons/simple-icons@2.0.14':
+    dependencies:
+      '@iconify/types': 2.0.0
+
+  '@iconify/react@6.0.5(react@19.3.1)':
+    dependencies:
+      '@iconify/types': 2.0.0
+      react: 19.3.1
+
+  '@iconify/types@2.0.0': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

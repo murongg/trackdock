@@ -10,6 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { SourceRowIcon, TechRowIcon } from '@/components/analytics-icons';
 import { CodeBlock } from '@/components/agents/code-block';
 import { HeatCalendar } from '@/components/charts/heat-calendar';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
@@ -223,20 +224,28 @@ export function EventsPage({
       header: t('events.col.source'),
       cell: (r) =>
         r.ai_engine ? (
-          <AnimatedBadge status="info" size="sm" showIcon={false}>
-            {r.ai_engine}
-          </AnimatedBadge>
+          <span className="inline-flex items-center gap-1.5">
+            <SourceRowIcon tab="ai_engines" value={r.ai_engine} />
+            <AnimatedBadge status="info" size="sm" showIcon={false}>
+              {r.ai_engine}
+            </AnimatedBadge>
+          </span>
         ) : (
-          <span className="text-xs text-muted-foreground">{r.channel || 'direct'}</span>
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <SourceRowIcon tab="types" value={r.channel || 'direct'} />
+            <span>{r.channel || 'direct'}</span>
+          </span>
         ),
     },
     {
       key: 'browser',
       header: t('events.col.tech'),
-      width: '125px',
+      width: '155px',
       cell: (r) => (
-        <span className="text-xs text-muted-foreground">
-          {[r.browser, r.os].filter(Boolean).join(' · ') || '—'}
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          {r.browser ? <TechRowIcon kind="browsers" value={r.browser} /> : null}
+          {r.os ? <TechRowIcon kind="os" value={r.os} /> : null}
+          <span className="truncate">{[r.browser, r.os].filter(Boolean).join(' · ') || '—'}</span>
         </span>
       ),
     },

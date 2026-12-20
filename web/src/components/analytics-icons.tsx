@@ -1,4 +1,42 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Icon, type IconifyIcon } from '@iconify/react';
+// Official full-color brand icons (bundled locally via Vite tree-shaking; zero CDN calls)
+import androidIcon from '@iconify-icons/logos/android-icon';
+import arcIcon from '@iconify-icons/logos/arc';
+import bingIcon from '@iconify-icons/logos/bing';
+import braveIcon from '@iconify-icons/logos/brave';
+import chromeIcon from '@iconify-icons/logos/chrome';
+import claudeIcon from '@iconify-icons/logos/claude-icon';
+import deepseekIcon from '@iconify-icons/logos/deepseek-icon';
+import duckduckgoIcon from '@iconify-icons/logos/duckduckgo';
+import electronIcon from '@iconify-icons/logos/electron';
+import firefoxIcon from '@iconify-icons/logos/firefox';
+import googleGeminiIcon from '@iconify-icons/logos/google-gemini-icon';
+import googleIcon from '@iconify-icons/logos/google-icon';
+import kimiIcon from '@iconify-icons/logos/kimi-icon-clean';
+import linkedinIcon from '@iconify-icons/logos/linkedin-icon';
+import linuxTuxIcon from '@iconify-icons/logos/linux-tux';
+import edgeIcon from '@iconify-icons/logos/microsoft-edge';
+import windowsIcon from '@iconify-icons/logos/microsoft-windows-icon';
+import operaIcon from '@iconify-icons/logos/opera';
+import perplexityIcon from '@iconify-icons/logos/perplexity-icon';
+import producthuntIcon from '@iconify-icons/logos/producthunt';
+import redditIcon from '@iconify-icons/logos/reddit-icon';
+import safariIcon from '@iconify-icons/logos/safari';
+import tauriIcon from '@iconify-icons/logos/tauri';
+import ubuntuIcon from '@iconify-icons/logos/ubuntu';
+import yandexIcon from '@iconify-icons/logos/yandex-ru';
+import ycombinatorIcon from '@iconify-icons/logos/ycombinator';
+import youtubeIcon from '@iconify-icons/logos/youtube-icon';
+// Theme-aware monochrome brand icons (prevent black-on-dark invisibility)
+import appleSimpleIcon from '@iconify-icons/simple-icons/apple';
+import baiduSimpleIcon from '@iconify-icons/simple-icons/baidu';
+import bilibiliSimpleIcon from '@iconify-icons/simple-icons/bilibili';
+import githubSimpleIcon from '@iconify-icons/simple-icons/github';
+import openaiSimpleIcon from '@iconify-icons/simple-icons/openai';
+import v2exSimpleIcon from '@iconify-icons/simple-icons/v2ex';
+import xSimpleIcon from '@iconify-icons/simple-icons/x';
+import zhihuSimpleIcon from '@iconify-icons/simple-icons/zhihu';
 import {
   Bot,
   Compass,
@@ -50,6 +88,8 @@ const KNOWN_BRAND_BY_HOST: Array<{ match: RegExp; label: string; domain: string 
   { match: /(^|\.)news\.ycombinator\.com$/i, label: 'Hacker News', domain: 'news.ycombinator.com' },
   { match: /(^|\.)producthunt\.com$/i, label: 'Product Hunt', domain: 'producthunt.com' },
   { match: /(^|\.)zhihu\.com$/i, label: 'Zhihu', domain: 'zhihu.com' },
+  { match: /(^|\.)v2ex\.com$/i, label: 'V2EX', domain: 'v2ex.com' },
+  { match: /(^|\.)bilibili\.com$/i, label: 'Bilibili', domain: 'bilibili.com' },
 ];
 
 const KNOWN_DOMAIN_BY_KEYWORD: Record<string, string> = {
@@ -59,8 +99,10 @@ const KNOWN_DOMAIN_BY_KEYWORD: Record<string, string> = {
   openai: 'chatgpt.com',
   perplexity: 'perplexity.ai',
   claude: 'claude.ai',
+  anthropic: 'claude.ai',
   deepseek: 'deepseek.com',
   kimi: 'kimi.moonshot.cn',
+  moonshot: 'kimi.moonshot.cn',
   gemini: 'gemini.google.com',
   bing: 'bing.com',
   yandex: 'yandex.com',
@@ -76,6 +118,7 @@ const KNOWN_DOMAIN_BY_KEYWORD: Record<string, string> = {
   producthunt: 'producthunt.com',
   v2ex: 'v2ex.com',
   zhihu: 'zhihu.com',
+  bilibili: 'bilibili.com',
   doubao: 'doubao.com',
   grok: 'grok.com',
 };
@@ -120,14 +163,40 @@ export function formatReferrerGroup(raw: string, directLabel = 'Direct / Not set
 }
 
 // ---------------------------------------------------------------------------
-// Crisp Site Favicon (zero broken image frames + dark-mode monochrome safety)
+// Offline-first Official Brand Icons + Fallback Site Favicon
 // ---------------------------------------------------------------------------
 
-/** Monochrome-black favicons that vanish against dark cards unless inverted. */
+interface BrandIconSpec {
+  icon: IconifyIcon;
+  className?: string;
+}
+
+const BRAND_ICON_BY_HOST: Array<{ match: RegExp; spec: BrandIconSpec }> = [
+  { match: /(^|\.)(chatgpt\.com|openai\.com)$/i, spec: { icon: openaiSimpleIcon, className: 'text-foreground' } },
+  { match: /(^|\.)claude\.ai$/i, spec: { icon: claudeIcon } },
+  { match: /(^|\.)perplexity\.ai$/i, spec: { icon: perplexityIcon } },
+  { match: /(^|\.)gemini\.google\.com$/i, spec: { icon: googleGeminiIcon } },
+  { match: /(^|\.)deepseek\.com$/i, spec: { icon: deepseekIcon } },
+  { match: /(^|\.)(kimi\.moonshot\.cn|moonshot\.cn)$/i, spec: { icon: kimiIcon } },
+  { match: /(^|\.)google\./i, spec: { icon: googleIcon } },
+  { match: /(^|\.)bing\.com$/i, spec: { icon: bingIcon } },
+  { match: /(^|\.)duckduckgo\.com$/i, spec: { icon: duckduckgoIcon } },
+  { match: /(^|\.)yandex\./i, spec: { icon: yandexIcon } },
+  { match: /(^|\.)baidu\.com$/i, spec: { icon: baiduSimpleIcon, className: 'text-[#2932E1] dark:text-[#4E6EF2]' } },
+  { match: /(^|\.)github\.com$/i, spec: { icon: githubSimpleIcon, className: 'text-foreground' } },
+  { match: /(^|\.)(x\.com|twitter\.com|t\.co)$/i, spec: { icon: xSimpleIcon, className: 'text-foreground' } },
+  { match: /(^|\.)youtube\.com$/i, spec: { icon: youtubeIcon } },
+  { match: /(^|\.)reddit\.com$/i, spec: { icon: redditIcon } },
+  { match: /(^|\.)linkedin\.com$/i, spec: { icon: linkedinIcon } },
+  { match: /(^|\.)news\.ycombinator\.com$/i, spec: { icon: ycombinatorIcon } },
+  { match: /(^|\.)producthunt\.com$/i, spec: { icon: producthuntIcon } },
+  { match: /(^|\.)zhihu\.com$/i, spec: { icon: zhihuSimpleIcon, className: 'text-[#0066FF] dark:text-[#3B82F6]' } },
+  { match: /(^|\.)v2ex\.com$/i, spec: { icon: v2exSimpleIcon, className: 'text-foreground' } },
+  { match: /(^|\.)bilibili\.com$/i, spec: { icon: bilibiliSimpleIcon, className: 'text-[#FB7299]' } },
+];
+
+/** Monochrome-black favicons on long-tail domains that vanish against dark cards unless inverted. */
 const DARK_INVERT_FAVICON_HOSTS = new Set([
-  'github.com',
-  'x.com',
-  'twitter.com',
   'grok.com',
   'apple.com',
   'vercel.com',
@@ -139,21 +208,6 @@ const DARK_INVERT_FAVICON_HOSTS = new Set([
   'nextjs.org',
   'ollama.com',
 ]);
-
-function OpenAiGlyph({ size = 15 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-      className="shrink-0 text-foreground"
-    >
-      <path d="M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z" />
-    </svg>
-  );
-}
 
 function isNonPublicFaviconHost(host: string): boolean {
   // Skip external favicon lookups for local/synthetic domains and reverse-DNS app bundle IDs
@@ -170,6 +224,20 @@ function isNonPublicFaviconHost(host: string): boolean {
     return true;
   }
   return false;
+}
+
+function BrandGlyph({ spec, size = 15 }: { spec: BrandIconSpec; size?: number }) {
+  return (
+    <span className="inline-flex size-4 shrink-0 items-center justify-center">
+      <Icon
+        icon={spec.icon}
+        width={size}
+        height={size}
+        className={spec.className}
+        aria-hidden="true"
+      />
+    </span>
+  );
 }
 
 export function SiteFavicon({
@@ -189,14 +257,12 @@ export function SiteFavicon({
     setFailed(false);
   }, [clean]);
 
-  // Use a theme-aware inline SVG for ChatGPT/OpenAI because its external favicon is black-on-transparent
-  // and becomes unreadable on dark surfaces.
-  if (clean && /(^|\.)(chatgpt\.com|openai\.com)$/i.test(clean)) {
-    return (
-      <span className="inline-flex size-4 shrink-0 items-center justify-center">
-        <OpenAiGlyph size={Math.max(12, size - 1)} />
-      </span>
-    );
+  // Prefer bundled official Iconify vectors for major platforms & AI engines (offline-safe & dark-mode-safe).
+  if (clean) {
+    const knownBrand = BRAND_ICON_BY_HOST.find((entry) => entry.match.test(clean));
+    if (knownBrand) {
+      return <BrandGlyph spec={knownBrand.spec} size={Math.max(13, size - 1)} />;
+    }
   }
 
   if (!clean || failed) {
@@ -355,17 +421,6 @@ export function GeoRowIcon({
   );
 }
 
-function MiniBrandBadge({ letter, color }: { letter: string; color: string }) {
-  return (
-    <span
-      className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] font-mono text-[9px] font-bold text-white"
-      style={{ backgroundColor: color }}
-    >
-      {letter}
-    </span>
-  );
-}
-
 export function TechRowIcon({
   kind,
   value,
@@ -396,12 +451,15 @@ export function TechRowIcon({
 
   if (kind === 'os') {
     if (lc.includes('mac') || lc.includes('ios') || lc.includes('darwin')) {
-      return <MiniBrandBadge letter="" color="#52525b" />;
+      return <BrandGlyph spec={{ icon: appleSimpleIcon, className: 'text-foreground/90' }} size={14} />;
     }
-    if (lc.includes('win')) return <MiniBrandBadge letter="W" color="#2563eb" />;
-    if (lc.includes('android')) return <MiniBrandBadge letter="A" color="#16a34a" />;
-    if (lc.includes('linux') || lc.includes('ubuntu')) return <MiniBrandBadge letter="L" color="#d97706" />;
-    if (lc.includes('chrome')) return <MiniBrandBadge letter="C" color="#0284c7" />;
+    if (lc.includes('win')) return <BrandGlyph spec={{ icon: windowsIcon }} size={14} />;
+    if (lc.includes('android')) return <BrandGlyph spec={{ icon: androidIcon }} size={15} />;
+    if (lc.includes('ubuntu')) return <BrandGlyph spec={{ icon: ubuntuIcon }} size={15} />;
+    if (lc.includes('linux') || lc.includes('debian') || lc.includes('fedora')) {
+      return <BrandGlyph spec={{ icon: linuxTuxIcon }} size={15} />;
+    }
+    if (lc.includes('chrome')) return <BrandGlyph spec={{ icon: chromeIcon }} size={15} />;
     return (
       <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
         <Monitor className="size-3.5" />
@@ -409,16 +467,18 @@ export function TechRowIcon({
     );
   }
 
-  // browsers & desktop app runtimes
-  if (lc.includes('electron')) return <MiniBrandBadge letter="El" color="#47848f" />;
-  if (lc.includes('tauri')) return <MiniBrandBadge letter="Ta" color="#d97706" />;
-  if (lc.includes('chrome') || lc.includes('chromium')) return <MiniBrandBadge letter="C" color="#2563eb" />;
-  if (lc.includes('safari')) return <MiniBrandBadge letter="S" color="#0ea5e9" />;
-  if (lc.includes('firefox')) return <MiniBrandBadge letter="F" color="#ea580c" />;
-  if (lc.includes('edge')) return <MiniBrandBadge letter="E" color="#0284c7" />;
-  if (lc.includes('brave')) return <MiniBrandBadge letter="B" color="#f97316" />;
-  if (lc.includes('arc')) return <MiniBrandBadge letter="A" color="#6366f1" />;
-  if (lc.includes('opera')) return <MiniBrandBadge letter="O" color="#dc2626" />;
+  // Browsers & desktop app runtimes (official Iconify vectors)
+  if (lc.includes('electron')) return <BrandGlyph spec={{ icon: electronIcon }} size={15} />;
+  if (lc.includes('tauri')) return <BrandGlyph spec={{ icon: tauriIcon }} size={15} />;
+  if (lc.includes('edge') || lc.includes('edg')) return <BrandGlyph spec={{ icon: edgeIcon }} size={15} />;
+  if (lc.includes('brave')) return <BrandGlyph spec={{ icon: braveIcon }} size={15} />;
+  if (lc.includes('opera') || lc.includes('opr')) return <BrandGlyph spec={{ icon: operaIcon }} size={15} />;
+  if (lc.includes('arc')) return <BrandGlyph spec={{ icon: arcIcon }} size={15} />;
+  if (lc.includes('firefox') || lc.includes('fxios')) return <BrandGlyph spec={{ icon: firefoxIcon }} size={15} />;
+  if (lc.includes('chrome') || lc.includes('chromium') || lc.includes('crios')) {
+    return <BrandGlyph spec={{ icon: chromeIcon }} size={15} />;
+  }
+  if (lc.includes('safari')) return <BrandGlyph spec={{ icon: safariIcon }} size={15} />;
   return (
     <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
       <Globe className="size-3.5" />
@@ -445,7 +505,7 @@ export function EventRowIcon({ name }: { name: string }) {
       <DollarSign className="size-3.5 text-emerald-400" />
     ) : lc === '$ai_generation' || lc.includes('ai_') ? (
       <Cpu className="size-3.5 text-blue-400" />
-    ) : lc.includes('signup') || lc.includes('register') ? (
+    ) : lc === 'signup_completed' || lc.includes('signup') || lc.includes('register') ? (
       <UserPlus className="size-3.5 text-sky-400" />
     ) : lc.includes('login') || lc.includes('signin') ? (
       <LogIn className="size-3.5 text-indigo-400" />

@@ -348,8 +348,8 @@ export function RevenuePage({
           </TabsList>
         </Tabs>
       )}
-      {/* Rounded SaaS KPI Panel + Pill-in-Track Detail Chart */}
-      <div className="space-y-3 rounded-3xl border border-border/80 bg-card/45 p-3">
+      {/* Unwrapped Rounded SaaS KPI Strip + Flush Detail Chart */}
+      <div className="space-y-3.5">
         <SaasKpiStrip
           tiles={kpiTiles}
           activeKey={activeMetric}
@@ -359,7 +359,7 @@ export function RevenuePage({
           fromPrefix="vs"
         />
 
-        <div className="rounded-2xl border border-border/75 bg-card p-4">
+        <div className="rounded-2xl border border-border/80 bg-card p-4">
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">

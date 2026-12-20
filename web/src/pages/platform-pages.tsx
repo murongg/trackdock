@@ -348,7 +348,7 @@ export function AlertsPage({
                 return (
                   <div
                     key={d.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-muted/15 px-3 py-2 text-xs"
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       {ruleName && (

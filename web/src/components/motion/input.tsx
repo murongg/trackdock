@@ -55,7 +55,7 @@ const INPUT_SIZE_STYLE: Record<
   }
 > = {
   xs: {
-    field: "h-7 rounded-md",
+    field: "h-7 rounded-lg",
     input: "text-xs leading-4",
     padLeftIcon: "pl-7",
     padLeftPlain: "pl-2",
@@ -66,7 +66,7 @@ const INPUT_SIZE_STYLE: Record<
     successIcon: "right-2 h-3.5 w-3.5",
   },
   sm: {
-    field: "h-8 rounded-md",
+    field: "h-8 rounded-lg",
     input: "text-xs leading-5",
     padLeftIcon: "pl-8",
     padLeftPlain: "pl-2.5",
@@ -77,7 +77,7 @@ const INPUT_SIZE_STYLE: Record<
     successIcon: "right-2.5 h-4 w-4",
   },
   md: {
-    field: "h-9 rounded-lg",
+    field: "h-9 rounded-xl",
     input: "text-sm leading-5",
     padLeftIcon: "pl-9",
     padLeftPlain: "pl-3",
@@ -88,7 +88,7 @@ const INPUT_SIZE_STYLE: Record<
     successIcon: "right-3 h-4 w-4",
   },
   lg: {
-    field: "h-10 rounded-lg",
+    field: "h-10 rounded-xl",
     input: "text-sm leading-6",
     padLeftIcon: "pl-9",
     padLeftPlain: "pl-3.5",

@@ -25,7 +25,7 @@ export function SidebarToggle({ className }: { className?: string }) {
     <AnimatedSidebarTrigger
       title={t('nav.toggleSidebar')}
       className={cn(
-        'size-8 cursor-pointer rounded-md border border-border/80 bg-card text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+        'size-8 cursor-pointer rounded-full border border-border/80 bg-card text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
         className,
       )}
     >
@@ -73,7 +73,7 @@ export function OpWidget({
     <Card
       size="compact"
       className={cn(
-        'flex flex-col gap-0 rounded-md border-border/80 p-0 shadow-none',
+        'flex flex-col gap-0 rounded-2xl border-border/80 p-0 shadow-none',
         className,
       )}
     >
@@ -219,7 +219,7 @@ export function BeSelect({
     >
       <SelectTrigger
         className={cn(
-          'h-8 rounded-md px-2.5 text-xs',
+          'h-8 rounded-xl px-2.5 text-xs',
           triggerClassName,
         )}
       >

@@ -1063,8 +1063,8 @@ export function OverviewPage({
           </div>
         )}
 
-        {/* Hero Block: Rounded SaaS Metrics Panel (spaced rounded cards + pill-in-track detail chart) */}
-        <div className="col-span-6 space-y-3 rounded-3xl border border-border/80 bg-card/45 p-3">
+        {/* Hero Block: Unwrapped Rounded SaaS KPI Strip + Flush Detail Chart */}
+        <div className="col-span-6 space-y-3.5">
           <SaasKpiStrip
             tiles={metricTiles}
             activeKey={activeMetric}
@@ -1075,7 +1075,7 @@ export function OverviewPage({
           />
 
           {/* Rounded Detail Panel directly beneath the KPI cards */}
-          <div className="rounded-2xl border border-border/75 bg-card p-4">
+          <div className="rounded-2xl border border-border/80 bg-card p-4">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">

@@ -43,7 +43,7 @@ All UI surfaces and borders must reference semantic CSS custom properties rather
 | `--destructive` | `#b91c1c` | `#dc2626` | Errors, destructive actions |
 
 ### Radius & Glass Utilities
-- Base radius `--radius: 0.55rem` (`rounded-md` for widgets and inputs, `rounded-lg` for modals).
+- Base radius `--radius: 0.75rem` with a unified concentric radius scale: `rounded-2xl` for cards & `OpWidget` panels, `rounded-xl` / `rounded-lg` for inner rows & form controls, and `rounded-full` for buttons, badges, and segmented pills. Avoid wrapping KPI grids inside redundant outer container cards.
 - Glass overlays (`glass`, `glass-strong`, `glass-thin`) are reserved for sticky headers (`backdrop-blur-md bg-background/90`), floating tooltips, and modal backdrops — never for main data cards.
 
 ---

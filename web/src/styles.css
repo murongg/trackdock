@@ -109,7 +109,7 @@
   --glass-border: oklch(15% 0 0 / 0.08);
   --glass-strong-bg: rgb(255 255 255 / 0.82);
   --glass-thin-bg: rgb(255 255 255 / 0.5);
-  --radius: 0.55rem;
+  --radius: 0.75rem;
 }
 
 .dark {

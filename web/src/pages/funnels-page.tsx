@@ -236,7 +236,7 @@ export function FunnelsPage({
             {steps.map((step, idx) => (
               <div
                 key={step.id}
-                className="space-y-2 rounded-lg border border-border bg-muted/20 p-2.5"
+                className="space-y-2 rounded-xl border border-border bg-muted/20 p-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[11px] font-semibold text-blue-400">
@@ -484,7 +484,7 @@ export function FunnelsPage({
                             )}
                           </div>
                         )}
-                        <div className="rounded-md border border-border/70 bg-muted/15 p-3">
+                        <div className="rounded-xl border border-border/70 bg-muted/15 p-3">
                           <div className="mb-2 flex items-center justify-between gap-2 text-xs">
                             <div className="flex min-w-0 items-center gap-2">
                               <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-blue-500/15 font-mono text-[10px] font-semibold text-blue-400">

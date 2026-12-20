@@ -120,6 +120,7 @@ export class TrackdockServerClient {
     this.enqueue({
       type: 'identify',
       payload: {
+        source: 'server',
         profileId: payload.profileId,
         deviceId: payload.deviceId,
         email: payload.email,
@@ -218,7 +219,19 @@ export class TrackdockServerClient {
     return (await resp.json()) as { accepted: number; ignored: number };
   }
 
+  private readonly inFlight = new Set<Promise<number>>();
+
   async flush(): Promise<number> {
+    const request = this.sendBatch();
+    this.inFlight.add(request);
+    try {
+      return await request;
+    } finally {
+      this.inFlight.delete(request);
+    }
+  }
+
+  private async sendBatch(): Promise<number> {
     if (this.queue.length === 0) return 0;
     const batch = this.queue.splice(0, 100);
     let resp: Response;
@@ -250,6 +263,9 @@ export class TrackdockServerClient {
       clearInterval(this.timer);
       this.timer = null;
     }
+    const settled = await Promise.allSettled(this.inFlight);
+    const failure = settled.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
     while (this.queue.length > 0) {
       await this.flush();
     }

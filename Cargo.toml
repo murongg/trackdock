@@ -40,7 +40,7 @@ futures-core = "0.3"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
 tower = { version = "0.5", features = ["limit", "timeout"] }
-tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace", "limit"] }
+tower-http = { version = "0.7", features = ["cors", "compression-gzip", "trace", "limit"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Serialization & Core utils

@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
+  BarChart3,
   ChevronDown,
+  Clock,
   DollarSign,
+  Eye,
   Filter,
   GitCompareArrows,
   Globe,
   Laptop,
+  Layers,
   Link2,
   Radio,
   Search,
   Sparkles,
+  TrendingDown,
+  TrendingUp,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -46,7 +54,7 @@ import {
   SidebarToggle,
 } from '@/components/openpanel-layout';
 import { ProjectOnboardingCard } from '@/components/project-onboarding-card';
-import { SaasKpiStrip, type SaasKpiTile } from '@/components/saas-kpi-strip';
+import { SaasKpiStrip, SaasPillBarChart, type SaasKpiTile } from '@/components/saas-kpi-strip';
 import {
   buildDateRange,
   toFieldRef,
@@ -162,6 +170,7 @@ export function OverviewPage({
   const t = useT();
   const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>('visitors');
+  const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('bars');
   const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
   const [comparePeriod, setComparePeriod] = useState(false);
   const [filters, setFilters] = useState<ActiveFilter[]>([]);
@@ -504,7 +513,7 @@ export function OverviewPage({
   const units = Object.keys(metrics?.revenue_by_currency ?? {});
   const singleUnit = units.length === 1 ? units[0] : undefined;
   const revenueLabel = [t('common.revenue'), singleUnit].filter(Boolean).join(' · ');
-  const { categories, chartSeries, kpiSeriesMap, activePeak } = useMemo(() => {
+  const { categories, chartSeries, kpiSeriesMap } = useMemo(() => {
     const sList = trends?.series ?? [];
     const byId = new Map(sList.map((s) => [s.id, s]));
     const prevById = new Map((prevTrends?.series ?? []).map((s) => [s.id, s]));
@@ -632,7 +641,6 @@ export function OverviewPage({
         revenue: revenueVals,
         ai_search: aiSearchVals,
       },
-      activePeak: primaryValues.length > 0 ? Math.max(...primaryValues) : 0,
     };
   }, [trends, prevTrends, comparePeriod, interval, activeMetric, showRevenueOverlay, t, projectType, revenueLabel]);
 
@@ -770,6 +778,7 @@ export function OverviewPage({
           {
             key: 'visitors',
             label: t('common.visitors'),
+            icon: <Users className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
             previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
@@ -780,6 +789,7 @@ export function OverviewPage({
           {
             key: 'pageviews',
             label: t('common.events'),
+            icon: <Eye className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.total_events ?? 0} />,
             previousDisplay: prev ? prev.total_events.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.total_events ?? 0, prev?.total_events),
@@ -790,6 +800,7 @@ export function OverviewPage({
           {
             key: 'revenue',
             label: t('common.revenue'),
+            icon: <DollarSign className="size-3.5 text-muted-foreground" />,
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
             previousDisplay: prevRevDisplay,
             delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
@@ -802,6 +813,7 @@ export function OverviewPage({
           {
             key: 'visitors',
             label: t('common.visitors'),
+            icon: <Users className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
             previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
@@ -812,16 +824,18 @@ export function OverviewPage({
           {
             key: 'sessions',
             label: t('common.sessions'),
+            icon: <Activity className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
             previousDisplay: prev ? prev.total_sessions.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
-            color: '#8b5cf6',
+            color: '#14b8a6',
             bars: kpiSeriesMap.sessions,
             chartable: true,
           },
           {
             key: 'pageviews',
             label: projectType === 'app' ? t('overview.screens') : t('common.pageviews'),
+            icon: <Eye className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.pageviews ?? 0} />,
             previousDisplay: prev ? prev.pageviews.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
@@ -832,37 +846,41 @@ export function OverviewPage({
           {
             key: 'pages_per_session',
             label: t('common.pagesPerSession'),
+            icon: <Layers className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={pagesPerSession} decimals={2} />,
             previousDisplay: prevPagesPerSession !== undefined ? prevPagesPerSession.toFixed(2) : null,
             delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
-            color: '#0ea5e9',
+            color: '#8b5cf6',
             bars: kpiSeriesMap.pages_per_session,
             chartable: true,
           },
           {
             key: 'bounce_rate',
             label: t('common.bounceRate'),
+            icon: <TrendingDown className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={Number((metrics?.bounce_rate ?? 0).toFixed(1))} decimals={1} suffix="%" />,
             previousDisplay: prev ? `${prev.bounce_rate.toFixed(1)}%` : null,
             delta: computeDeltaPct(metrics?.bounce_rate ?? 0, prev?.bounce_rate),
             inverted: true,
-            color: '#f59e0b',
+            color: '#f43f5e',
             customVisual: <MiniSplitGauge bounceRate={metrics?.bounce_rate ?? 0} />,
             chartable: false,
           },
           {
             key: 'duration',
             label: t('common.avgDuration'),
+            icon: <Clock className="size-3.5 text-muted-foreground" />,
             display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
             previousDisplay: prev ? formatDuration(prev.avg_session_duration_ms) : null,
             delta: computeDeltaPct(metrics?.avg_session_duration_ms ?? 0, prev?.avg_session_duration_ms),
-            color: '#14b8a6',
+            color: '#f59e0b',
             bars: kpiSeriesMap.depth_per_visitor,
             chartable: false,
           },
           {
             key: 'revenue',
             label: t('common.revenue'),
+            icon: <DollarSign className="size-3.5 text-muted-foreground" />,
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
             previousDisplay: prevRevDisplay,
             delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
@@ -874,8 +892,8 @@ export function OverviewPage({
     {
       key: 'ai_geo',
       label: `${t('overview.aiShare')} (GEO)`,
-      icon: <Sparkles className="size-3 text-blue-400" />,
-      trailing: <ArrowRight className="size-3 text-muted-foreground transition-transform group-hover:translate-x-0.5" />,
+      icon: <Sparkles className="size-3.5 text-blue-400" />,
+      trailing: <ArrowRight className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />,
       display: <span>{aiSharePct}%</span>,
       color: '#818cf8',
       bars: kpiSeriesMap.ai_search,
@@ -883,6 +901,8 @@ export function OverviewPage({
     },
   ];
   const activeTile = metricTiles.find((m) => m.key === activeMetric) ?? metricTiles[0];
+  const effectiveChartMode: 'bars' | 'line' =
+    comparePeriod || showRevenueOverlay ? 'line' : detailChartMode;
 
   return (
     <div className="min-h-full">
@@ -1043,52 +1063,84 @@ export function OverviewPage({
           </div>
         )}
 
-        {/* Hero Block: SaaS KPI Strip (mini bar histograms + baseline deltas) + Detail Chart */}
-        <div className="col-span-6 space-y-2.5">
+        {/* Hero Block: Rounded SaaS Metrics Panel (spaced rounded cards + pill-in-track detail chart) */}
+        <div className="col-span-6 space-y-3 rounded-3xl border border-border/80 bg-card/45 p-3">
           <SaasKpiStrip
             tiles={metricTiles}
             activeKey={activeMetric}
             onSelect={(key) => setActiveMetric(key as MetricTabKey)}
-            layoutId="overview-kpi-active-bar"
-            columnsClassName="grid-cols-2 md:grid-cols-4"
+            layoutId="overview-kpi-active-ring"
+            columnsClassName="grid-cols-2 lg:grid-cols-4"
+            fromPrefix="vs"
           />
 
-          {/* Primary Full-Width Detail Chart directly beneath the metric strip */}
-          <OpWidget>
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
-              <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+          {/* Rounded Detail Panel directly beneath the KPI cards */}
+          <div className="rounded-2xl border border-border/75 bg-card p-4">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span
                     className="size-2 rounded-full"
                     style={{ backgroundColor: activeTile?.color ?? '#3b82f6' }}
                   />
-                  {activeTile?.label}
-                </span>
-                <span className="font-mono text-sm font-semibold text-foreground tabular-nums">
-                  {activeTile?.display}
-                </span>
-                <DeltaChip deltaPct={activeTile?.delta ?? null} inverted={activeTile?.inverted} />
-                <span className="hidden text-border sm:inline">|</span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  {t('overview.peak')}{' '}
-                  {activeMetric === 'revenue'
-                    ? formatAmount(activePeak, singleUnit)
-                    : activeMetric === 'pages_per_session'
-                      ? activePeak.toFixed(2)
-                      : Math.round(activePeak).toLocaleString()}
-                </span>
-                <span className="font-mono text-[11px] opacity-75">
-                  · {range} / {interval}
-                </span>
-                {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
+                  <span>{activeTile?.label}</span>
+                  <span className="font-mono text-[11px] opacity-75">
+                    · {range} / {interval}
+                  </span>
+                  {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
+                </div>
+                <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
+                  <span className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                    {activeTile?.display}
+                  </span>
+                  <DeltaChip deltaPct={activeTile?.delta ?? null} inverted={activeTile?.inverted} />
+                  {activeTile?.previousDisplay && (
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      vs {activeTile.previousDisplay}
+                    </span>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="inline-flex rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setComparePeriod(false);
+                      setShowRevenueOverlay(false);
+                      setDetailChartMode('bars');
+                    }}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
+                      effectiveChartMode === 'bars'
+                        ? 'bg-foreground text-background'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <BarChart3 className="size-3" />
+                    {t('overview.chart.bars')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailChartMode('line')}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
+                      effectiveChartMode === 'line'
+                        ? 'bg-foreground text-background'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <TrendingUp className="size-3" />
+                    {t('overview.chart.line')}
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setComparePeriod((v) => !v)}
                   className={cn(
-                    'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                    'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
                     comparePeriod
                       ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
                       : 'border-border text-muted-foreground hover:text-foreground',
@@ -1102,7 +1154,7 @@ export function OverviewPage({
                     type="button"
                     onClick={() => setShowRevenueOverlay((v) => !v)}
                     className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                      'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors',
                       showRevenueOverlay
                         ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400'
                         : 'border-border text-muted-foreground hover:text-foreground',
@@ -1114,7 +1166,27 @@ export function OverviewPage({
                 )}
               </div>
             </div>
-            <div className="p-4">
+
+            {effectiveChartMode === 'bars' ? (
+              <SaasPillBarChart
+                categories={categories}
+                values={chartSeries[0]?.values ?? [0]}
+                color={activeTile?.color ?? '#3b82f6'}
+                formatValue={(v) =>
+                  activeMetric === 'revenue'
+                    ? formatAmount(v, singleUnit)
+                    : activeMetric === 'pages_per_session'
+                      ? v.toFixed(2)
+                      : Math.round(v).toLocaleString()
+                }
+                statsLabels={{
+                  high: t('overview.stat.high'),
+                  low: t('overview.stat.low'),
+                  average: t('overview.stat.average'),
+                  latest: t('overview.stat.latest'),
+                }}
+              />
+            ) : (
               <LineChart
                 series={chartSeries}
                 categories={categories}
@@ -1129,8 +1201,8 @@ export function OverviewPage({
                       : Math.round(v).toLocaleString()
                 }
               />
-            </div>
-          </OpWidget>
+            )}
+          </div>
         </div>
 
         {/* Row 1: OpenPanel-style Sources (9 underline tabs + flush search + VIEWS/SESS. + favicons) + Pages */}

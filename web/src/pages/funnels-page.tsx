@@ -306,7 +306,7 @@ export function FunnelsPage({
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 border-t border-border pt-3">
+          <div className="space-y-3 border-t border-border pt-3">
             <div>
               <label className="mb-1 block font-medium text-muted-foreground">{t('funnels.window')}</label>
               <BeSelect
@@ -327,9 +327,9 @@ export function FunnelsPage({
                 onValueChange={(v) => setOrder(v as 'loose' | 'strict')}
                 variant="segment"
               >
-                <TabsList>
-                  <TabsTrigger value="loose">{t('funnels.loose')}</TabsTrigger>
-                  <TabsTrigger value="strict">{t('funnels.strict')}</TabsTrigger>
+                <TabsList className="w-full">
+                  <TabsTrigger value="loose" className="flex-1">{t('funnels.loose')}</TabsTrigger>
+                  <TabsTrigger value="strict" className="flex-1">{t('funnels.strict')}</TabsTrigger>
                 </TabsList>
               </Tabs>
             </div>

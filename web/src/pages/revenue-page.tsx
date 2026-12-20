@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CreditCard, DollarSign, Receipt, TrendingUp, Users } from 'lucide-react';
+import { BarChart3, CreditCard, DollarSign, Receipt, TrendingUp, Users } from 'lucide-react';
 import { BarChart } from '@/components/charts/bar-chart';
 import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from '@/components/charts/donut-chart';
 import { LineChart } from '@/components/charts/line-chart';
@@ -15,8 +15,9 @@ import {
 } from '@/components/motion/card';
 import { NumberTicker } from '@/components/motion/number-ticker';
 import { DeltaChip } from '@/components/openpanel-layout';
-import { SaasKpiStrip, type SaasKpiTile } from '@/components/saas-kpi-strip';
+import { SaasKpiStrip, SaasPillBarChart, type SaasKpiTile } from '@/components/saas-kpi-strip';
 import { Table } from '@/components/motion/table';
+import { cn } from '@/lib/utils';
 import type { TableColumn } from '@/components/motion/table/types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import {
@@ -46,6 +47,7 @@ export function RevenuePage({
 }: RevenuePageProps) {
   const t = useT();
   const [activeMetric, setActiveMetric] = useState<'revenue' | 'paying_users' | 'arpu' | 'aov'>('revenue');
+  const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('bars');
   const [dimTab, setDimTab] = useState<'props.plan' | 'country' | 'ai_engine'>('props.plan');
   const [metrics, setMetrics] = useState<MetricsResultDto | null>(null);
   const [revTrend, setRevTrend] = useState<TrendResultDto | null>(null);
@@ -249,6 +251,12 @@ export function RevenuePage({
           : revVals;
   const formatActiveValue = (v: number) =>
     activeMetric === 'paying_users' ? Math.round(v).toLocaleString() : money(v);
+  const formatCompactTotal = (v: number) => {
+    const abs = Math.abs(v);
+    if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+    if (abs >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+    return v.toFixed(0);
+  };
 
   const columns: TableColumn<EnrichedEventDto>[] = [
     {
@@ -340,31 +348,43 @@ export function RevenuePage({
           </TabsList>
         </Tabs>
       )}
-      {/* Interactive SaaS KPI Strip + Detail Chart */}
-      <div className="space-y-3">
+      {/* Rounded SaaS KPI Panel + Pill-in-Track Detail Chart */}
+      <div className="space-y-3 rounded-3xl border border-border/80 bg-card/45 p-3">
         <SaasKpiStrip
           tiles={kpiTiles}
           activeKey={activeMetric}
           onSelect={(k) => setActiveMetric(k as typeof activeMetric)}
-          layoutId="revenue-kpi-active-bar"
+          layoutId="revenue-kpi-active-ring"
           columnsClassName="grid-cols-2 lg:grid-cols-4"
+          fromPrefix="vs"
         />
 
-        <Card size="compact">
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-sm">
-                  <span
-                    className="size-2 rounded-full"
-                    style={{ backgroundColor: activeTile.color }}
-                  />
-                  <span>{activeTile.label}</span>
-                  <span className="font-mono font-semibold tabular-nums">{activeTile.display}</span>
-                  <DeltaChip deltaPct={activeTile.delta ?? null} />
-                </CardTitle>
-                <CardDescription className="mt-0.5">{t('revenue.velocityDesc')}</CardDescription>
+        <div className="rounded-2xl border border-border/75 bg-card p-4">
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: activeTile.color }}
+                />
+                <span>{activeTile.label}</span>
+                <span>·</span>
+                <span>{t('revenue.velocityDesc')}</span>
               </div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
+                <span className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                  {activeTile.display}
+                </span>
+                <DeltaChip deltaPct={activeTile.delta ?? null} />
+                {activeTile.previousDisplay && (
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    vs {activeTile.previousDisplay}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
               {refundStats.refunded > 0 && (
                 <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
                   <span className="text-muted-foreground">
@@ -375,9 +395,51 @@ export function RevenuePage({
                   </span>
                 </div>
               )}
+              <div className="inline-flex rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setDetailChartMode('bars')}
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
+                    detailChartMode === 'bars'
+                      ? 'bg-foreground text-background'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <BarChart3 className="size-3" />
+                  {t('overview.chart.bars')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailChartMode('line')}
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
+                    detailChartMode === 'line'
+                      ? 'bg-foreground text-background'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <TrendingUp className="size-3" />
+                  {t('overview.chart.line')}
+                </button>
+              </div>
             </div>
-          </CardHeader>
-          <CardContent>
+          </div>
+
+          {detailChartMode === 'bars' ? (
+            <SaasPillBarChart
+              categories={categories.length ? categories : ['—']}
+              values={activeValues.length ? activeValues : [0]}
+              color={activeTile.color}
+              formatValue={formatActiveValue}
+              statsLabels={{
+                high: t('overview.stat.high'),
+                low: t('overview.stat.low'),
+                average: t('overview.stat.average'),
+                latest: t('overview.stat.latest'),
+              }}
+            />
+          ) : (
             <LineChart
               series={[
                 {
@@ -393,8 +455,8 @@ export function RevenuePage({
               label={activeTile.label}
               formatValue={formatActiveValue}
             />
-          </CardContent>
-        </Card>
+          )}
+        </div>
       </div>
 
       {/* Attribution Breakdown */}
@@ -418,7 +480,18 @@ export function RevenuePage({
               >
                 <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,11.5rem)_1fr]">
                   <DonutChartPlot className="mx-auto w-full max-w-[11.5rem]">
-                    <DonutChartCenter totalLabel={currency} />
+                    <DonutChartCenter>
+                      {(segment, total) => (
+                        <div className="text-center">
+                          <div className="font-mono text-lg font-semibold tracking-tight text-foreground tabular-nums">
+                            {formatCompactTotal(segment?.value ?? total)}
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                            {segment?.name ?? (currency || 'USD')}
+                          </div>
+                        </div>
+                      )}
+                    </DonutChartCenter>
                   </DonutChartPlot>
                   <DonutChartLegend />
                 </div>

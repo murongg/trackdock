@@ -19,7 +19,7 @@ Start with a **single zero-dependency binary + SQLite (L0)** on a 512MB VPS, the
 - **Product & Web Analytics**: Overview, Realtime Live Stream & 170+ Country World Map, Custom Insights / Chart Studio, Multi-step Funnels, Retention Cohorts, Revenue Attribution (Stripe & Polar), Profiles Timeline, Session Replays, and Alerts.
 - **GEO (Generative Engine Optimization)**: Built-in detection for 18 AI crawlers and AI-answer referrals (ChatGPT, Claude, Perplexity, Gemini, etc.), citation tracking, and AI visibility scoring.
 - **Multi-Tenancy & Platform**: Organizations, RBAC (`owner`/`admin`/`member`/`viewer`), canonical slug URLs (`/$orgSlug/$projectSlug`), `web` / `app` / `backend` project types, Public Dashboard Shares, built-in **MCP** server (`trackdock mcp`), and 8 dashboard locales.
-- **Multi-Platform SDKs (MIT)**: Embedded `/td.js`, `@trackdock/web`, `@trackdock/node`, `@trackdock/nextjs`, `@trackdock/react-native`, `@trackdock/desktop` (Electron / Tauri), `trackdock` (Python), and `trackdock-go` (Go).
+- **Multi-Platform SDKs (MIT)** include [Web, React, Vue, Solid, Next.js, React Native, desktop, Swift and Kotlin](#client-sdks), plus `@trackdock/node`, `trackdock` (Python) and `trackdock-go` (Go). The server also serves `/td.js`.
 
 ## Benchmarks (Trackdock L0–L4 vs OpenPanel, Plausible CE & Umami)
 
@@ -99,7 +99,7 @@ trackdock/
 │   └── trackdock-server/             # Single binary CLI (serve / seed / backup / migrate-* / mcp)
 ├── migrations/                       # SQLite, PostgreSQL & ClickHouse DDLs
 ├── web/                              # React 19 + TanStack Router/Query + Tailwind v4 + beUI SPA
-├── sdks/                             # MIT SDKs: web, node, nextjs, react-native, python, go
+├── sdks/                             # MIT SDKs for web frameworks, native apps and servers
 ├── deploy/                           # L0–L4 Docker Compose, trackdock.sh upgrade CLI & CH tuning
 └── docs/specs/                       # Deep technical specs (architecture, DDL, GEO, protocols)
 ```
@@ -118,6 +118,100 @@ curl http://localhost:3000/healthz
 ```
 
 On first boot (`TRACKDOCK_REQUIRE_AUTH=true` by default), visit `http://localhost:3000` to create the initial Owner account and workspace.
+
+## Client SDKs
+
+Open **Project Settings → SDK** for installation commands and snippets with your project’s public write ID. Keep client secrets on the server.
+
+### React, Vue and Solid
+
+Build the Web SDK and one adapter from this checkout. Replace `react` with `vue` or `solid` as needed.
+
+```sh
+for sdk in web react; do
+  (cd "sdks/$sdk" && pnpm install --frozen-lockfile && pnpm build && pnpm pack) || exit 1
+done
+# In an app next to the Trackdock checkout, run the following command
+pnpm add ../trackdock/sdks/web/trackdock-web-0.1.0.tgz ../trackdock/sdks/react/trackdock-react-0.1.0.tgz
+```
+
+Import `createTrackdock`, `useTrackdock` and the provider or plugin from the adapter. Initialize one client in the browser entry point. In SSR apps, avoid sharing user state across requests. The caller owns the client and should call `td.destroy()` when permanently unmounting the app.
+
+| Adapter | Root setup | Access |
+| --- | --- | --- |
+| [@trackdock/react](sdks/react) | `<TrackdockProvider value={td}><App /></TrackdockProvider>` | `useTrackdock()` inside a function component |
+| [@trackdock/vue](sdks/vue) | `app.use(TrackdockPlugin, td)` before mount | `useTrackdock()` in `setup()` |
+| [@trackdock/solid](sdks/solid) | `<TrackdockProvider value={td}><App /></TrackdockProvider>` | `useTrackdock()` inside a child component |
+
+### TypeScript client methods
+
+| Action | Web, React Native and desktop clients | Next.js named exports |
+| --- | --- | --- |
+| Record a screen | `td.screenView('/Editor')` | `trackScreenView('/Editor')` |
+| Sign in | `td.identify({ profileId })` | `identifyUser(profileId)` |
+| Link a known device | `td.alias(profileId, deviceId)` | `aliasUser(profileId, deviceId)` |
+| Set context | `td.setGlobalProperties({ plan })` | `setGlobalProperties({ plan })` |
+| Record an event | `td.track('exported', { format })` | `trackEvent('exported', { format })` |
+| Update counters | `td.increment('exports')`, `td.decrement('credits', 2)` | `increment('exports')`, `decrement('credits', 2)` |
+| Confirm a purchase | `td.revenue(12, 'USD')` | `trackRevenue(12, 'USD')` |
+| Report AI usage | `td.trackAiGeneration(usage)` | `trackAiGeneration(usage)` |
+| Sign out | `td.clear()` | `clear()` |
+
+In Next.js, render the script built with `buildTrackdockScriptProps` once in your layout. Call the helpers from client event handlers. Calls queue until `/td.js` loads and do nothing during server rendering. With automatic screen tracking enabled, reserve manual screen views for navigation the script cannot observe.
+
+On React Native and desktop, call `td.appLaunch()` once per launch. Desktop `alias(profileId)` defaults to the installation ID. Use distinct profile and device IDs. Desktop `clear()` resets the active profile and global properties while keeping the installation ID and queued events. Use `clearIdentity()` to retain global properties.
+
+Pass measured usage once per generation. Avoid including prompts or responses in custom properties.
+
+```ts
+const usage = {
+  model: 'synth_model', provider: 'synth_provider',
+  inputTokens: 120, outputTokens: 40, costUsd: 0.002, latencyMs: 350,
+  properties: { feature: 'draft' },
+};
+```
+
+### Swift and Kotlin
+
+Both clients accept the server base URL and append `/track`. Each async call sends one request and surfaces transport and HTTP errors. Handle failures in your app. These clients have no offline queue or automatic retry. Keep one client per app session. Pass a stable, app-scoped `deviceId` for continuity across restarts. The default UUID lasts for the client lifetime. `clear()` removes the local profile ID and keeps the device ID.
+
+**Swift** supports iOS 15+ and macOS 12+. Add [sdks/swift](sdks/swift) as a local Swift package in Xcode and link the `Trackdock` product.
+
+```swift
+import Foundation
+import Trackdock
+
+@MainActor
+func startAnalytics() async throws -> Trackdock {
+    let td = Trackdock(clientId: "td_pub_demo", apiUrl: URL(string: "https://analytics.example.test")!)
+    try await td.appLaunch()
+    try await td.screenView("Home")
+    return td
+}
+```
+
+**Kotlin** targets Android with JDK 17. Include [sdks/kotlin](sdks/kotlin) as a Gradle composite build, add the Android `INTERNET` permission and call the client from a coroutine. Network I/O runs on `Dispatchers.IO`.
+
+```kotlin
+// settings.gradle.kts
+includeBuild("../trackdock/sdks/kotlin")
+
+// app/build.gradle.kts
+dependencies { implementation("io.trackdock:trackdock:0.1.0") }
+```
+
+```kotlin
+import io.trackdock.Trackdock
+
+val td = Trackdock("td_pub_demo", "https://analytics.example.test")
+
+suspend fun onSignIn(profileId: String) {
+    td.identify(profileId)
+    td.screenView("Home")
+}
+```
+
+Both packages expose `appLaunch`, `screenView`, `track`, `identify`, `alias`, `increment`, `decrement`, `revenue`, `trackAiGeneration` and `clear`. Use JSON-compatible event properties. The native `alias(profileId)` call links the current device to a distinct profile ID.
 
 ## Docker Deployment & Progressive Upgrades (`L0 → L1 → L2 → L3 → L4`)
 
@@ -169,7 +263,36 @@ trackdock import umami \
   --days 365
 ```
 
-> **Zero-downtime OpenPanel cutover**: run `trackdock import openpanel --days 365` → point your OpenPanel SDK `apiUrl` (or `/track` reverse proxy) to Trackdock → re-run `trackdock import openpanel --days 1` to idempotently backfill the cutover window without duplicates. Add `--dry-run` to preview any import first.
+### Keep the OpenPanel SDK
+
+Use the imported write client ID or copy a public write ID from **Project Settings → SDK → Web → OpenPanel**. Set `apiUrl` to the Trackdock **base URL**. The [OpenPanel Web SDK](https://openpanel.dev/docs/sdks/web) appends `/track`. Check the project's allowed origins before switching traffic. Preview historical imports with `--dry-run` and avoid sending the same events to both destinations during cutover.
+
+```ts
+import { OpenPanel } from '@openpanel/web' // tested with 1.5.0 and @openpanel/sdk 1.4.0
+
+// Initialize once in the browser after consent.
+const op = new OpenPanel({
+  clientId: 'td_pub_demo',
+  apiUrl: 'https://events.example.test',
+  trackScreenViews: true,
+})
+await op.identify({ profileId: 'synth_user', properties: { plan: 'demo' } })
+await op.upsertGroup({ id: 'synth_org', name: 'Demo', type: 'company' })
+await op.setGroup('synth_org')
+await op.track('export_completed', { format: 'csv' })
+```
+
+For the [script tag](https://openpanel.dev/docs/sdks/script), keep the existing `window.op` queue with `init` first. Load `https://events.example.test/op1.js` and remove or update any old `apiUrl`. By default the script uses its own host for ingestion and loads `/op1-replay.js` locally when recording is enabled. The SDK's `disabled` option queues events until `ready()` and `waitForProfile` queues them until identification. Delay initialization itself if collection must only begin after consent.
+
+| OpenPanel input | Trackdock behavior |
+| --- | --- |
+| Events, profiles and counters | Maps page URLs, UTM tags, referrers, timestamps and device IDs. Single web events return `deviceId` and `sessionId`. Server events do not start browsing sessions. |
+| [Revenue](https://openpanel.dev/docs/revenue-tracking) | Live OpenPanel `__revenue` uses minor units with USD as the default. `op.pendingRevenue(2000)` followed by `op.flushRevenue()` records USD 20. Native Trackdock revenue uses major units. A public write ID can report revenue, so use signed billing webhooks for verified payments. |
+| [Groups](https://openpanel.dev/docs/api/track) | Stores group metadata per project. Events retain the supplied IDs in `props.groups`. Use `props.group_id`, `props.group_name` and `props.group_type` for the first group. HTTP callers must supply groups on each event. |
+| Replay | Send each rrweb chunk or group upsert separately. The request limit is 1 MiB including JSON escaping. For npm, set `sessionReplay.maxPayloadBytes` to `491520` to match the hosted script. The recorder drops individual frames larger than this limit. |
+| AI | Maps generation, embedding, span and trace to `$ai_*` events. Use `props.trace_id` and `props.span_id` to correlate them. Supply costs explicitly. Top-level prompts, outputs, tools and error messages are omitted. Keep sensitive text out of custom properties. |
+
+This compatibility layer covers ingestion. Trackdock uses its own queries and dashboards. Rebuild the dashboard before building the server to include both OpenPanel scripts.
 
 ## Documentation & Specifications
 

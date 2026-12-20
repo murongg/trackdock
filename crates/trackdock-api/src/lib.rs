@@ -124,6 +124,10 @@ pub fn build_router(state: AppState) -> Router {
             patch(routes_platform::update_project).delete(routes_platform::delete_project),
         )
         .route(
+            "/v1/projects/{project_id}/transfer",
+            post(routes_platform::transfer_project),
+        )
+        .route(
             "/v1/clients",
             get(routes_platform::list_clients).post(routes_platform::create_client),
         )

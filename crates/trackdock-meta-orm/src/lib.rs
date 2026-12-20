@@ -585,6 +585,60 @@ impl MetadataStore for SeaOrmMetadataStore {
         Ok(Some(to_project_record(updated)))
     }
 
+    async fn transfer_project(
+        &self,
+        project_id: Uuid,
+        target_org_id: Uuid,
+    ) -> TrackdockResult<Option<ProjectRecord>> {
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        let Some(existing) = projects::Entity::find_by_id(project_id)
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        if existing.org_id == target_org_id {
+            return Err(TrackdockError::InvalidInput(
+                "project is already in the target organization".into(),
+            ));
+        }
+        let target_exists = organizations::Entity::find_by_id(target_org_id)
+            .count(&tx)
+            .await
+            .map_err(map_db)?;
+        if target_exists == 0 {
+            return Err(TrackdockError::NotFound(
+                "target organization not found".into(),
+            ));
+        }
+
+        // Preserve the existing slug when unused in the target org; otherwise append a random
+        // suffix so the `(org_id, slug)` uniqueness constraint never fails on cross-org transfer.
+        let base = slugify(&existing.slug, "proj");
+        let mut new_slug = base.clone();
+        for _ in 0..8 {
+            let clash = projects::Entity::find()
+                .filter(projects::Column::OrgId.eq(target_org_id))
+                .filter(projects::Column::Slug.eq(&new_slug))
+                .count(&tx)
+                .await
+                .map_err(map_db)?;
+            if clash == 0 {
+                break;
+            }
+            new_slug = with_random_suffix(&base);
+        }
+
+        let mut active: projects::ActiveModel = existing.into();
+        active.org_id = Set(target_org_id);
+        active.slug = Set(new_slug);
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&tx).await.map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(Some(to_project_record(updated)))
+    }
+
     async fn delete_project(&self, project_id: Uuid) -> TrackdockResult<bool> {
         let res = projects::Entity::delete_by_id(project_id)
             .exec(&self.write_db)
@@ -1921,6 +1975,13 @@ macro_rules! delegate_metadata_store {
                         retention_days,
                     )
                     .await
+            }
+            async fn transfer_project(
+                &self,
+                project_id: uuid::Uuid,
+                target_org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectRecord>> {
+                self.$field.transfer_project(project_id, target_org_id).await
             }
             async fn delete_project(
                 &self,

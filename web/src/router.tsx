@@ -1898,6 +1898,13 @@ const projectSettingsRoute = createRoute({
             await ws.refreshProjects();
             await navigate({ to: '/$orgSlug', params: { orgSlug: ws.orgSlug } });
           }}
+          onProjectTransferred={async (targetOrgSlug, projectSlug) => {
+            await ws.refreshProjects();
+            await navigate({
+              to: '/$orgSlug/$projectSlug/settings',
+              params: { orgSlug: targetOrgSlug, projectSlug },
+            });
+          }}
           onRefreshAuthAndOrgs={ws.refreshAuthAndOrgs}
           onOpenOrgTeam={() =>
             void navigate({ to: '/$orgSlug/members', params: { orgSlug: ws.orgSlug } })

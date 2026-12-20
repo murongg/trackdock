@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   Bell,
   Cpu,
@@ -389,6 +390,7 @@ interface SettingsPageProps {
   canWrite: boolean;
   onRefreshProjects: () => Promise<void>;
   onProjectDeleted: () => Promise<void>;
+  onProjectTransferred?: (targetOrgSlug: string, projectSlug: string) => Promise<void>;
   onRefreshAuthAndOrgs: (switchToOrgId?: string) => Promise<void>;
   onOpenOrgTeam: () => void;
   onSignOut: () => void;
@@ -407,6 +409,7 @@ export function SettingsPage({
   canWrite,
   onRefreshProjects,
   onProjectDeleted,
+  onProjectTransferred,
   onRefreshAuthAndOrgs,
   onOpenOrgTeam,
   onSignOut,
@@ -419,6 +422,19 @@ export function SettingsPage({
   const [projDomain, setProjDomain] = useState(activeProj?.domain ?? '');
   const [projRetention, setProjRetention] = useState(String(activeProj?.retention_days ?? 365));
   const [projSaving, setProjSaving] = useState(false);
+  const transferTargets = orgs.filter(
+    (m) =>
+      m.org.id !== (activeProj?.org_id ?? activeOrg?.org.id) &&
+      (m.role === 'owner' || m.role === 'admin'),
+  );
+  const [transferOrgId, setTransferOrgId] = useState(transferTargets[0]?.org.id ?? '');
+  const [transferring, setTransferring] = useState(false);
+
+  useEffect(() => {
+    if (!transferTargets.some((m) => m.org.id === transferOrgId)) {
+      setTransferOrgId(transferTargets[0]?.org.id ?? '');
+    }
+  }, [orgs, activeProj?.org_id, activeOrg?.org.id, transferOrgId]);
 
   const [clients, setClients] = useState<ClientDto[]>([]);
   const [shares, setShares] = useState<ShareLinkDto[]>([]);
@@ -689,6 +705,61 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
               <LanguageSwitcher compact={false} align="end" />
             </CardContent>
           </Card>
+
+          {canManageOrg && transferTargets.length > 0 && (
+            <Card size="compact">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <ArrowRightLeft className="size-4 text-muted-foreground" />
+                  {t('settings.transfer.title')}
+                </CardTitle>
+                <CardDescription>{t('settings.transfer.desc')}</CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="min-w-52 flex-1">
+                  <BeSelect
+                    value={transferOrgId}
+                    onValueChange={setTransferOrgId}
+                    options={transferTargets.map((m) => ({
+                      value: m.org.id,
+                      label: `${m.org.name} (${m.role})`,
+                    }))}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={transferring || !transferOrgId}
+                  onClick={async () => {
+                    const target = transferTargets.find((m) => m.org.id === transferOrgId);
+                    if (!target) return;
+                    setTransferring(true);
+                    try {
+                      const moved = await trackdockApi.transferProject(activeProj.id, target.org.id);
+                      toast.success(
+                        t('settings.transfer.success', {
+                          projectName: moved.name,
+                          orgName: target.org.name,
+                        }),
+                      );
+                      if (onProjectTransferred) {
+                        await onProjectTransferred(target.org.slug, moved.slug);
+                      } else {
+                        await onRefreshProjects();
+                      }
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Failed to transfer project');
+                    } finally {
+                      setTransferring(false);
+                    }
+                  }}
+                >
+                  <ArrowRightLeft className="size-3.5" />
+                  {transferring ? t('settings.transfer.moving') : t('settings.transfer.action')}
+                </Button>
+              </CardContent>
+            </Card>
+          )}
 
           {canManageOrg && (
             <Card size="compact" className="border-destructive/40">

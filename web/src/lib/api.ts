@@ -525,6 +525,12 @@ export const trackdockApi = {
   deleteProject: (cid: string, projectId: string) =>
     apiFetch<void>(`/v1/projects/${projectId}`, cid, { method: 'DELETE' }),
 
+  transferProject: (projectId: string, targetOrgId: string) =>
+    apiFetch<ProjectDto>(`/v1/projects/${projectId}/transfer`, '', {
+      method: 'POST',
+      body: JSON.stringify({ target_org_id: targetOrgId }),
+    }),
+
   listClients: (cid: string) => apiFetch<{ clients: ClientDto[] }>('/v1/clients', cid),
 
   createClient: (cid: string, name: string, mode: 'read' | 'write' | 'root') =>

@@ -228,6 +228,40 @@ pub async fn update_project(
     Ok(Json(updated))
 }
 
+#[derive(Deserialize)]
+pub struct TransferProjectRequest {
+    pub target_org_id: Uuid,
+}
+
+pub async fn transfer_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<Uuid>,
+    Json(req): Json<TransferProjectRequest>,
+) -> Result<Json<ProjectRecord>, ApiError> {
+    let project = state
+        .meta
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+
+    // Cross-org transfers require Admin/Owner membership in BOTH source and target organizations
+    // so neither a project API key nor a single-org admin can push or pull projects across tenants.
+    if is_auth_enforced(&state).await?
+        || extract_bearer_user_id(&headers, &signing_secret(&state)).is_some()
+    {
+        require_org_membership(&state, &headers, project.org_id, RequiredOrgRole::Admin).await?;
+        require_org_membership(&state, &headers, req.target_org_id, RequiredOrgRole::Admin).await?;
+    }
+
+    let updated = state
+        .meta
+        .transfer_project(project_id, req.target_org_id)
+        .await?
+        .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+    Ok(Json(updated))
+}
+
 pub async fn delete_project(
     State(state): State<AppState>,
     headers: HeaderMap,

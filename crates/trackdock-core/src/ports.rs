@@ -233,6 +233,11 @@ pub trait MetadataStore: Send + Sync {
         cors_origins: &[String],
         retention_days: u32,
     ) -> TrackdockResult<Option<ProjectRecord>>;
+    async fn transfer_project(
+        &self,
+        project_id: Uuid,
+        target_org_id: Uuid,
+    ) -> TrackdockResult<Option<ProjectRecord>>;
     async fn delete_project(&self, project_id: Uuid) -> TrackdockResult<bool>;
 
     async fn list_clients(&self, project_id: Uuid) -> TrackdockResult<Vec<ClientRecord>>;

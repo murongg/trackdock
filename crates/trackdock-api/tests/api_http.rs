@@ -3214,3 +3214,230 @@ async fn oauth_google_github_and_oidc_login_security_and_invites() {
 
     idp_handle.abort();
 }
+
+#[tokio::test]
+async fn transfer_project_enforces_dual_org_admin_resolves_slug_clash_and_preserves_data() {
+    let (app, _, _) = setup_app_with_auth(true).await;
+
+    // 1. Register Owner A (creates Org A with default project) and create Org B (with a same-slug project).
+    let reg_a = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "alice@example.test",
+                        "name": "Alice",
+                        "password": "synthetic_password_1",
+                        "org_name": "Source Org"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_a.status(), StatusCode::CREATED);
+    let body_a: Value = serde_json::from_slice(
+        &reg_a.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let token_a = body_a["token"].as_str().unwrap().to_string();
+    let org_a_id = body_a["orgs"][0]["org"]["id"].as_str().unwrap().to_string();
+
+    // Create Org B owned by Alice.
+    let create_org_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/orgs")
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "name": "Target Org" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_org_b.status(), StatusCode::CREATED);
+    let org_b_body: Value = serde_json::from_slice(
+        &create_org_b.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let org_b_id = org_b_body["org"]["id"].as_str().unwrap().to_string();
+
+    // Register User B with their own Org C (Alice is NOT a member of Org C).
+    let reg_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "bob@example.test",
+                        "name": "Bob",
+                        "password": "synthetic_password_2",
+                        "org_name": "Bob Org"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg_b.status(), StatusCode::CREATED);
+    let body_b: Value = serde_json::from_slice(
+        &reg_b.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let org_c_id = body_b["orgs"][0]["org"]["id"].as_str().unwrap().to_string();
+
+    // Create a project named "Imported App" in both Org A and Org B to force a slug collision.
+    let create_proj = |app: axum::Router, token: String, org_id: String| async move {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/projects")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "org_id": org_id,
+                            "name": "Imported App",
+                            "domain": "app.example.test"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let v: Value = serde_json::from_slice(
+            &resp.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        (
+            v["project"]["id"].as_str().unwrap().to_string(),
+            v["project"]["slug"].as_str().unwrap().to_string(),
+            v["client"]["client_id"].as_str().unwrap().to_string(),
+        )
+    };
+    let (proj_a_id, slug_a, cid_a) = create_proj(app.clone(), token_a.clone(), org_a_id.clone()).await;
+    let (_, slug_b, _) = create_proj(app.clone(), token_a.clone(), org_b_id.clone()).await;
+    assert_eq!(slug_a, slug_b);
+
+    // Track an event into `proj_a_id` before transfer.
+    let (track_status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid_a,
+        "application/json",
+        Some(json!({ "type": "track", "payload": { "name": "before_transfer", "path": "/home" } })),
+    )
+    .await;
+    assert_eq!(track_status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // 2. Reject transferring into an org where caller is NOT a member (Org C).
+    let unauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/v1/projects/{proj_a_id}/transfer"))
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "target_org_id": org_c_id })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Reject transferring into the same org (400).
+    let same_org_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/v1/projects/{proj_a_id}/transfer"))
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "target_org_id": org_a_id })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_org_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Transfer `proj_a_id` from Org A -> Org B: succeeds, resolves slug clash, preserves events & client key.
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/v1/projects/{proj_a_id}/transfer"))
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "target_org_id": org_b_id })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let moved: Value = serde_json::from_slice(
+        &ok_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(moved["org_id"], org_b_id);
+    assert_ne!(moved["slug"], slug_b, "slug clash in target org must be disambiguated");
+    assert!(moved["slug"].as_str().unwrap().starts_with(&slug_a));
+
+    // Existing client_id & tracked events remain queryable under the transferred project.
+    let now = chrono::Utc::now().timestamp_millis();
+    let query_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/query/events")
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .header("trackdock-client-id", &cid_a)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "project_id": proj_a_id,
+                        "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 },
+                        "filters": [],
+                        "limit": 10
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(query_resp.status(), StatusCode::OK);
+    let q_body: Value = serde_json::from_slice(
+        &query_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(q_body["events"].as_array().unwrap().len(), 1);
+    assert_eq!(q_body["events"][0]["name"], "before_transfer");
+}

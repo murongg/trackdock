@@ -217,22 +217,17 @@ export function RealtimeWorldMap({
   }, [zoom]);
 
   return (
-    <div className="relative overflow-hidden rounded-md bg-muted/15">
-      {/* Subtle telemetry dot backdrop */}
+    <div className="group/map relative overflow-hidden">
+      {/* Subtle Zoom Controls (revealed cleanly on hover or when zoomed) */}
       <div
-        className="pointer-events-none absolute inset-0 opacity-35 dark:opacity-25"
-        style={{
-          backgroundImage: 'radial-gradient(currentColor 0.75px, transparent 0.75px)',
-          backgroundSize: '18px 18px',
-        }}
-      />
-
-      {/* Zoom Controls */}
-      <div className="absolute right-3 top-3 z-10 flex items-center gap-1">
+        className={`absolute right-1 top-1 z-10 flex items-center gap-1 transition-opacity duration-200 ${
+          zoom > 1 ? 'opacity-100' : 'opacity-0 group-hover/map:opacity-100'
+        }`}
+      >
         <Button
           size="sm"
           variant="outline"
-          className="size-7 px-0"
+          className="size-7 rounded-full px-0"
           onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.35).toFixed(2))))}
           aria-label={t('realtime.map.zoomIn')}
         >
@@ -241,7 +236,7 @@ export function RealtimeWorldMap({
         <Button
           size="sm"
           variant="outline"
-          className="size-7 px-0"
+          className="size-7 rounded-full px-0"
           onClick={() => setZoom((z) => Math.max(1, Number((z - 0.35).toFixed(2))))}
           aria-label={t('realtime.map.zoomOut')}
         >
@@ -251,7 +246,7 @@ export function RealtimeWorldMap({
           <Button
             size="sm"
             variant="outline"
-            className="size-7 px-0"
+            className="size-7 rounded-full px-0"
             onClick={() => setZoom(1)}
             aria-label={t('realtime.map.resetZoom')}
           >
@@ -260,35 +255,42 @@ export function RealtimeWorldMap({
         )}
       </div>
 
-      {/* Legend */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex items-center gap-3 rounded-md border border-border/70 bg-card/85 px-2.5 py-1 text-[10px] text-muted-foreground backdrop-blur-sm">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
-          Live Visitor
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]" />
-          AI Search (GEO)
-        </span>
-        {selectedCountry && (
-          <span className="font-mono text-foreground">
-            Filter: {countryCodeToFlag(selectedCountry)} {selectedCountry}
-          </span>
-        )}
-      </div>
-
       <svg
         viewBox={viewBox}
-        className="relative z-[1] block h-[300px] w-full select-none sm:h-[340px]"
+        className="relative z-[1] block h-[250px] w-full select-none sm:h-[300px]"
         role="img"
         aria-label={t('realtime.map.ariaLabel')}
       >
-        {/* Country polygons */}
+        <defs>
+          <pattern
+            id="td-world-dots"
+            width="8"
+            height="8"
+            patternUnits="userSpaceOnUse"
+          >
+            <circle
+              cx="4"
+              cy="4"
+              r="1.45"
+              className="fill-zinc-400/55 dark:fill-zinc-600/75"
+            />
+          </pattern>
+          <pattern
+            id="td-world-dots-active"
+            width="8"
+            height="8"
+            patternUnits="userSpaceOnUse"
+          >
+            <circle cx="4" cy="4" r="1.6" className="fill-emerald-400/80" />
+          </pattern>
+        </defs>
+
+        {/* Dot-matrix world continents */}
         <g>
           {geometries.map((g) => {
             const count = g.iso2 ? countByIso2.get(g.iso2) ?? 0 : 0;
             const isSelected = Boolean(g.iso2 && selectedCountry === g.iso2);
-            const ratio = count > 0 ? Math.max(0.22, count / maxCount) : 0;
+            const isHovered = Boolean(g.iso2 && hovered?.iso2 === g.iso2);
             return (
               <path
                 key={g.numericId}
@@ -309,32 +311,22 @@ export function RealtimeWorldMap({
                   if (!g.iso2) return;
                   onSelectCountry(selectedCountry === g.iso2 ? null : g.iso2);
                 }}
-                className={`transition-colors duration-200 ${
-                  g.iso2 ? 'cursor-pointer' : ''
-                } ${
-                  count === 0
-                    ? 'fill-zinc-200/80 stroke-zinc-300/90 hover:fill-zinc-300/80 dark:fill-zinc-800/75 dark:stroke-zinc-700/70 dark:hover:fill-zinc-700/80'
-                    : 'stroke-blue-400/70'
-                }`}
-                style={
-                  count > 0
-                    ? {
-                        fill: isSelected
-                          ? 'rgba(59, 130, 246, 0.72)'
-                          : `rgba(59, 130, 246, ${(0.18 + ratio * 0.42).toFixed(2)})`,
-                      }
-                    : undefined
+                className={g.iso2 ? 'cursor-pointer' : undefined}
+                fill={
+                  isSelected || isHovered
+                    ? 'url(#td-world-dots-active)'
+                    : 'url(#td-world-dots)'
                 }
-                strokeWidth={isSelected ? 1.4 / zoom : 0.65 / zoom}
+                stroke="none"
               />
             );
           })}
         </g>
 
-        {/* Active country glowing beacons */}
+        {/* Glowing emerald live visitor pins */}
         <g>
           {activeMarkers.map((m) => {
-            const r = (3.2 + Math.min(4.5, Math.sqrt(m.count / maxCount) * 4.5)) / zoom;
+            const r = (4.8 + Math.min(3.8, Math.sqrt(m.count / maxCount) * 3.8)) / zoom;
             const selected = selectedCountry === m.iso2;
             return (
               <g
@@ -354,15 +346,13 @@ export function RealtimeWorldMap({
                 onClick={() => onSelectCountry(selected ? null : m.iso2)}
               >
                 <circle
-                  r={r * 2.2}
-                  fill="rgba(16, 185, 129, 0.22)"
+                  r={r * 2.15}
+                  fill={selected ? 'rgba(52, 211, 153, 0.28)' : 'rgba(16, 185, 129, 0.18)'}
                   className="animate-pulse"
                 />
                 <circle
                   r={r}
-                  fill={selected ? '#60a5fa' : '#10b981'}
-                  stroke="#ffffff"
-                  strokeWidth={1 / zoom}
+                  fill={selected ? '#34d399' : '#10b981'}
                 />
               </g>
             );
@@ -372,7 +362,7 @@ export function RealtimeWorldMap({
         {/* Live SSE event radar ripples */}
         <g className="pointer-events-none">
           {activePulses.map((p) => {
-            const color = p.isAi ? '#3b82f6' : '#10b981';
+            const color = p.isAi ? '#60a5fa' : '#34d399';
             return (
               <g key={p.id} transform={`translate(${p.x}, ${p.y})`}>
                 <circle
@@ -384,8 +374,8 @@ export function RealtimeWorldMap({
                 >
                   <animate
                     attributeName="r"
-                    from={String(3 / zoom)}
-                    to={String(22 / zoom)}
+                    from={String(4 / zoom)}
+                    to={String(24 / zoom)}
                     dur="1.6s"
                     repeatCount="indefinite"
                   />
@@ -397,7 +387,7 @@ export function RealtimeWorldMap({
                     repeatCount="indefinite"
                   />
                 </circle>
-                <circle r={3.5 / zoom} fill={color} />
+                <circle r={4.5 / zoom} fill={color} />
               </g>
             );
           })}
@@ -406,7 +396,7 @@ export function RealtimeWorldMap({
 
       {/* Hover Tooltip */}
       {hovered && (
-        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-md border border-border bg-card/95 px-2.5 py-1.5 text-xs shadow-md backdrop-blur-sm">
+        <div className="pointer-events-none absolute left-2 top-2 z-20 rounded-xl border border-border/80 bg-popover/95 px-2.5 py-1.5 text-xs shadow-md backdrop-blur-sm">
           <div className="flex items-center gap-1.5 font-medium text-foreground">
             <span>{countryCodeToFlag(hovered.iso2) ?? '🌐'}</span>
             <span>{hovered.name}</span>
@@ -414,7 +404,7 @@ export function RealtimeWorldMap({
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
             <span className="font-semibold text-foreground">{Math.round(hovered.visitors)}</span>{' '}
-            active visitors
+            {t('realtime.col.visitors')}
             {totalMappedVisitors > 0 && hovered.visitors > 0 && (
               <span> · {Math.round((hovered.visitors / totalMappedVisitors) * 100)}%</span>
             )}

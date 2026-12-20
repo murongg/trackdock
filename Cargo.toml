@@ -57,7 +57,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Hashing, Storage & Static Embed
 blake3 = "1.8"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-maxminddb = "0.24"
+maxminddb = "0.34"
 moka = { version = "0.12", features = ["future"] }
 redis = { version = "0.29", features = ["tokio-comp"] }
 async-nats = "0.40"

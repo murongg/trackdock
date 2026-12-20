@@ -1,0 +1,1079 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowUpRight,
+  Bell,
+  Cpu,
+  KeyRound,
+  Link2,
+  LogOut,
+  Play,
+  Plus,
+  ShieldCheck,
+  Terminal,
+  Users,
+  Webhook,
+} from 'lucide-react';
+import { CodeBlock } from '@/components/agents/code-block';
+import {
+  Alert,
+  AlertContent,
+  AlertDescription,
+  AlertIcon,
+  AlertTitle,
+} from '@/components/motion/alert';
+import { AnimatedBadge } from '@/components/motion/animated-badge';
+import { toast } from '@/components/motion/animated-toast-stack';
+import { Button } from '@/components/motion/button/base';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/motion/card';
+import { CopyButton } from '@/components/motion/copy-button';
+import { DeleteButton } from '@/components/motion/delete-button';
+import { Input } from '@/components/motion/input';
+import { Switch } from '@/components/motion/switch';
+import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import { LanguageSwitcher } from '@/components/language-switcher';
+import { BeSelect } from '@/components/openpanel-layout';
+import { SdkIntegrationPanel } from '@/components/sdk-integration-panel';
+import {
+  setStoredAuthToken,
+  trackdockApi,
+  type AlertDeliveryDto,
+  type AlertRuleDto,
+  type AuthStatusDto,
+  type ClientDto,
+  type OrgMembershipDto,
+  type ProjectDto,
+  type ProjectType,
+  type ShareLinkDto,
+} from '@/lib/api';
+import { useT } from '@/lib/app-i18n';
+import { useProjectEvents } from '@/lib/use-project-events';
+
+const MIGRATE_SNIPPET = `# Zero-downtime L0 (SQLite) -> L1 (PostgreSQL) -> L2 (ClickHouse) Playbook
+# 1. Migrate metadata (orgs, projects, dashboards, alerts) to PostgreSQL:
+trackdock migrate-meta \\
+  --from sqlite://./data/trackdock.db \\
+  --to   postgres://trackdock:pass@pg:5432/trackdock
+
+# 2. Stream-backfill historical events, profiles, and replays (idempotent):
+trackdock migrate-store \\
+  --from sqlite://./data/trackdock.db \\
+  --to   clickhouse://trackdock:pass@ch:8123/trackdock \\
+  --days 365
+
+# 3. Switch live traffic via env vars (zero frontend/SDK changes):
+DATABASE_URL=postgres://trackdock:pass@pg:5432/trackdock \\
+EVENT_STORE_URL=clickhouse://trackdock:pass@ch:8123/trackdock \\
+trackdock serve`;
+
+const STACK_TIERS = [
+  { tier: 'L0', key: 'sqlite', title: 'SQLite Single-File', ram: '512 MB RAM', desc: 'Zero config `./trackdock serve` · WAL separated write/read pools', env: '(default)' },
+  { tier: 'L1', key: 'postgres', title: 'PostgreSQL', ram: '2 GB RAM', desc: 'Range-partitioned events + native UUID & JSONB + PERCENTILE_CONT', env: 'DATABASE_URL=postgres://...' },
+  { tier: 'L2', key: 'clickhouse', title: 'ClickHouse v25.3+', ram: '4 GB RAM', desc: 'Columnar JSONEachRow batching + windowFunnel + quantileExact', env: 'EVENT_STORE_URL=clickhouse://...' },
+  { tier: 'L3', key: 'nats', title: 'NATS JetStream', ram: 'Multi-node', desc: 'Cross-node realtime SSE fan-out & distributed pub/sub', env: 'QUEUE_URL=nats://...' },
+  { tier: 'L4', key: 'redis', title: 'Valkey / Redis', ram: 'Scale-out', desc: 'Shared hot query cache across multiple API replicas', env: 'CACHE_URL=redis://...' },
+];
+
+function inferWebhookType(url: string): 'slack' | 'discord' | 'webhook' {
+  const lower = url.toLowerCase();
+  if (lower.includes('hooks.slack.com')) return 'slack';
+  if (lower.includes('discord.com/api/webhooks') || lower.includes('discordapp.com/api/webhooks')) {
+    return 'discord';
+  }
+  return 'webhook';
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated Alerts Module (1:1 OpenPanel Alerts + Real Outbound Delivery)
+// ---------------------------------------------------------------------------
+
+export function AlertsPage({
+  clientId,
+  refreshTick,
+  canWrite = true,
+}: {
+  clientId: string;
+  refreshTick: number;
+  canWrite?: boolean;
+}) {
+  const t = useT();
+  const { options: eventOptions } = useProjectEvents(clientId, true);
+  const [alerts, setAlerts] = useState<AlertRuleDto[]>([]);
+  const [deliveries, setDeliveries] = useState<AlertDeliveryDto[]>([]);
+  const [newName, setNewName] = useState('');
+  const [newKind, setNewKind] = useState<'event_realtime' | 'metric_threshold' | 'funnel_drop' | 'digest'>('event_realtime');
+  const [newEventName, setNewEventName] = useState('$revenue');
+  const [newMinRev, setNewMinRev] = useState('29');
+  const [newWebhookUrl, setNewWebhookUrl] = useState('');
+  const [creating, setCreating] = useState(false);
+
+  const loadAlerts = useCallback(async () => {
+    if (!clientId) return;
+    try {
+      const res = await trackdockApi.listAlerts(clientId);
+      setAlerts(res.alerts);
+      setDeliveries(res.deliveries);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load alerts');
+    }
+  }, [clientId]);
+
+  useEffect(() => {
+    void loadAlerts();
+  }, [loadAlerts, refreshTick]);
+
+  const handleCreateAlert = async () => {
+    if (!clientId || !newName.trim()) return;
+    setCreating(true);
+    try {
+      const cond: Record<string, unknown> = {};
+      const parsedNum = Number(newMinRev);
+      if (newKind === 'event_realtime') {
+        const evTarget = newEventName === '$all' ? '*' : newEventName.trim() || '*';
+        cond.event_name = evTarget;
+        if (evTarget === '$revenue' && Number.isFinite(parsedNum) && parsedNum > 0) {
+          cond.min_revenue = parsedNum;
+        }
+      } else if (newKind === 'metric_threshold') {
+        cond.metric = newEventName === '$revenue' ? 'total_revenue' : 'total_events';
+        cond.op = 'gt';
+        cond.threshold = Number.isFinite(parsedNum) ? parsedNum : 100;
+        cond.window_minutes = 60;
+      } else if (newKind === 'funnel_drop') {
+        cond.steps = [
+          { label: 'View', event_name: 'screen_view' },
+          { label: 'Target', event_name: newEventName === '$all' ? 'signup_completed' : newEventName },
+        ];
+        cond.min_conversion_rate = Number.isFinite(parsedNum) ? parsedNum : 10;
+        cond.window_minutes = 24 * 60;
+      } else if (newKind === 'digest') {
+        cond.window_minutes = Number.isFinite(parsedNum) && parsedNum > 0 ? Math.round(parsedNum * 60) : 24 * 60;
+      }
+      const url = newWebhookUrl.trim();
+      const channels = url
+        ? [{ type: inferWebhookType(url), url }]
+        : [];
+      await trackdockApi.createAlert(clientId, {
+        name: newName.trim(),
+        kind: newKind,
+        condition_spec: cond,
+        channels_spec: channels,
+        cooldown_seconds: newKind === 'digest' ? 86_400 : 120,
+      });
+      setNewName('');
+      setNewWebhookUrl('');
+      toast.success('Alert rule created');
+      await loadAlerts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to create alert rule');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <Card size="compact">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Bell className="size-4 text-muted-foreground" />
+            {t('alerts.rulesTitle', { count: alerts.length })}
+            {!canWrite && (
+              <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                {t('common.readOnly')}
+              </AnimatedBadge>
+            )}
+          </CardTitle>
+          <CardDescription>
+            {t('alerts.rulesDesc')}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {canWrite && (
+            <div className="grid gap-2 rounded-lg border border-border bg-muted/20 p-3 md:grid-cols-[1fr_145px_165px_80px_1fr_auto]">
+              <Input value={newName} onChange={setNewName} placeholder={t('alerts.ruleNamePlaceholder')} />
+              <BeSelect
+                value={newKind}
+                onValueChange={(v) => setNewKind(v as typeof newKind)}
+                options={[
+                  { value: 'event_realtime', label: 'Event Realtime' },
+                  { value: 'metric_threshold', label: 'Metric Threshold' },
+                  { value: 'funnel_drop', label: 'Funnel Drop' },
+                  { value: 'digest', label: 'Scheduled Digest' },
+                ]}
+              />
+              {newKind !== 'digest' ? (
+                <BeSelect
+                  value={newEventName}
+                  onValueChange={setNewEventName}
+                  triggerClassName="font-mono text-xs"
+                  options={eventOptions}
+                />
+              ) : (
+                <div className="flex items-center px-2 font-mono text-[11px] text-muted-foreground">
+                  Summary window
+                </div>
+              )}
+              {(newKind === 'event_realtime' && newEventName === '$revenue') || newKind !== 'event_realtime' ? (
+                <Input
+                  value={newMinRev}
+                  onChange={setNewMinRev}
+                  placeholder={
+                    newKind === 'event_realtime'
+                      ? 'Min $'
+                      : newKind === 'metric_threshold'
+                        ? 'Threshold'
+                        : newKind === 'funnel_drop'
+                          ? 'Min %'
+                          : 'Hours'
+                  }
+                />
+              ) : (
+                <div className="flex items-center px-2 font-mono text-[11px] text-muted-foreground">
+                  Any match
+                </div>
+              )}
+              <Input
+                value={newWebhookUrl}
+                onChange={setNewWebhookUrl}
+                placeholder="https://hooks.slack.com/... (optional)"
+              />
+              <Button size="sm" variant="primary" disabled={creating || !newName.trim()} onClick={handleCreateAlert}>
+                <Plus className="size-3.5" />
+                {t('alerts.addRule')}
+              </Button>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            {alerts.length === 0 ? (
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                {t('alerts.noRules')}
+              </div>
+            ) : (
+              alerts.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 px-4 py-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold">{r.name}</span>
+                      <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                        {r.kind}
+                      </AnimatedBadge>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
+                      cond={JSON.stringify(r.condition_spec)} · cooldown={r.cooldown_seconds}s
+                    </div>
+                  </div>
+                  {canWrite && (
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          try {
+                            const rec = await trackdockApi.testAlert(clientId, r.id);
+                            if (rec.status === 'failed') {
+                              toast.error(rec.message);
+                            } else {
+                              toast.success(rec.message);
+                            }
+                            await loadAlerts();
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : 'Test fire failed');
+                          }
+                        }}
+                      >
+                        <Play className="size-3" />
+                        {t('alerts.testFire')}
+                      </Button>
+                      <Switch
+                        checked={r.enabled}
+                        onCheckedChange={async (checked) => {
+                          try {
+                            await trackdockApi.updateAlert(clientId, r.id, { enabled: checked });
+                            toast.info(checked ? `Enabled "${r.name}"` : `Paused "${r.name}"`);
+                            await loadAlerts();
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : 'Failed to toggle alert');
+                          }
+                        }}
+                        ariaLabel={`Toggle ${r.name}`}
+                      />
+                      <DeleteButton
+                        onDelete={async () => {
+                          try {
+                            await trackdockApi.deleteAlert(clientId, r.id);
+                            toast.success(`Deleted "${r.name}"`);
+                            await loadAlerts();
+                          } catch (err) {
+                            toast.error(err instanceof Error ? err.message : 'Failed to delete alert');
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card size="compact">
+        <CardHeader>
+          <CardTitle className="text-sm">{t('alerts.historyTitle', { count: deliveries.length })}</CardTitle>
+          <CardDescription>{t('alerts.historyDesc')}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-1.5">
+          {deliveries.length === 0 ? (
+            <div className="py-8 text-center text-xs text-muted-foreground">
+              {t('alerts.noHistory')}
+            </div>
+          ) : (
+            deliveries.map((d) => (
+              <div
+                key={d.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-3 py-2 font-mono text-[11px]"
+              >
+                <span className="truncate">{d.message}</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] text-muted-foreground">
+                    {new Date(d.created_at_ms).toISOString().slice(11, 19)} UTC
+                  </span>
+                  <AnimatedBadge
+                    status={
+                      d.status === 'failed'
+                        ? 'danger'
+                        : d.status === 'test'
+                          ? 'info'
+                          : 'success'
+                    }
+                    size="sm"
+                    showIcon={false}
+                  >
+                    {d.status}
+                  </AnimatedBadge>
+                </div>
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 5-Tab Project Settings Module (General / Clients / SDK / Shares / Stack & MCP)
+// ---------------------------------------------------------------------------
+
+interface SettingsPageProps {
+  clientId: string;
+  projects: ProjectDto[];
+  activeProjectId: string;
+  orgs: OrgMembershipDto[];
+  activeOrg: OrgMembershipDto | null;
+  authStatus: AuthStatusDto | null;
+  liveEngine: string;
+  topology: Record<string, string>;
+  canManageOrg: boolean;
+  canWrite: boolean;
+  onRefreshProjects: () => Promise<void>;
+  onProjectDeleted: () => Promise<void>;
+  onRefreshAuthAndOrgs: (switchToOrgId?: string) => Promise<void>;
+  onOpenOrgTeam: () => void;
+  onSignOut: () => void;
+}
+
+export function SettingsPage({
+  clientId,
+  projects,
+  activeProjectId,
+  orgs,
+  activeOrg,
+  authStatus,
+  liveEngine,
+  topology,
+  canManageOrg,
+  canWrite,
+  onRefreshProjects,
+  onProjectDeleted,
+  onRefreshAuthAndOrgs,
+  onOpenOrgTeam,
+  onSignOut,
+}: SettingsPageProps) {
+  const t = useT();
+  const [tab, setTab] = useState<'general' | 'clients' | 'sdk' | 'shares' | 'engine'>('general');
+  const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
+  const [projName, setProjName] = useState(activeProj?.name ?? '');
+  const [projType, setProjType] = useState<ProjectType>(activeProj?.project_type ?? 'web');
+  const [projDomain, setProjDomain] = useState(activeProj?.domain ?? '');
+  const [projRetention, setProjRetention] = useState(String(activeProj?.retention_days ?? 365));
+  const [projSaving, setProjSaving] = useState(false);
+
+  const [clients, setClients] = useState<ClientDto[]>([]);
+  const [shares, setShares] = useState<ShareLinkDto[]>([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyMode, setNewKeyMode] = useState<'write' | 'read' | 'root'>('write');
+  const [mintedSecret, setMintedSecret] = useState<{ client_id: string; secret: string } | null>(null);
+  const [sharePass, setSharePass] = useState('');
+
+  // MCP live test & Local Auth
+  const [mcpTool, setMcpTool] = useState<'query_metrics' | 'query_live_stats' | 'query_crawler_summary' | 'query_ai_observability'>('query_metrics');
+  const [mcpOutput, setMcpOutput] = useState('');
+  const [mcpRunning, setMcpRunning] = useState(false);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authName, setAuthName] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+
+  useEffect(() => {
+    if (activeProj) {
+      setProjName(activeProj.name);
+      setProjType(activeProj.project_type ?? 'web');
+      setProjDomain(activeProj.domain);
+      setProjRetention(String(activeProj.retention_days));
+    }
+  }, [activeProj]);
+
+  const loadSettingsData = useCallback(async () => {
+    if (!clientId) return;
+    try {
+      const [cRes, sRes] = await Promise.all([
+        trackdockApi.listClients(clientId),
+        trackdockApi.listShares(clientId),
+      ]);
+      setClients(cRes.clients);
+      setShares(sRes.shares);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load project settings');
+    }
+  }, [clientId]);
+
+  useEffect(() => {
+    void loadSettingsData();
+  }, [loadSettingsData]);
+
+  const activeClientId = clientId || 'td_pub_xxx';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+
+  const mcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        trackdock_stdio: {
+          command: 'trackdock',
+          args: ['mcp'],
+          env: { TRACKDOCK_DATA_DIR: './data' },
+        },
+        trackdock_http: {
+          url: `${origin}/v1/mcp`,
+          headers: {
+            'trackdock-client-id': activeClientId,
+            'trackdock-client-secret': '<your-read-or-root-client-secret>',
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const stripeWebhookUrl = `${origin}/v1/webhooks/stripe?cid=${activeClientId}`;
+  const polarWebhookUrl = `${origin}/v1/webhooks/polar?cid=${activeClientId}`;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} variant="underline">
+          <TabsList>
+            <TabsTrigger value="general">{t('settings.tab.general')}</TabsTrigger>
+            <TabsTrigger value="clients">{t('settings.tab.clients')}</TabsTrigger>
+            <TabsTrigger value="sdk">{t('settings.tab.sdk')}</TabsTrigger>
+            <TabsTrigger value="shares">{t('settings.tab.shares')}</TabsTrigger>
+            <TabsTrigger value="engine">{t('settings.tab.stack')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <Button size="sm" variant="outline" onClick={onOpenOrgTeam}>
+          <Users className="size-3.5" />
+          {t('settings.orgTeamBtn')}
+          <ArrowUpRight className="size-3.5 opacity-60" />
+        </Button>
+      </div>
+
+      {tab === 'general' && activeProj && (
+        <div className="space-y-5">
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                {t('settings.projectConfig')}
+                <AnimatedBadge
+                  status={
+                    activeProj.project_type === 'backend'
+                      ? 'info'
+                      : activeProj.project_type === 'app'
+                        ? 'success'
+                        : 'neutral'
+                  }
+                  size="sm"
+                  showIcon={false}
+                >
+                  {activeProj.project_type === 'app'
+                    ? t('projectType.app')
+                    : activeProj.project_type === 'backend'
+                      ? t('projectType.backend')
+                      : t('projectType.web')}
+                </AnimatedBadge>
+                {!canManageOrg && (
+                  <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                    {t('common.readOnly')}
+                  </AnimatedBadge>
+                )}
+              </CardTitle>
+              <CardDescription className="font-mono text-[11px]">
+                slug={activeProj.slug} · type={activeProj.project_type ?? 'web'} · org={activeOrg?.org.slug ?? 'default'} · id={activeProj.id}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-muted-foreground">{t('settings.projectName')}</label>
+                  <Input value={projName} onChange={setProjName} />
+                </div>
+                <div>
+                  <label className="mb-1 block text-muted-foreground">{t('projectType.label')}</label>
+                  <BeSelect
+                    value={projType}
+                    onValueChange={(v) => setProjType(v as ProjectType)}
+                    options={[
+                      { value: 'web', label: t('projectType.web') },
+                      { value: 'app', label: t('projectType.app') },
+                      { value: 'backend', label: t('projectType.backend') },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-muted-foreground">
+                    {projType === 'app'
+                      ? t('projectType.appIdLabel')
+                      : projType === 'backend'
+                        ? t('projectType.serviceHostLabel')
+                        : t('settings.primaryDomain')}
+                  </label>
+                  <Input
+                    value={projDomain}
+                    onChange={setProjDomain}
+                    placeholder={
+                      projType === 'app'
+                        ? 'com.example.app'
+                        : projType === 'backend'
+                          ? 'api.example.com'
+                          : 'app.example.test'
+                    }
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-muted-foreground">{t('settings.retentionDays')}</label>
+                  <Input value={projRetention} onChange={setProjRetention} />
+                </div>
+              </div>
+              {canManageOrg && (
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={projSaving}
+                    onClick={async () => {
+                      setProjSaving(true);
+                      try {
+                        await trackdockApi.updateProject(clientId, activeProj.id, {
+                          name: projName.trim() || activeProj.name,
+                          project_type: projType,
+                          domain: projDomain.trim(),
+                          cors_origins: activeProj.cors_origins,
+                          retention_days: Math.max(7, Number(projRetention) || 365),
+                        });
+                        toast.success(t('common.saved'));
+                        await onRefreshProjects();
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Failed to save settings');
+                      } finally {
+                        setProjSaving(false);
+                      }
+                    }}
+                  >
+                    {projSaving ? t('common.saving') : t('settings.saveProject')}
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="text-sm">{t('settings.preferences')}</CardTitle>
+              <CardDescription>{t('settings.preferencesDesc')}</CardDescription>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-muted-foreground">{t('common.language')}</span>
+              <LanguageSwitcher compact={false} align="end" />
+            </CardContent>
+          </Card>
+
+          {canManageOrg && (
+            <Card size="compact" className="border-destructive/40">
+              <CardHeader>
+                <CardTitle className="text-sm text-destructive">{t('settings.dangerZone')}</CardTitle>
+                <CardDescription>
+                  {t('settings.deleteProjectDesc')}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <DeleteButton
+                  disabled={projects.length <= 1}
+                  labels={{
+                    delete: t('settings.deleteProject'),
+                    confirm: t('settings.confirmDeleteProject'),
+                    deleted: t('common.delete'),
+                  }}
+                  onDelete={async () => {
+                    try {
+                      await trackdockApi.deleteProject(clientId, activeProj.id);
+                      toast.success(`Deleted project "${activeProj.name}"`);
+                      await onProjectDeleted();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Failed to delete project');
+                    }
+                  }}
+                />
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {tab === 'clients' && (
+        <Card size="compact">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <KeyRound className="size-4 text-muted-foreground" />
+              Clients &amp; API Keys (Read / Write / Root)
+            </CardTitle>
+            <CardDescription>
+              <code>write</code> keys are safe for browser SDKs; <code>read</code> &amp; <code>root</code> keys enforce salted <code>trackdock-client-secret</code> verification
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {activeProj?.project_type === 'backend' && (
+              <Alert variant="info">
+                <AlertIcon />
+                <AlertContent>
+                  <AlertTitle className="text-xs">Backend / API Project Key Guidance</AlertTitle>
+                  <AlertDescription className="text-xs">
+                    Mint a dedicated <code>write</code> or <code>root</code> client below and pass both{' '}
+                    <code>trackdock-client-id</code> and <code>trackdock-client-secret</code> from your Node.js, Python, Go, or Rust backend.
+                  </AlertDescription>
+                </AlertContent>
+              </Alert>
+            )}
+            {canManageOrg && (
+              <div className="grid gap-2 sm:grid-cols-[1fr_160px_auto]">
+                <Input
+                  value={newKeyName}
+                  onChange={setNewKeyName}
+                  placeholder={
+                    activeProj?.project_type === 'backend'
+                      ? 'Client label (e.g. Production Backend Service)'
+                      : activeProj?.project_type === 'app'
+                        ? 'Client label (e.g. iOS & Android Mobile App)'
+                        : 'Client label (e.g. Production Web SDK)'
+                  }
+                />
+                <BeSelect
+                  value={newKeyMode}
+                  onValueChange={(v) => setNewKeyMode(v as 'write' | 'read' | 'root')}
+                  options={[
+                    { value: 'write', label: 'write (Browser)' },
+                    { value: 'read', label: 'read (Insights)' },
+                    { value: 'root', label: 'root (Admin)' },
+                  ]}
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!newKeyName.trim()}
+                  onClick={async () => {
+                    try {
+                      const res = await trackdockApi.createClient(clientId, newKeyName.trim(), newKeyMode);
+                      setMintedSecret({ client_id: res.client.client_id, secret: res.client_secret });
+                      setNewKeyName('');
+                      toast.success(`Created ${newKeyMode} client "${res.client.name}"`);
+                      await loadSettingsData();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Failed to create client');
+                    }
+                  }}
+                >
+                  <Plus className="size-3.5" />
+                  Create Client
+                </Button>
+              </div>
+            )}
+
+            {mintedSecret && (
+              <Alert variant="info">
+                <AlertIcon />
+                <AlertContent>
+                  <AlertTitle>Copy this client secret now — it will not be shown again</AlertTitle>
+                  <AlertDescription>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                      <span>client_id={mintedSecret.client_id}</span>
+                      <CopyButton value={mintedSecret.client_id} />
+                      <span className="ml-2">secret={mintedSecret.secret}</span>
+                      <CopyButton value={mintedSecret.secret} />
+                    </div>
+                  </AlertDescription>
+                </AlertContent>
+              </Alert>
+            )}
+
+            <div className="space-y-2">
+              {clients.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">{c.name}</span>
+                      <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                        {c.mode}
+                      </AnimatedBadge>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                      <span>{c.client_id}</span>
+                      <CopyButton value={c.client_id} />
+                    </div>
+                  </div>
+                  {canManageOrg && c.client_id !== clientId && (
+                    <DeleteButton
+                      labels={{ delete: 'Revoke', confirm: 'Revoke key', deleted: 'Revoked' }}
+                      onDelete={async () => {
+                        try {
+                          await trackdockApi.revokeClient(clientId, c.id);
+                          toast.success(`Revoked client "${c.name}"`);
+                          await loadSettingsData();
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : 'Failed to revoke client');
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'sdk' && (
+        <div className="space-y-5">
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="text-sm">SDK &amp; Integration Hub (Web · App · Backend / API)</CardTitle>
+              <CardDescription>
+                Drop-in <code>/td.js</code> script tag, Next.js, React/Vite, React Native, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust &amp; HTTP API
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <SdkIntegrationPanel
+                clientId={activeClientId}
+                projectType={activeProj?.project_type ?? 'web'}
+              />
+            </CardContent>
+          </Card>
+
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Webhook className="size-4 text-muted-foreground" />
+                Payment Revenue Webhooks (Stripe &amp; Polar)
+              </CardTitle>
+              <CardDescription>Point Stripe or Polar webhooks here to ingest attributed $revenue automatically</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                <div>
+                  <div className="font-semibold">Stripe Webhook Endpoint</div>
+                  <div className="font-mono text-[11px] text-muted-foreground">{stripeWebhookUrl}</div>
+                </div>
+                <CopyButton value={stripeWebhookUrl} />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                <div>
+                  <div className="font-semibold">Polar Webhook Endpoint</div>
+                  <div className="font-mono text-[11px] text-muted-foreground">{polarWebhookUrl}</div>
+                </div>
+                <CopyButton value={polarWebhookUrl} />
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {tab === 'shares' && (
+        <Card size="compact">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-sm">
+              <Link2 className="size-4 text-muted-foreground" />
+              Public Read-Only Share Links ({shares.length})
+            </CardTitle>
+            <CardDescription>Share live dashboards externally with optional password protection</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {canWrite && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-64">
+                  <Input value={sharePass} onChange={setSharePass} placeholder="Optional password..." />
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    try {
+                      await trackdockApi.createShare(clientId, null, sharePass);
+                      setSharePass('');
+                      toast.success('Public share link created');
+                      await loadSettingsData();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Failed to create share link');
+                    }
+                  }}
+                >
+                  <Plus className="size-3.5" />
+                  Create Project Share Link
+                </Button>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {shares.length === 0 ? (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  No public share links yet.
+                </div>
+              ) : (
+                shares.map((s) => {
+                  const url = `${origin}/share/${s.token}`;
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <a href={url} target="_blank" rel="noreferrer" className="truncate font-mono text-blue-400 hover:underline">
+                          {url}
+                        </a>
+                        {s.has_password && (
+                          <AnimatedBadge status="warning" size="sm" showIcon={false}>
+                            Password
+                          </AnimatedBadge>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <CopyButton value={url} />
+                        {canWrite && (
+                          <DeleteButton
+                            onDelete={async () => {
+                              try {
+                                await trackdockApi.deleteShare(clientId, s.id);
+                                toast.success('Share link deleted');
+                                await loadSettingsData();
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : 'Failed to delete share link');
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'engine' && (
+        <div className="space-y-5">
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Cpu className="size-4 text-muted-foreground" />
+                Progressive Architecture ({liveEngine})
+              </CardTitle>
+              <CardDescription>Zero-code orthogonal upgrades via environment variables</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-3 md:grid-cols-5">
+                {STACK_TIERS.map((t) => {
+                  const active =
+                    topology.events === t.key ||
+                    topology.meta === t.key ||
+                    topology.queue === t.key ||
+                    topology.cache === t.key;
+                  return (
+                    <div
+                      key={t.tier}
+                      className={`flex flex-col justify-between rounded-lg border p-3 ${
+                        active ? 'border-blue-500/60 bg-blue-500/10' : 'border-border bg-muted/25'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-xs font-bold">{t.tier}</span>
+                          <AnimatedBadge status={active ? 'success' : 'neutral'} size="sm" showIcon={false}>
+                            {active ? 'Active' : t.ram}
+                          </AnimatedBadge>
+                        </div>
+                        <div className="mt-1.5 text-xs font-semibold">{t.title}</div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">{t.desc}</p>
+                      </div>
+                      <code className="mt-2.5 block truncate rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                        {t.env}
+                      </code>
+                    </div>
+                  );
+                })}
+              </div>
+              <CodeBlock code={MIGRATE_SNIPPET} language="bash" filename="upgrade-playbook.sh" />
+            </CardContent>
+          </Card>
+
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Terminal className="size-4 text-muted-foreground" />
+                Built-in MCP Server (<code>trackdock mcp</code> &amp; <code>POST /v1/mcp</code>)
+              </CardTitle>
+              <CardDescription>10 live analytics &amp; GEO tools for Cursor, Claude Code, and Codex</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <BeSelect
+                  value={mcpTool}
+                  onValueChange={(v) => setMcpTool(v as typeof mcpTool)}
+                  className="w-56"
+                  triggerClassName="font-mono"
+                  options={[
+                    { value: 'query_metrics', label: 'query_metrics' },
+                    { value: 'query_live_stats', label: 'query_live_stats' },
+                    { value: 'query_crawler_summary', label: 'query_crawler_summary' },
+                    { value: 'query_ai_observability', label: 'query_ai_observability' },
+                  ]}
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={mcpRunning}
+                  onClick={async () => {
+                    setMcpRunning(true);
+                    try {
+                      const resp = await trackdockApi.callMcp(clientId, 'tools/call', {
+                        name: mcpTool,
+                        arguments: { hours: 168 },
+                      });
+                      setMcpOutput(JSON.stringify(resp, null, 2));
+                      toast.success(`Executed MCP tool "${mcpTool}"`);
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'MCP call failed');
+                    } finally {
+                      setMcpRunning(false);
+                    }
+                  }}
+                >
+                  <Play className="size-3.5" />
+                  Run Tool Live
+                </Button>
+              </div>
+              {mcpOutput && <CodeBlock code={mcpOutput} language="json" filename="mcp-output.json" />}
+              <CodeBlock code={mcpSnippet} language="json" filename="mcp.json" />
+            </CardContent>
+          </Card>
+
+          <Card size="compact">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <ShieldCheck className="size-4 text-muted-foreground" />
+                Account &amp; Multi-Tenant Authentication
+              </CardTitle>
+              <CardDescription>
+                {authStatus?.authenticated && authStatus.user
+                  ? `Signed in as ${authStatus.user.name} (${authStatus.user.email}) · ${orgs.length} organization(s)`
+                  : authStatus?.has_owner
+                    ? 'Multi-tenant authentication is enabled — sign in to manage workspaces'
+                    : 'No account yet — register the first Owner account to enable multi-tenancy'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              {authStatus?.authenticated && authStatus.user ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 p-3">
+                  <div>
+                    <div className="font-medium">{authStatus.user.name}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      {authStatus.user.email} · ALLOW_REGISTRATION=
+                      {String(authStatus.allow_registration)} · ALLOW_INVITATION=
+                      {String(authStatus.allow_invitation)}
+                    </div>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={onSignOut}>
+                    <LogOut className="size-3.5" />
+                    Sign Out
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <Input value={authEmail} onChange={setAuthEmail} placeholder="owner@example.test" />
+                    {!authStatus?.has_owner && (
+                      <Input value={authName} onChange={setAuthName} placeholder="Display name" />
+                    )}
+                    <Input value={authPassword} onChange={setAuthPassword} type="password" placeholder="Password (min 8 chars)" />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!authEmail || authPassword.length < 8}
+                    onClick={async () => {
+                      try {
+                        const res = authStatus?.has_owner
+                          ? await trackdockApi.authLogin(authEmail, authPassword)
+                          : await trackdockApi.authRegister(authEmail, authName || 'Owner', authPassword);
+                        setStoredAuthToken(res.token);
+                        setAuthPassword('');
+                        toast.success(`Signed in as ${res.user.email}`);
+                        await onRefreshAuthAndOrgs(res.orgs[0]?.org.id);
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Authentication failed');
+                      }
+                    }}
+                  >
+                    {authStatus?.has_owner ? 'Sign In' : 'Register Owner'}
+                  </Button>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

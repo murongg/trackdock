@@ -1,0 +1,20 @@
+[package]
+name = "trackdock-store-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+trackdock-core.workspace = true
+trackdock-meta-orm.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+trackdock-store-conformance.workspace = true

@@ -1,0 +1,62 @@
+# Trackdock L2 — PostgreSQL 17 (metadata) + ClickHouse 25.10 (OLAP events & rollups)
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: trackdock
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: trackdock
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trackdock -d trackdock"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.10-alpine
+    environment:
+      CLICKHOUSE_DB: trackdock
+      CLICKHOUSE_USER: trackdock
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required}
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ./clickhouse/trackdock_tuning.xml:/etc/clickhouse-server/config.d/trackdock_tuning.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user trackdock --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
+  trackdock:
+    image: ${TRACKDOCK_IMAGE:-ghcr.io/trackdock/trackdock:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "${TRACKDOCK_PORT:-3000}:3000"
+    environment:
+      TRACKDOCK_BIND: "0.0.0.0:3000"
+      TRACKDOCK_DATA_DIR: "/data"
+      DATABASE_URL: "postgres://trackdock:${POSTGRES_PASSWORD}@postgres:5432/trackdock"
+      EVENT_STORE_URL: "clickhouse://trackdock:${CLICKHOUSE_PASSWORD}@clickhouse:8123/trackdock"
+      TRACKDOCK_JWT_SECRET: "${TRACKDOCK_JWT_SECRET:-}"
+      TRACKDOCK_REQUIRE_AUTH: "${TRACKDOCK_REQUIRE_AUTH:-true}"
+      ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
+      ALLOW_INVITATION: "${ALLOW_INVITATION:-true}"
+    volumes:
+      - trackdock_data:/data
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+  ch_data:
+  trackdock_data:

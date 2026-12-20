@@ -1,0 +1,1909 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+  useNavigate,
+  useParams,
+  useRouterState,
+} from '@tanstack/react-router';
+import {
+  Bell,
+  Bot,
+  ChartLine,
+  ChevronDown,
+  DollarSign,
+  Filter,
+  FolderPlus,
+  GanttChart,
+  Globe2,
+  Layers,
+  LayoutList,
+  LayoutPanelTop,
+  LogOut,
+  Plus,
+  Radar,
+  Repeat,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  UserCircle,
+  UserPlus,
+  Users,
+  Wallpaper,
+} from 'lucide-react';
+import {
+  AnimatedSidebar,
+  AnimatedSidebarContent,
+  AnimatedSidebarFooter,
+  AnimatedSidebarGroup,
+  AnimatedSidebarGroupContent,
+  AnimatedSidebarGroupLabel,
+  AnimatedSidebarHeader,
+  AnimatedSidebarInset,
+  AnimatedSidebarMenu,
+  AnimatedSidebarMenuItem,
+  AnimatedSidebarProvider,
+  AnimatedSidebarRail,
+} from '@/components/motion/animated-sidebar';
+import { AnimatedSidebarMenuButton } from '@/components/motion/animated-sidebar/menu-button';
+import { Toaster, toast } from '@/components/motion/animated-toast-stack';
+import { Button } from '@/components/motion/button/base';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu';
+import { RefreshButton } from '@/components/motion/refresh-button';
+import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import { ThemeToggle } from '@/components/motion/theme-toggle';
+import { PageStickyHeader, SidebarToggle } from '@/components/openpanel-layout';
+import { Input } from '@/components/motion/input';
+import { LanguageSwitcher } from '@/components/language-switcher';
+import { ProjectSelector } from '@/components/project-selector';
+import {
+  CreateOrgModal,
+  CreateProjectModal,
+  InviteMemberModal,
+} from '@/components/workspace-modals';
+import {
+  setStoredAuthToken,
+  trackdockApi,
+  type AuthStatusDto,
+  type ChartReportDto,
+  type DashboardDto,
+  type OrgMembershipDto,
+  type ProjectDto,
+  type TimeRangeKey,
+} from '@/lib/api';
+import { useT } from '@/lib/app-i18n';
+import { EventsPage, ProfilesPage } from '@/pages/analytics-pages';
+import { AuthPage } from '@/pages/auth-page';
+import {
+  chartRecordToSpec,
+  ChartStudioPage,
+  DashboardsPage,
+  type CustomChartSpec,
+} from '@/pages/custom-analytics-pages';
+import { FunnelsPage } from '@/pages/funnels-page';
+import { GeoPage } from '@/pages/geo-page';
+import {
+  OrgMembersPage,
+  OrgProjectsPage,
+  OrgSettingsPage,
+} from '@/pages/org-pages';
+import { OverviewPage } from '@/pages/overview-page';
+import { PagesPage } from '@/pages/pages-page';
+import { AlertsPage, SettingsPage } from '@/pages/platform-pages';
+import { PublicSharePage } from '@/pages/public-share-page';
+import { RealtimePage } from '@/pages/realtime-page';
+import { ReplaysPage } from '@/pages/replays-page';
+import { RetentionPage } from '@/pages/retention-page';
+import { RevenuePage } from '@/pages/revenue-page';
+
+// ---------------------------------------------------------------------------
+// TanStack Query Client & Shared Workspace Context
+// ---------------------------------------------------------------------------
+
+function slugifySegment(raw: string, fallback = 'item'): string {
+  const out = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return out || fallback;
+}
+
+/**
+ * Generates a deterministic, unique slug for a dashboard within the active project so duplicate
+ * or non-ASCII dashboard names never collide in `?dashboard=<slug>`.
+ */
+function dashboardSlugFor(dash: DashboardDto, all: DashboardDto[]): string {
+  const base = slugifySegment(dash.name, 'dashboard');
+  const dupCount = all.filter((d) => slugifySegment(d.name, 'dashboard') === base).length;
+  return dupCount > 1 ? `${base}-${dash.id.slice(0, 6)}` : base;
+}
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
+
+interface WorkspaceContextValue {
+  orgId: string;
+  orgSlug: string;
+  projectId?: string;
+  projectSlug?: string;
+  clientId: string;
+  authStatus: AuthStatusDto | null;
+  orgs: OrgMembershipDto[];
+  activeOrg: OrgMembershipDto | null;
+  projects: ProjectDto[];
+  dashboards: DashboardDto[];
+  activeDashboardId: string;
+  setActiveDashboardId: (id: string) => void;
+  range: TimeRangeKey;
+  setRange: (r: TimeRangeKey) => void;
+  refreshTick: number;
+  bumpRefresh: () => void;
+  liveEngine: string;
+  topology: Record<string, string>;
+  canManageOrg: boolean;
+  canWrite: boolean;
+  editingChart: {
+    chartId: string;
+    dashboardId: string;
+    spec: CustomChartSpec;
+  } | null;
+  setEditingChart: (
+    val: { chartId: string; dashboardId: string; spec: CustomChartSpec } | null,
+  ) => void;
+  openCreateProject: () => void;
+  openCreateOrg: () => void;
+  openInviteMember: () => void;
+  openAuth: () => void;
+  signOut: () => void;
+  refreshProjects: () => Promise<void>;
+  refreshAuthAndOrgs: (preferOrgId?: string) => Promise<void>;
+  refreshDashboards: () => Promise<void>;
+}
+
+const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+function useWorkspace(): WorkspaceContextValue {
+  const ctx = useContext(WorkspaceContext);
+  if (!ctx) throw new Error('useWorkspace must be used inside OrgLayout');
+  return ctx;
+}
+
+// ---------------------------------------------------------------------------
+// Root Route
+// ---------------------------------------------------------------------------
+
+const rootRoute = createRootRoute({
+  component: () => <Outlet />,
+});
+
+// ---------------------------------------------------------------------------
+// Index Route (`/`) — Resolves Auth -> Active Org -> First Project
+// ---------------------------------------------------------------------------
+
+function IndexRedirectPage() {
+  const t = useT();
+  const navigate = useNavigate();
+  const { data: auth, isLoading, isError, refetch } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => trackdockApi.authStatus(),
+  });
+  const [orgName, setOrgName] = useState('');
+  const [creatingOrg, setCreatingOrg] = useState(false);
+
+  useEffect(() => {
+    if (isLoading || isError || !auth) return;
+    const locked = (auth.has_owner || auth.require_auth) && !auth.authenticated;
+    if (locked) {
+      void navigate({ to: '/login', replace: true });
+      return;
+    }
+    const firstOrg = auth.orgs[0]?.org;
+    if (!firstOrg) {
+      // Signed-in user with 0 orgs (e.g. after leaving their last org): stay here to create one
+      // instead of looping back to `/login`.
+      if (!auth.authenticated) {
+        void navigate({ to: '/login', replace: true });
+      }
+      return;
+    }
+    void trackdockApi
+      .listProjects(firstOrg.id)
+      .then((res) => {
+        const firstProj = res.projects[0];
+        if (firstProj) {
+          void navigate({
+            to: '/$orgSlug/$projectSlug',
+            params: { orgSlug: firstOrg.slug, projectSlug: firstProj.slug },
+            replace: true,
+          });
+        } else {
+          void navigate({
+            to: '/$orgSlug',
+            params: { orgSlug: firstOrg.slug },
+            replace: true,
+          });
+        }
+      })
+      .catch(() => {
+        void navigate({ to: '/$orgSlug', params: { orgSlug: firstOrg.slug }, replace: true });
+      });
+  }, [auth, isLoading, isError, navigate]);
+
+  if (isError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-xs">
+        <p className="text-rose-400">Unable to reach Trackdock server.</p>
+        <Button size="sm" variant="outline" onClick={() => void refetch()}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+  if (!isLoading && auth?.authenticated && auth.orgs.length === 0) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+        <div className="w-full max-w-sm space-y-3 rounded-xl border border-border bg-card p-5">
+          <div className="text-sm font-semibold">Create an organization</div>
+          <p className="text-xs text-muted-foreground">
+            You do not currently belong to any organization. Create a workspace to continue.
+          </p>
+          <Input value={orgName} onChange={setOrgName} placeholder="Acme Analytics" />
+          <Button
+            size="sm"
+            variant="primary"
+            className="w-full"
+            disabled={creatingOrg || !orgName.trim()}
+            onClick={async () => {
+              setCreatingOrg(true);
+              try {
+                const res = await trackdockApi.createOrg(orgName.trim());
+                await refetch();
+                await navigate({ to: '/$orgSlug', params: { orgSlug: res.org.slug }, replace: true });
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : 'Failed to create organization');
+              } finally {
+                setCreatingOrg(false);
+              }
+            }}
+          >
+            {t('common.create')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+      {t('common.loadingWorkspace')}
+    </div>
+  );
+}
+
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/',
+  component: IndexRedirectPage,
+});
+
+// ---------------------------------------------------------------------------
+// Standalone Public / Auth Routes (`/login`, `/invite/$token`, `/share/$token`)
+// ---------------------------------------------------------------------------
+
+function LoginRoutePage() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: auth } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => trackdockApi.authStatus(),
+  });
+  const locked = Boolean(auth && (auth.has_owner || auth.require_auth) && !auth.authenticated);
+
+  return (
+    <AuthPage
+      authStatus={auth ?? null}
+      canDismiss={!locked}
+      onDismiss={() => void navigate({ to: '/' })}
+      onAuthenticated={async (joinedOrgId) => {
+        await qc.invalidateQueries({ queryKey: ['auth-status'] });
+        await qc.invalidateQueries({ queryKey: ['projects'] });
+        if (joinedOrgId) {
+          const freshAuth = await trackdockApi.authStatus();
+          const targetOrg =
+            freshAuth.orgs.find((m) => m.org.id === joinedOrgId)?.org ?? freshAuth.orgs[0]?.org;
+          if (targetOrg) {
+            const projs = await trackdockApi.listProjects(targetOrg.id);
+            const first = projs.projects[0];
+            if (first) {
+              await navigate({
+                to: '/$orgSlug/$projectSlug',
+                params: { orgSlug: targetOrg.slug, projectSlug: first.slug },
+              });
+              return;
+            }
+            await navigate({ to: '/$orgSlug', params: { orgSlug: targetOrg.slug } });
+            return;
+          }
+        }
+        await navigate({ to: '/' });
+      }}
+    />
+  );
+}
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login',
+  component: LoginRoutePage,
+});
+
+function InviteRoutePage() {
+  const { token } = inviteRoute.useParams();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: auth } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => trackdockApi.authStatus(),
+  });
+
+  return (
+    <AuthPage
+      authStatus={auth ?? null}
+      inviteToken={token}
+      onDismiss={() => void navigate({ to: '/' })}
+      onAuthenticated={async (joinedOrgId) => {
+        await qc.invalidateQueries({ queryKey: ['auth-status'] });
+        await qc.invalidateQueries({ queryKey: ['projects'] });
+        if (joinedOrgId) {
+          const freshAuth = await trackdockApi.authStatus();
+          const targetOrg = freshAuth.orgs.find((m) => m.org.id === joinedOrgId)?.org;
+          if (targetOrg) {
+            await navigate({ to: '/$orgSlug', params: { orgSlug: targetOrg.slug } });
+            return;
+          }
+        }
+        await navigate({ to: '/' });
+      }}
+    />
+  );
+}
+
+const inviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/invite/$token',
+  component: InviteRoutePage,
+});
+
+function ShareRoutePage() {
+  const { token } = shareRoute.useParams();
+  return <PublicSharePage token={token} />;
+}
+
+const shareRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/share/$token',
+  component: ShareRoutePage,
+});
+
+// ---------------------------------------------------------------------------
+// Organization Layout (`/$orgSlug`) — OpenPanel Dual-Scope Sidebar + Modals
+// ---------------------------------------------------------------------------
+
+function OrgLayoutShell() {
+  const t = useT();
+  const { orgSlug: routeOrgParam } = orgRoute.useParams();
+  const params = useParams({ strict: false }) as { orgSlug?: string; projectSlug?: string };
+  const routeProjectParam = params.projectSlug;
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+
+  const [range, setRange] = useState<TimeRangeKey>('7d');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [activeDashboardId, setActiveDashboardId] = useState('');
+  const [editingChart, setEditingChart] = useState<{
+    chartId: string;
+    dashboardId: string;
+    spec: CustomChartSpec;
+  } | null>(null);
+
+  const [createProjOpen, setCreateProjOpen] = useState(false);
+  const [createOrgOpen, setCreateOrgOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+
+  const { data: health } = useQuery({
+    queryKey: ['health'],
+    queryFn: () => trackdockApi.health(),
+  });
+
+  const {
+    data: authStatus,
+    isLoading: authLoading,
+    isError: authError,
+    refetch: refetchAuth,
+  } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => trackdockApi.authStatus(),
+  });
+
+  const authLocked = Boolean(
+    !authLoading &&
+      authStatus &&
+      (authStatus.has_owner || authStatus.require_auth) &&
+      !authStatus.authenticated,
+  );
+
+  useEffect(() => {
+    if (authLocked) {
+      void navigate({ to: '/login', replace: true });
+    }
+  }, [authLocked, navigate]);
+
+  const orgs = authStatus?.orgs ?? [];
+  // Resolve by OpenPanel-style slug first, falling back to UUID for bookmarked links.
+  const activeOrg = useMemo(
+    () =>
+      orgs.find((m) => m.org.slug === routeOrgParam || m.org.id === routeOrgParam) ??
+      orgs[0] ??
+      null,
+    [orgs, routeOrgParam],
+  );
+  const orgId = activeOrg?.org.id ?? '';
+  const orgSlug = activeOrg?.org.slug ?? routeOrgParam;
+  const canManageOrg = activeOrg
+    ? activeOrg.role === 'owner' || activeOrg.role === 'admin'
+    : true;
+  const canWrite = activeOrg ? activeOrg.role !== 'read' : true;
+
+  const { data: projectsRes, isLoading: projectsLoading } = useQuery({
+    queryKey: ['projects', orgId],
+    queryFn: () => trackdockApi.listProjects(orgId),
+    enabled: !authLoading && !authLocked && Boolean(orgId),
+  });
+  const projects = projectsRes?.projects ?? [];
+
+  const activeProject = useMemo(
+    () =>
+      routeProjectParam
+        ? projects.find(
+            (p) => p.slug === routeProjectParam || p.id === routeProjectParam,
+          ) ?? null
+        : null,
+    [projects, routeProjectParam],
+  );
+  const projectId = activeProject?.id;
+  const projectSlug = activeProject?.slug ?? routeProjectParam;
+  const clientId = activeProject?.default_client_id ?? '';
+
+  // Canonicalize legacy UUID links (or stale slugs) in the address bar to `/<orgSlug>/<projectSlug>/...`
+  // while preserving sub-routes and query parameters.
+  useEffect(() => {
+    if (!activeOrg) return;
+    const segments = pathname.split('/').filter(Boolean);
+    if (segments.length === 0) return;
+
+    let changed = false;
+    if (segments[0] !== activeOrg.org.slug) {
+      segments[0] = activeOrg.org.slug;
+      changed = true;
+    }
+    if (
+      routeProjectParam &&
+      activeProject &&
+      segments.length >= 2 &&
+      segments[1] !== activeProject.slug
+    ) {
+      segments[1] = activeProject.slug;
+      changed = true;
+    }
+    if (changed) {
+      const searchStr = typeof window !== 'undefined' ? window.location.search : '';
+      router.history.replace(`/${segments.join('/')}${searchStr}`);
+    }
+  }, [activeOrg, activeProject, pathname, routeProjectParam]);
+
+  const { data: dashboardsRes } = useQuery({
+    queryKey: ['dashboards', clientId],
+    queryFn: () => trackdockApi.listDashboards(clientId),
+    enabled: Boolean(clientId),
+  });
+  const dashboards = dashboardsRes?.dashboards ?? [];
+
+  useEffect(() => {
+    setActiveDashboardId((prev) =>
+      dashboards.some((d) => d.id === prev) ? prev : dashboards[0]?.id ?? '',
+    );
+  }, [dashboards]);
+
+  // OpenPanel global shortcuts: ⌘I -> Report Editor, ⌘J -> AI & GEO
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !projectSlug) return;
+      const k = e.key.toLowerCase();
+      if (k === 'i') {
+        e.preventDefault();
+        setEditingChart(null);
+        void navigate({
+          to: '/$orgSlug/$projectSlug/reports',
+          params: { orgSlug, projectSlug },
+        });
+      } else if (k === 'j') {
+        e.preventDefault();
+        void navigate({
+          to: '/$orgSlug/$projectSlug/geo',
+          params: { orgSlug, projectSlug },
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigate, orgSlug, projectSlug]);
+
+  const topology = health?.topology ?? {
+    meta: 'sqlite',
+    events: 'sqlite',
+    queue: 'in_process_wal',
+    cache: 'moka',
+    storage: 'local_fs',
+  };
+  const evEngine = topology.events ?? 'sqlite';
+  const liveEngine = `${evEngine === 'clickhouse' ? 'L2' : evEngine === 'postgres' ? 'L1' : 'L0'} · ${evEngine}`;
+
+  const refreshProjects = async () => {
+    await qc.invalidateQueries({ queryKey: ['projects', orgId] });
+  };
+
+  const refreshDashboards = async () => {
+    await qc.invalidateQueries({ queryKey: ['dashboards', clientId] });
+  };
+
+  const refreshAuthAndOrgs = async (preferOrgId?: string) => {
+    await qc.invalidateQueries({ queryKey: ['auth-status'] });
+    const freshAuth = await qc.fetchQuery({
+      queryKey: ['auth-status'],
+      queryFn: () => trackdockApi.authStatus(),
+      staleTime: 0,
+    });
+    await qc.invalidateQueries({ queryKey: ['projects'] });
+    const freshOrgs = freshAuth?.orgs ?? [];
+    if (freshOrgs.length === 0) {
+      await navigate({ to: '/', replace: true });
+      return;
+    }
+    if (preferOrgId && preferOrgId !== orgId) {
+      const target = freshOrgs.find(
+        (m) => m.org.id === preferOrgId || m.org.slug === preferOrgId,
+      )?.org;
+      await navigate({ to: '/$orgSlug', params: { orgSlug: target?.slug ?? preferOrgId } });
+    } else if (orgId && !freshOrgs.some((m) => m.org.id === orgId)) {
+      await navigate({ to: '/$orgSlug', params: { orgSlug: freshOrgs[0].org.slug }, replace: true });
+    }
+  };
+
+  const signOut = () => {
+    setStoredAuthToken(null);
+    qc.clear();
+    void navigate({ to: '/login', replace: true });
+  };
+
+  const ctxValue: WorkspaceContextValue = {
+    orgId,
+    orgSlug,
+    projectId,
+    projectSlug,
+    clientId,
+    authStatus: authStatus ?? null,
+    orgs,
+    activeOrg,
+    projects,
+    dashboards,
+    activeDashboardId,
+    setActiveDashboardId,
+    range,
+    setRange,
+    refreshTick,
+    bumpRefresh: () => {
+      setRefreshTick((t) => t + 1);
+      void qc.invalidateQueries({ queryKey: ['project-events'] });
+    },
+    liveEngine,
+    topology,
+    canManageOrg,
+    canWrite,
+    editingChart,
+    setEditingChart,
+    openCreateProject: () => setCreateProjOpen(true),
+    openCreateOrg: () => setCreateOrgOpen(true),
+    openInviteMember: () => setInviteOpen(true),
+    openAuth: () => void navigate({ to: '/login' }),
+    signOut,
+    refreshProjects,
+    refreshAuthAndOrgs,
+    refreshDashboards,
+  };
+
+  const projectBase = projectSlug ? `/${orgSlug}/${projectSlug}` : '';
+  const isPath = (exact: string) => pathname === exact || pathname === `${exact}/`;
+
+  if (authError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-xs">
+        <p className="text-rose-400">Failed to load workspace authentication state.</p>
+        <Button size="sm" variant="outline" onClick={() => void refetchAuth()}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+  // Prevent any unauthenticated flash of workspace chrome before `/v1/auth/status` resolves or redirects.
+  if (authLoading || authLocked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+        {t('common.loadingWorkspace')}
+      </div>
+    );
+  }
+
+  if (routeProjectParam && !projectsLoading && projectsRes && !activeProject) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center">
+        <div className="font-mono text-2xl font-semibold text-foreground">404</div>
+        <div className="text-sm font-medium">Project "{routeProjectParam}" not found</div>
+        <p className="max-w-xs text-xs text-muted-foreground">
+          The project may have been deleted or belongs to a different organization.
+        </p>
+        <Button
+          size="sm"
+          variant="primary"
+          onClick={() => void navigate({ to: '/$orgSlug', params: { orgSlug }, replace: true })}
+        >
+          Back to Projects
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <WorkspaceContext.Provider value={ctxValue}>
+      <AnimatedSidebarProvider defaultOpen>
+        <div className="flex min-h-screen w-full bg-background text-foreground">
+          {/* OpenPanel Dual-Scope Sidebar: Unified ProjectSelector + Org/Project Navigation */}
+          <AnimatedSidebar collapsible="icon">
+            <AnimatedSidebarHeader>
+              <div className="flex h-10 items-center gap-2 px-1">
+                <button
+                  type="button"
+                  onClick={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}
+                  className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground text-background"
+                  title="All organization projects"
+                >
+                  <Radar className="size-4" />
+                </button>
+                <ProjectSelector
+                  orgs={orgs}
+                  activeOrg={activeOrg}
+                  projects={projects}
+                  activeProjectId={projectId}
+                  canManageOrg={canManageOrg}
+                  onSelectProject={(nextSlug) => {
+                    setEditingChart(null);
+                    void navigate({
+                      to: '/$orgSlug/$projectSlug',
+                      params: { orgSlug, projectSlug: nextSlug },
+                    });
+                  }}
+                  onViewAllProjects={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}
+                  onSelectOrg={(nextOrgSlug) =>
+                    void navigate({ to: '/$orgSlug', params: { orgSlug: nextOrgSlug } })
+                  }
+                  onCreateProject={() => setCreateProjOpen(true)}
+                  onCreateOrg={() => setCreateOrgOpen(true)}
+                />
+              </div>
+            </AnimatedSidebarHeader>
+
+            <AnimatedSidebarContent>
+              {projectSlug ? (
+                <>
+                  {/* Project Scope: OpenPanel Report (⌘I) + AI & GEO (⌘J) */}
+                  <AnimatedSidebarGroup>
+                    <AnimatedSidebarGroupContent>
+                      <AnimatedSidebarMenu>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<ChartLine className="size-4" />}
+                            isActive={isPath(`${projectBase}/reports`)}
+                            onSelect={() => {
+                              setEditingChart(null);
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/reports',
+                                params: { orgSlug, projectSlug },
+                              });
+                            }}
+                            badge={<kbd className="font-mono text-[10px] text-muted-foreground">⌘I</kbd>}
+                          >
+                            {t('nav.report')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Sparkles className="size-4" />}
+                            isActive={isPath(`${projectBase}/geo`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/geo',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                            badge={<kbd className="font-mono text-[10px] text-muted-foreground">⌘J</kbd>}
+                          >
+                            {t('nav.aiGeo')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                      </AnimatedSidebarMenu>
+                    </AnimatedSidebarGroupContent>
+                  </AnimatedSidebarGroup>
+
+                  {/* Analytics Section */}
+                  <AnimatedSidebarGroup>
+                    <AnimatedSidebarGroupLabel>{t('nav.section.analytics')}</AnimatedSidebarGroupLabel>
+                    <AnimatedSidebarGroupContent>
+                      <AnimatedSidebarMenu>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<LayoutPanelTop className="size-4" />}
+                            isActive={isPath(projectBase)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.overview')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Layers className="size-4" />}
+                            isActive={isPath(`${projectBase}/dashboards`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/dashboards',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                            badge={
+                              dashboards.length > 0 ? (
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  {dashboards.length}
+                                </span>
+                              ) : undefined
+                            }
+                          >
+                            {t('nav.dashboards')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        {activeProject?.project_type !== 'backend' && (
+                          <AnimatedSidebarMenuItem>
+                            <AnimatedSidebarMenuButton
+                              icon={<Wallpaper className="size-4" />}
+                              isActive={isPath(`${projectBase}/pages`)}
+                              onSelect={() =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/pages',
+                                  params: { orgSlug, projectSlug },
+                                })
+                              }
+                            >
+                              {activeProject?.project_type === 'app'
+                                ? t('overview.screens')
+                                : t('nav.pages')}
+                            </AnimatedSidebarMenuButton>
+                          </AnimatedSidebarMenuItem>
+                        )}
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Globe2 className="size-4" />}
+                            isActive={isPath(`${projectBase}/realtime`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/realtime',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.realtime')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Filter className="size-4" />}
+                            isActive={isPath(`${projectBase}/funnels`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/funnels',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.funnels')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Repeat className="size-4" />}
+                            isActive={isPath(`${projectBase}/retention`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/retention',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.retention')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<DollarSign className="size-4" />}
+                            isActive={isPath(`${projectBase}/revenue`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/revenue',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.revenue')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<GanttChart className="size-4" />}
+                            isActive={isPath(`${projectBase}/events`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/events',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.events')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Users className="size-4" />}
+                            isActive={isPath(`${projectBase}/profiles`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/profiles',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.profiles')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        {(activeProject?.project_type ?? 'web') === 'web' && (
+                          <AnimatedSidebarMenuItem>
+                            <AnimatedSidebarMenuButton
+                              icon={<UserCircle className="size-4" />}
+                              isActive={isPath(`${projectBase}/replays`)}
+                              onSelect={() =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/replays',
+                                  params: { orgSlug, projectSlug },
+                                })
+                              }
+                            >
+                              {t('nav.replays')}
+                            </AnimatedSidebarMenuButton>
+                          </AnimatedSidebarMenuItem>
+                        )}
+                      </AnimatedSidebarMenu>
+                    </AnimatedSidebarGroupContent>
+                  </AnimatedSidebarGroup>
+
+                  {/* Manage Section */}
+                  <AnimatedSidebarGroup>
+                    <AnimatedSidebarGroupLabel>{t('nav.section.manage')}</AnimatedSidebarGroupLabel>
+                    <AnimatedSidebarGroupContent>
+                      <AnimatedSidebarMenu>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Bell className="size-4" />}
+                            isActive={isPath(`${projectBase}/alerts`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/alerts',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.alerts')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Settings className="size-4" />}
+                            isActive={isPath(`${projectBase}/settings`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/settings',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.settings')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                      </AnimatedSidebarMenu>
+                    </AnimatedSidebarGroupContent>
+                  </AnimatedSidebarGroup>
+                </>
+              ) : (
+                <>
+                  {/* Organization Scope: OpenPanel Action CTA + Projects / Members / Settings */}
+                  {canManageOrg && (
+                    <div className="px-2 pt-2">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-9 w-full justify-between rounded-lg px-2.5 text-xs font-medium"
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <Plus className="size-3.5" />
+                              {t('nav.quickActions')}
+                            </span>
+                            <ChevronDown className="size-3.5 text-muted-foreground" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="start" className="w-56">
+                          <DropdownMenuItem onSelect={() => setCreateProjOpen(true)}>
+                            <FolderPlus className="size-3.5 text-muted-foreground" />
+                            <span>{t('nav.createProject')}</span>
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setInviteOpen(true)}>
+                            <UserPlus className="size-3.5 text-muted-foreground" />
+                            <span>{t('nav.inviteUser')}</span>
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  )}
+
+                  <AnimatedSidebarGroup>
+                    <AnimatedSidebarGroupLabel>{t('nav.section.organization')}</AnimatedSidebarGroupLabel>
+                    <AnimatedSidebarGroupContent>
+                      <AnimatedSidebarMenu>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<LayoutList className="size-4" />}
+                            isActive={isPath(`/${orgSlug}`)}
+                            onSelect={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}
+                            badge={
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {projects.length}
+                              </span>
+                            }
+                          >
+                            {t('nav.projects')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Users className="size-4" />}
+                            isActive={isPath(`/${orgSlug}/members`)}
+                            onSelect={() =>
+                              void navigate({ to: '/$orgSlug/members', params: { orgSlug } })
+                            }
+                          >
+                            {t('nav.members')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Settings className="size-4" />}
+                            isActive={isPath(`/${orgSlug}/settings`)}
+                            onSelect={() =>
+                              void navigate({ to: '/$orgSlug/settings', params: { orgSlug } })
+                            }
+                          >
+                            {t('nav.settings')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                      </AnimatedSidebarMenu>
+                    </AnimatedSidebarGroupContent>
+                  </AnimatedSidebarGroup>
+                </>
+              )}
+            </AnimatedSidebarContent>
+
+            <AnimatedSidebarFooter>
+              <div className="space-y-2 border-t border-border/70 px-1 pt-2">
+                {authStatus?.authenticated && authStatus.user ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium">{authStatus.user.name}</div>
+                      <div className="truncate font-mono text-[10px] text-muted-foreground">
+                        {activeOrg ? `${activeOrg.role} · ` : ''}
+                        {authStatus.user.email}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 w-7 shrink-0 p-0 text-muted-foreground"
+                      onClick={signOut}
+                      title={t('common.signOut')}
+                    >
+                      <LogOut className="size-3.5" />
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 w-full justify-start text-[11px]"
+                    onClick={() => void navigate({ to: '/login' })}
+                  >
+                    <ShieldCheck className="size-3.5 text-blue-400" />
+                    {t('common.enableAuth')}
+                  </Button>
+                )}
+                <div className="flex items-center justify-between gap-1">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-[10px] text-muted-foreground">
+                    <Bot className="size-3 shrink-0" />
+                    <span className="truncate">{liveEngine}</span>
+                  </span>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <LanguageSwitcher compact align="end" />
+                    <ThemeToggle variant="circle-blur" />
+                  </div>
+                </div>
+              </div>
+            </AnimatedSidebarFooter>
+            <AnimatedSidebarRail />
+          </AnimatedSidebar>
+
+          <AnimatedSidebarInset className="flex min-w-0 flex-1 flex-col">
+            <main className="flex-1 overflow-y-auto">
+              <Outlet />
+            </main>
+          </AnimatedSidebarInset>
+        </div>
+
+        {/* In-Place beUI Creation Modals (accessible from ProjectSelector, Org CTA, or Projects Grid) */}
+        <CreateProjectModal
+          open={createProjOpen}
+          onOpenChange={setCreateProjOpen}
+          orgId={orgId}
+          orgName={activeOrg?.org.name ?? 'Workspace'}
+          onCreated={async (newProjectSlug) => {
+            await qc.invalidateQueries({ queryKey: ['projects', orgId] });
+            await navigate({
+              to: '/$orgSlug/$projectSlug',
+              params: { orgSlug, projectSlug: newProjectSlug },
+            });
+          }}
+        />
+
+        <CreateOrgModal
+          open={createOrgOpen}
+          onOpenChange={setCreateOrgOpen}
+          authenticated={Boolean(authStatus?.authenticated)}
+          onRequireAuth={() => void navigate({ to: '/login' })}
+          onCreated={async (newOrgSlug, defaultProjectSlug) => {
+            await qc.invalidateQueries({ queryKey: ['auth-status'] });
+            await qc.invalidateQueries({ queryKey: ['projects'] });
+            await navigate({
+              to: '/$orgSlug/$projectSlug',
+              params: { orgSlug: newOrgSlug, projectSlug: defaultProjectSlug },
+            });
+          }}
+        />
+
+        <InviteMemberModal
+          open={inviteOpen}
+          onOpenChange={setInviteOpen}
+          orgId={orgId}
+          orgName={activeOrg?.org.name ?? 'Organization'}
+          isOwner={activeOrg?.role === 'owner'}
+          authenticated={Boolean(authStatus?.authenticated)}
+          onRequireAuth={() => void navigate({ to: '/login' })}
+          onInvited={async () => {
+            setRefreshTick((t) => t + 1);
+          }}
+        />
+      </AnimatedSidebarProvider>
+    </WorkspaceContext.Provider>
+  );
+}
+
+const orgRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/$orgSlug',
+  component: OrgLayoutShell,
+});
+
+// ---------------------------------------------------------------------------
+// Organization Scope Child Routes (`/$orgSlug`, `/$orgSlug/members`, `/$orgSlug/settings`)
+// ---------------------------------------------------------------------------
+
+function OrgProjectsRouteView() {
+  const ws = useWorkspace();
+  const navigate = useNavigate();
+  return (
+    <OrgProjectsPage
+      org={ws.activeOrg}
+      projects={ws.projects}
+      canManageOrg={ws.canManageOrg}
+      onOpenProject={(slug) =>
+        void navigate({
+          to: '/$orgSlug/$projectSlug',
+          params: { orgSlug: ws.orgSlug, projectSlug: slug },
+        })
+      }
+      onCreateProject={ws.openCreateProject}
+    />
+  );
+}
+
+const orgIndexRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: '/',
+  component: OrgProjectsRouteView,
+});
+
+function OrgMembersRouteView() {
+  const ws = useWorkspace();
+  return (
+    <OrgMembersPage
+      org={ws.activeOrg}
+      authStatus={ws.authStatus}
+      canManageOrg={ws.canManageOrg}
+      refreshTick={ws.refreshTick}
+      onInviteMember={ws.openInviteMember}
+      onEnableAuth={ws.openAuth}
+      onRefreshOrgs={ws.refreshAuthAndOrgs}
+    />
+  );
+}
+
+const orgMembersRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: '/members',
+  component: OrgMembersRouteView,
+});
+
+function OrgSettingsRouteView() {
+  const ws = useWorkspace();
+  return (
+    <OrgSettingsPage
+      org={ws.activeOrg}
+      orgsCount={ws.orgs.length}
+      authenticated={Boolean(ws.authStatus?.authenticated)}
+      canManageOrg={ws.canManageOrg}
+      onRefreshOrgs={ws.refreshAuthAndOrgs}
+      onCreateOrg={ws.openCreateOrg}
+    />
+  );
+}
+
+const orgSettingsRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: '/settings',
+  component: OrgSettingsRouteView,
+});
+
+// ---------------------------------------------------------------------------
+// Project Scope Layout (`/$orgSlug/$projectSlug`) & Standard Sticky Page Frame
+// ---------------------------------------------------------------------------
+
+const projectRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: '/$projectSlug',
+  component: () => <Outlet />,
+});
+
+function ProjectPageFrame({
+  title,
+  showRange = false,
+  children,
+}: {
+  title: string;
+  showRange?: boolean;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const ws = useWorkspace();
+  return (
+    <div className="min-h-full">
+      <PageStickyHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <SidebarToggle />
+            <h1 className="text-sm font-semibold tracking-tight">{title}</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            {showRange && (
+              <Tabs
+                value={ws.range}
+                onValueChange={(v) => ws.setRange(v as TimeRangeKey)}
+                variant="segment"
+              >
+                <TabsList>
+                  <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
+                  <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
+                  <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
+                  <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            )}
+            <RefreshButton
+              onRefresh={async () => {
+                await ws.refreshProjects();
+                await ws.refreshDashboards();
+                ws.bumpRefresh();
+              }}
+            />
+          </div>
+        </div>
+      </PageStickyHeader>
+      <div className="p-4">{children}</div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Project Scope Leaf Routes
+// ---------------------------------------------------------------------------
+
+function ProjectOverviewView() {
+  const ws = useWorkspace();
+  const navigate = useNavigate();
+  const pslug = ws.projectSlug ?? '';
+  const activeProj = ws.projects.find((p) => p.id === ws.projectId);
+  return (
+    <OverviewPage
+      clientId={ws.clientId}
+      projectDomain={activeProj?.domain}
+      projectType={activeProj?.project_type}
+      canWrite={ws.canWrite}
+      range={ws.range}
+      onChangeRange={ws.setRange}
+      refreshTick={ws.refreshTick}
+      onRefresh={async () => {
+        await ws.refreshProjects();
+        ws.bumpRefresh();
+      }}
+      onNavigate={(dest) => {
+        if (dest === 'realtime') {
+          void navigate({ to: '/$orgSlug/$projectSlug/realtime', params: { orgSlug: ws.orgSlug, projectSlug: pslug } });
+        } else if (dest === 'geo') {
+          void navigate({ to: '/$orgSlug/$projectSlug/geo', params: { orgSlug: ws.orgSlug, projectSlug: pslug } });
+        } else if (dest === 'events') {
+          void navigate({ to: '/$orgSlug/$projectSlug/events', params: { orgSlug: ws.orgSlug, projectSlug: pslug } });
+        } else {
+          void navigate({ to: '/$orgSlug/$projectSlug/pages', params: { orgSlug: ws.orgSlug, projectSlug: pslug } });
+        }
+      }}
+    />
+  );
+}
+
+const projectIndexRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/',
+  component: ProjectOverviewView,
+});
+
+function ProjectDashboardsView() {
+  const t = useT();
+  const ws = useWorkspace();
+  const navigate = useNavigate();
+  const pslug = ws.projectSlug ?? '';
+  const { dashboard: dashboardParam } = projectDashboardsRoute.useSearch();
+
+  const { dashboards, activeDashboardId, setActiveDashboardId, orgSlug: wsOrgSlug } = ws;
+
+  // Sync `?dashboard=<slug>` query param with activeDashboardId so dashboard links stay human-readable
+  // and unique even for duplicate or non-ASCII dashboard names.
+  useEffect(() => {
+    if (!dashboardParam || dashboards.length === 0) return;
+    const matched = dashboards.find(
+      (d) =>
+        dashboardSlugFor(d, dashboards) === dashboardParam ||
+        slugifySegment(d.name, 'dashboard') === dashboardParam ||
+        d.id === dashboardParam,
+    );
+    if (matched && matched.id !== activeDashboardId) {
+      setActiveDashboardId(matched.id);
+    }
+    if (matched && dashboardParam === matched.id) {
+      const canonical = dashboardSlugFor(matched, dashboards);
+      if (canonical !== dashboardParam) {
+        void navigate({
+          to: '/$orgSlug/$projectSlug/dashboards',
+          params: { orgSlug: wsOrgSlug, projectSlug: pslug },
+          search: { dashboard: canonical },
+          replace: true,
+        });
+      }
+    }
+  }, [dashboardParam, dashboards, activeDashboardId, setActiveDashboardId, navigate, pslug, wsOrgSlug]);
+
+  const handleSelectDashboard = (dashId: string) => {
+    setActiveDashboardId(dashId);
+    const dash = dashboards.find((d) => d.id === dashId);
+    if (dash) {
+      void navigate({
+        to: '/$orgSlug/$projectSlug/dashboards',
+        params: { orgSlug: wsOrgSlug, projectSlug: pslug },
+        search: { dashboard: dashboardSlugFor(dash, dashboards) },
+        replace: true,
+      });
+    }
+  };
+
+  return (
+    <ProjectPageFrame title={t('nav.dashboards')} showRange>
+      <DashboardsPage
+        clientId={ws.clientId}
+        range={ws.range}
+        refreshTick={ws.refreshTick}
+        dashboards={ws.dashboards}
+        activeDashboardId={ws.activeDashboardId}
+        canWrite={ws.canWrite}
+        onSelectDashboard={handleSelectDashboard}
+        onCreateDashboard={async (name) => {
+          if (!ws.clientId) return;
+          try {
+            const created = await trackdockApi.createDashboard(
+              ws.clientId,
+              name,
+              'Custom analytics dashboard',
+            );
+            await ws.refreshDashboards();
+            ws.setActiveDashboardId(created.id);
+            void navigate({
+              to: '/$orgSlug/$projectSlug/dashboards',
+              params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              search: { dashboard: dashboardSlugFor(created, [...ws.dashboards, created]) },
+              replace: true,
+            });
+            toast.success(`Created dashboard "${name}"`);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to create dashboard');
+          }
+        }}
+        onUpdateDashboard={async (id, name, desc) => {
+          if (!ws.clientId) return;
+          try {
+            await trackdockApi.updateDashboard(ws.clientId, id, name, desc);
+            await ws.refreshDashboards();
+            toast.success('Dashboard updated');
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to update dashboard');
+          }
+        }}
+        onDeleteDashboard={async (id) => {
+          if (!ws.clientId) return;
+          try {
+            await trackdockApi.deleteDashboard(ws.clientId, id);
+            await ws.refreshDashboards();
+            toast.success('Dashboard deleted');
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to delete dashboard');
+          }
+        }}
+        onRemoveChart={async (chartId) => {
+          if (!ws.clientId) return;
+          try {
+            await trackdockApi.deleteChart(ws.clientId, chartId);
+            await ws.refreshDashboards();
+            toast.success('Chart removed');
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to remove chart');
+          }
+        }}
+        onEditChart={(dashId, chart: ChartReportDto) => {
+          ws.setEditingChart({
+            chartId: chart.id,
+            dashboardId: dashId,
+            spec: chartRecordToSpec(chart),
+          });
+          void navigate({
+            to: '/$orgSlug/$projectSlug/reports',
+            params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+          });
+        }}
+        onNewChart={(dashId) => {
+          ws.setEditingChart(null);
+          ws.setActiveDashboardId(dashId);
+          void navigate({
+            to: '/$orgSlug/$projectSlug/reports',
+            params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+          });
+        }}
+      />
+    </ProjectPageFrame>
+  );
+}
+
+const projectDashboardsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/dashboards',
+  validateSearch: (search: Record<string, unknown>): { dashboard?: string } => ({
+    dashboard: typeof search.dashboard === 'string' ? search.dashboard : undefined,
+  }),
+  component: ProjectDashboardsView,
+});
+
+function ProjectReportsView() {
+  const ws = useWorkspace();
+  const navigate = useNavigate();
+  const pslug = ws.projectSlug ?? '';
+
+  return (
+    <ChartStudioPage
+      clientId={ws.clientId}
+      dashboards={ws.dashboards}
+      defaultDashboardId={ws.activeDashboardId}
+      editingChart={ws.editingChart}
+      canWrite={ws.canWrite}
+      onCancelEdit={() => {
+        ws.setEditingChart(null);
+        void navigate({
+          to: '/$orgSlug/$projectSlug/dashboards',
+          params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+        });
+      }}
+      onSaveChart={async (dashId, spec) => {
+        if (!ws.clientId) return;
+        try {
+          await trackdockApi.createChart(
+            ws.clientId,
+            dashId,
+            spec.title,
+            spec.chartType,
+            spec as unknown as Record<string, unknown>,
+          );
+          ws.setEditingChart(null);
+          await ws.refreshDashboards();
+          ws.setActiveDashboardId(dashId);
+          toast.success(`Saved "${spec.title}" to dashboard`);
+          await navigate({
+            to: '/$orgSlug/$projectSlug/dashboards',
+            params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+          });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save chart');
+        }
+      }}
+      onUpdateChart={async (chartId, spec) => {
+        if (!ws.clientId) return;
+        try {
+          await trackdockApi.updateChart(
+            ws.clientId,
+            chartId,
+            spec.title,
+            spec.chartType,
+            spec as unknown as Record<string, unknown>,
+          );
+          ws.setEditingChart(null);
+          await ws.refreshDashboards();
+          toast.success(`Updated "${spec.title}"`);
+          await navigate({
+            to: '/$orgSlug/$projectSlug/dashboards',
+            params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+          });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update chart');
+        }
+      }}
+    />
+  );
+}
+
+const projectReportsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/reports',
+  component: ProjectReportsView,
+});
+
+const projectPagesRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/pages',
+  component: function ProjectPagesView() {
+    const t = useT();
+    const ws = useWorkspace();
+    return (
+      <ProjectPageFrame title={t('nav.pages')} showRange>
+        <PagesPage clientId={ws.clientId} range={ws.range} refreshTick={ws.refreshTick} />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectRealtimeRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/realtime',
+  component: function ProjectRealtimeView() {
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <RealtimePage
+        clientId={ws.clientId}
+        onOpenProfile={(profileId) =>
+          void navigate({
+            to: '/$orgSlug/$projectSlug/profiles',
+            params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+            search: { profile: profileId },
+          })
+        }
+      />
+    );
+  },
+});
+
+const projectFunnelsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/funnels',
+  component: function ProjectFunnelsView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <ProjectPageFrame title={t('nav.funnels')} showRange>
+        <FunnelsPage
+          clientId={ws.clientId}
+          range={ws.range}
+          refreshTick={ws.refreshTick}
+          dashboards={ws.dashboards}
+          canWrite={ws.canWrite}
+          onSaveToDashboard={async (dashId, spec) => {
+            if (!ws.clientId) return;
+            try {
+              await trackdockApi.createChart(
+                ws.clientId,
+                dashId,
+                spec.title,
+                spec.chartType,
+                spec as unknown as Record<string, unknown>,
+              );
+              await ws.refreshDashboards();
+              ws.setActiveDashboardId(dashId);
+              toast.success('Funnel pinned to dashboard');
+              await navigate({
+                to: '/$orgSlug/$projectSlug/dashboards',
+                params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              });
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : 'Failed to save funnel');
+            }
+          }}
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectRetentionRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/retention',
+  component: function ProjectRetentionView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <ProjectPageFrame title={t('nav.retention')} showRange>
+        <RetentionPage
+          clientId={ws.clientId}
+          range={ws.range}
+          refreshTick={ws.refreshTick}
+          dashboards={ws.dashboards}
+          canWrite={ws.canWrite}
+          onSaveToDashboard={async (dashId, spec) => {
+            if (!ws.clientId) return;
+            try {
+              await trackdockApi.createChart(
+                ws.clientId,
+                dashId,
+                spec.title,
+                spec.chartType,
+                spec as unknown as Record<string, unknown>,
+              );
+              await ws.refreshDashboards();
+              ws.setActiveDashboardId(dashId);
+              toast.success('Retention cohort pinned to dashboard');
+              await navigate({
+                to: '/$orgSlug/$projectSlug/dashboards',
+                params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              });
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : 'Failed to pin retention');
+            }
+          }}
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectRevenueRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/revenue',
+  component: function ProjectRevenueView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <ProjectPageFrame title={t('nav.revenue')} showRange>
+        <RevenuePage
+          clientId={ws.clientId}
+          range={ws.range}
+          refreshTick={ws.refreshTick}
+          onOpenProfile={(profileId) =>
+            void navigate({
+              to: '/$orgSlug/$projectSlug/profiles',
+              params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              search: { profile: profileId },
+            })
+          }
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectEventsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/events',
+  component: function ProjectEventsView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <ProjectPageFrame title={t('nav.events')}>
+        <EventsPage
+          clientId={ws.clientId}
+          refreshTick={ws.refreshTick}
+          onOpenProfile={(profileId) =>
+            void navigate({
+              to: '/$orgSlug/$projectSlug/profiles',
+              params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              search: { profile: profileId },
+            })
+          }
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectProfilesRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/profiles',
+  validateSearch: (search: Record<string, unknown>): { profile?: string } => ({
+    profile: typeof search.profile === 'string' ? search.profile : undefined,
+  }),
+  component: function ProjectProfilesView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const { profile } = projectProfilesRoute.useSearch();
+    return (
+      <ProjectPageFrame title={t('nav.profiles')}>
+        <ProfilesPage
+          clientId={ws.clientId}
+          refreshTick={ws.refreshTick}
+          initialProfileId={profile ?? null}
+          canManageOrg={ws.canManageOrg}
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectReplaysRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/replays',
+  component: function ProjectReplaysView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <ProjectPageFrame title={t('nav.replays')} showRange>
+        <ReplaysPage
+          clientId={ws.clientId}
+          range={ws.range}
+          refreshTick={ws.refreshTick}
+          onOpenProfile={(profileId) =>
+            void navigate({
+              to: '/$orgSlug/$projectSlug/profiles',
+              params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              search: { profile: profileId },
+            })
+          }
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectGeoRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/geo',
+  component: function ProjectGeoView() {
+    const t = useT();
+    const ws = useWorkspace();
+    return (
+      <ProjectPageFrame title={t('nav.aiGeo')}>
+        <GeoPage clientId={ws.clientId} refreshTick={ws.refreshTick} />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectAlertsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/alerts',
+  component: function ProjectAlertsView() {
+    const t = useT();
+    const ws = useWorkspace();
+    return (
+      <ProjectPageFrame title={t('nav.alerts')}>
+        <AlertsPage
+          clientId={ws.clientId}
+          refreshTick={ws.refreshTick}
+          canWrite={ws.canWrite}
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+const projectSettingsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/settings',
+  component: function ProjectSettingsView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    return (
+      <ProjectPageFrame title={t('nav.settings')}>
+        <SettingsPage
+          clientId={ws.clientId}
+          projects={ws.projects}
+          activeProjectId={ws.projectId ?? ''}
+          orgs={ws.orgs}
+          activeOrg={ws.activeOrg}
+          authStatus={ws.authStatus}
+          liveEngine={ws.liveEngine}
+          topology={ws.topology}
+          canManageOrg={ws.canManageOrg}
+          canWrite={ws.canWrite}
+          onRefreshProjects={ws.refreshProjects}
+          onProjectDeleted={async () => {
+            await ws.refreshProjects();
+            await navigate({ to: '/$orgSlug', params: { orgSlug: ws.orgSlug } });
+          }}
+          onRefreshAuthAndOrgs={ws.refreshAuthAndOrgs}
+          onOpenOrgTeam={() =>
+            void navigate({ to: '/$orgSlug/members', params: { orgSlug: ws.orgSlug } })
+          }
+          onSignOut={ws.signOut}
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Assemble Route Tree & Export TanStack Router Provider
+// ---------------------------------------------------------------------------
+
+const routeTree = rootRoute.addChildren([
+  indexRoute,
+  loginRoute,
+  inviteRoute,
+  shareRoute,
+  orgRoute.addChildren([
+    orgIndexRoute,
+    orgMembersRoute,
+    orgSettingsRoute,
+    projectRoute.addChildren([
+      projectIndexRoute,
+      projectDashboardsRoute,
+      projectReportsRoute,
+      projectPagesRoute,
+      projectRealtimeRoute,
+      projectFunnelsRoute,
+      projectRetentionRoute,
+      projectRevenueRoute,
+      projectEventsRoute,
+      projectProfilesRoute,
+      projectReplaysRoute,
+      projectGeoRoute,
+      projectAlertsRoute,
+      projectSettingsRoute,
+    ]),
+  ]),
+]);
+
+export const router = createRouter({
+  routeTree,
+  defaultPreload: 'intent',
+  defaultNotFoundComponent: () => (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground">
+      <div className="font-mono text-3xl font-semibold">404</div>
+      <div className="text-sm font-medium">Page not found</div>
+      <p className="max-w-xs text-xs text-muted-foreground">
+        The route you requested does not exist in Trackdock.
+      </p>
+      <a
+        href="/"
+        className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted"
+      >
+        Go to Workspace
+      </a>
+    </div>
+  ),
+});
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: typeof router;
+  }
+}
+
+export function TrackdockRouterApp() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+      <Toaster position="bottom-right" richColors closeButton />
+    </QueryClientProvider>
+  );
+}

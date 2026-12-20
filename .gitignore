@@ -1,0 +1,32 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Local runtime data & SQLite files
+/data/
+deploy/backups/
+*.db
+*.db-wal
+*.db-shm
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Node / Web / SDKs
+node_modules/
+web/dist/
+sdks/*/dist/
+.pnpm-store/
+*.tsbuildinfo
+
+# Local working docs & git worktrees
+/docs/specs/
+/docs/plans/
+/.worktree/
+
+# OS & Editors
+.DS_Store
+.idea/
+.vscode/

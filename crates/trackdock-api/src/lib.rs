@@ -1,0 +1,1266 @@
+mod auth;
+pub mod cache;
+pub mod mcp;
+pub mod realtime;
+mod routes_platform;
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{header, Extensions, HeaderMap, StatusCode, Uri};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_core::Stream;
+use rust_embed::Embed;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio_stream::StreamExt;
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::trace::TraceLayer;
+use trackdock_core::{
+    AiCrawlerHit, BreakdownQuery, CacheStore, ChartReportRecord, CrawlerSummaryResult,
+    DashboardRecord, DateRange, EnrichedEvent, EventListQuery, EventSource, EventStore,
+    FunnelQuery, FunnelResult, LiveStatsResult, MetadataStore, MetricsQuery, ProfileListPage,
+    ProfileListQuery, ProfileMutation, ProfileTimelineQuery, RealtimeBroker, RetentionQuery,
+    RetentionResult, SessionBreakdownQuery, TimelinePage, TrackdockConfig, TrackdockError,
+    TrendQuery,
+};
+use trackdock_ingest::{
+    clamp_timestamp_ms, classify_ai_crawler, classify_traffic, compute_device_id, extract_client_ip,
+    parse_user_agent, sanitize_properties, GeoIpResolver, IncomingTrackRequest, MAX_EVENT_BYTES,
+};
+use trackdock_worker::{ShardedIngestDispatcher, WorkerItem};
+use uuid::Uuid;
+
+pub use crate::auth::resolve_or_create_auth_secret;
+use crate::auth::{
+    extract_bearer_user_id, is_auth_enforced, pick_preferred_client_id, resolve_admin_project,
+    resolve_client_with_scope, resolve_read_project, resolve_write_project, signing_secret,
+    AccessScope,
+};
+
+#[derive(Embed)]
+#[folder = "../../web/dist"]
+struct WebAssets;
+
+const TRACKER_SCRIPT_JS: &str = include_str!("../assets/td.js");
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<TrackdockConfig>,
+    pub meta: Arc<dyn MetadataStore>,
+    pub events: Arc<dyn EventStore>,
+    pub dispatcher: ShardedIngestDispatcher,
+    pub geoip: GeoIpResolver,
+    pub cache: Arc<dyn CacheStore>,
+    pub realtime: Arc<dyn RealtimeBroker>,
+    pub auth_secret: String,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let mut router = Router::new()
+        .route("/healthz", get(healthz))
+        .route("/td.js", get(serve_tracker_script))
+        .route("/op1.js", get(serve_tracker_script))
+        .route("/v1/bootstrap", get(bootstrap))
+        // Multi-Tenant Auth, Organizations, RBAC Memberships & Invitations
+        .route("/v1/auth/status", get(routes_platform::auth_status))
+        .route("/v1/auth/register", post(routes_platform::auth_register))
+        .route("/v1/auth/login", post(routes_platform::auth_login))
+        .route(
+            "/v1/orgs",
+            get(routes_platform::list_orgs).post(routes_platform::create_org),
+        )
+        .route(
+            "/v1/orgs/{org_id}",
+            patch(routes_platform::update_org).delete(routes_platform::delete_org),
+        )
+        .route(
+            "/v1/orgs/{org_id}/members",
+            get(routes_platform::list_org_members),
+        )
+        .route(
+            "/v1/orgs/{org_id}/members/{user_id}",
+            patch(routes_platform::update_org_member_role)
+                .delete(routes_platform::remove_org_member),
+        )
+        .route(
+            "/v1/orgs/{org_id}/invites",
+            get(routes_platform::list_org_invites).post(routes_platform::create_org_invite),
+        )
+        .route(
+            "/v1/orgs/{org_id}/invites/{invite_id}",
+            delete(routes_platform::delete_org_invite),
+        )
+        .route(
+            "/v1/invites/{token}",
+            get(routes_platform::get_public_invite),
+        )
+        .route(
+            "/v1/invites/{token}/accept",
+            post(routes_platform::accept_org_invite),
+        )
+        // Projects & Clients (API Keys)
+        .route(
+            "/v1/projects",
+            get(routes_platform::list_projects).post(routes_platform::create_project),
+        )
+        .route(
+            "/v1/projects/{project_id}",
+            patch(routes_platform::update_project).delete(routes_platform::delete_project),
+        )
+        .route(
+            "/v1/clients",
+            get(routes_platform::list_clients).post(routes_platform::create_client),
+        )
+        .route(
+            "/v1/clients/{client_record_id}",
+            delete(routes_platform::revoke_client),
+        )
+        // Analytics queries
+        .route("/v1/query/live", get(query_live_stats))
+        .route("/v1/query/metrics", post(query_metrics))
+        .route("/v1/query/trends", post(query_trends))
+        .route("/v1/query/breakdown", post(query_breakdown))
+        .route("/v1/query/sessions/breakdown", post(query_session_breakdown))
+        .route("/v1/query/events", post(query_events))
+        .route("/v1/query/funnel", post(query_funnel))
+        .route("/v1/query/retention", post(query_retention))
+        .route("/v1/query/profiles", post(query_profiles))
+        .route(
+            "/v1/query/profiles/{profile_id}/timeline",
+            get(query_profile_timeline),
+        )
+        .route("/v1/query/ai", post(routes_platform::query_ai_observability))
+        // Session Replay
+        .route("/v1/ingest/replay", post(routes_platform::ingest_replay))
+        .route("/v1/query/replays", post(routes_platform::list_replays))
+        .route(
+            "/v1/query/replays/{session_id}",
+            get(routes_platform::get_replay_segments),
+        )
+        // GDPR & Data Export
+        .route("/v1/profiles/{profile_id}", delete(delete_profile))
+        .route("/v1/export/events", get(export_events))
+        // GEO AI Crawler telemetry
+        .route("/v1/ingest/crawlers", post(ingest_crawlers))
+        .route("/v1/geo/crawlers/summary", post(query_crawler_summary))
+        // Payment Revenue Webhooks (Stripe / Polar)
+        .route("/v1/webhooks/stripe", post(routes_platform::webhook_stripe))
+        .route("/v1/webhooks/polar", post(routes_platform::webhook_polar))
+        // Custom Dashboards, Charts & Public Share Links
+        .route(
+            "/v1/dashboards",
+            get(list_dashboards).post(create_dashboard),
+        )
+        .route(
+            "/v1/dashboards/{dashboard_id}",
+            patch(routes_platform::update_dashboard).delete(routes_platform::delete_dashboard),
+        )
+        .route(
+            "/v1/dashboards/{dashboard_id}/charts",
+            post(create_chart),
+        )
+        .route(
+            "/v1/charts/{chart_id}",
+            patch(update_chart).delete(delete_chart),
+        )
+        .route(
+            "/v1/shares",
+            get(routes_platform::list_share_links).post(routes_platform::create_share_link),
+        )
+        .route(
+            "/v1/shares/{share_id}",
+            delete(routes_platform::delete_share_link),
+        )
+        .route(
+            "/v1/public/share/{token}",
+            get(routes_platform::view_public_share),
+        )
+        // Real-Time Alerts
+        .route(
+            "/v1/alerts",
+            get(routes_platform::list_alerts).post(routes_platform::create_alert),
+        )
+        .route(
+            "/v1/alerts/{alert_id}",
+            patch(routes_platform::update_alert).delete(routes_platform::delete_alert),
+        )
+        .route(
+            "/v1/alerts/{alert_id}/test",
+            post(routes_platform::test_alert),
+        )
+        // Streamable HTTP MCP Server & Live SSE
+        .route("/v1/mcp", post(routes_platform::mcp_http))
+        .route("/v1/live/stream", get(live_stream));
+
+    // Register primary /track plus any configured anti-ad-blocker aliases (/e, /ingest, ...).
+    let mut mounted_paths = state.config.ingest_paths.clone();
+    if !mounted_paths.iter().any(|p| p == "/track") {
+        mounted_paths.push("/track".to_string());
+    }
+    for path in mounted_paths {
+        router = router.route(&path, post(ingest_track));
+    }
+
+    router
+        .fallback(serve_spa)
+        .layer(CompressionLayer::new())
+        .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        )
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    version: &'static str,
+    topology: trackdock_core::config::TopologySummary,
+}
+
+async fn serve_tracker_script() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        ],
+        TRACKER_SCRIPT_JS,
+    )
+}
+
+async fn healthz(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+        topology: state.config.topology_summary(),
+    })
+}
+
+async fn bootstrap(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let _ = state.meta.ensure_default_project().await?;
+    let secret = signing_secret(&state);
+    if let Some(uid) = extract_bearer_user_id(&headers, &secret) {
+        let projects = state.meta.list_projects_for_user(uid).await?;
+        if let Some(first) = projects.first() {
+            let clients = state.meta.list_clients(first.id).await?;
+            let cid = pick_preferred_client_id(&clients);
+            return Ok(Json(json!({
+                "auth_required": false,
+                "org_id": first.org_id,
+                "project_id": first.id,
+                "default_client_id": cid,
+            })));
+        }
+        return Ok(Json(json!({
+            "auth_required": false,
+            "default_client_id": null,
+            "project_id": null,
+        })));
+    }
+
+    if is_auth_enforced(&state).await? {
+        let has_owner = state.meta.count_users().await? > 0;
+        return Ok(Json(json!({
+            "auth_required": true,
+            "has_owner": has_owner,
+            "allow_registration": state.config.allow_registration,
+            "allow_invitation": state.config.allow_invitation,
+            "default_client_id": null,
+            "project_id": null,
+        })));
+    }
+
+    let client = state.meta.ensure_default_project().await?;
+    Ok(Json(json!({
+        "auth_required": false,
+        "default_client_id": client.client_id,
+        "project_id": client.project_id,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TrackQueryParams {
+    cid: Option<String>,
+    token: Option<String>,
+}
+
+pub(crate) fn enforce_cors_origin(
+    headers: &HeaderMap,
+    client_origins: &[String],
+    project_origins: &[String],
+) -> Result<(), ApiError> {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return Ok(());
+    };
+    let origin = origin.trim();
+    if origin.is_empty() {
+        return Ok(());
+    }
+    let allowed = if !client_origins.is_empty() {
+        client_origins
+    } else {
+        project_origins
+    };
+    if allowed.is_empty() || allowed.iter().any(|o| o.trim() == "*") {
+        return Ok(());
+    }
+    let normalized = origin.trim_end_matches('/');
+    let matched = allowed.iter().any(|o| {
+        let pat = o.trim().trim_end_matches('/');
+        pat.eq_ignore_ascii_case(normalized)
+    });
+    if !matched {
+        return Err(TrackdockError::Unauthorized(format!(
+            "origin '{origin}' is not allowed by client CORS policy"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+async fn ingest_track(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    Query(query): Query<TrackQueryParams>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().copied();
+    // Parse raw bytes directly so both `application/json` and `text/plain` (sendBeacon) work
+    // without forcing CORS preflight OPTIONS requests.
+    let req: IncomingTrackRequest = serde_json::from_slice(&body)
+        .map_err(|e| TrackdockError::InvalidInput(format!("invalid JSON payload: {e}")))?;
+    let envelopes = req.into_vec();
+    if envelopes.is_empty() || envelopes.len() > 100 {
+        return Err(TrackdockError::InvalidInput(
+            "batch must contain between 1 and 100 events".into(),
+        )
+        .into());
+    }
+
+    let fallback_cid = query
+        .cid
+        .or_else(|| envelopes.first().and_then(|e| e.client_id.clone()));
+
+    let client =
+        resolve_client_with_scope(&state, &headers, fallback_cid, AccessScope::Write).await?;
+    let project = state.meta.get_project(client.project_id).await?;
+    enforce_cors_origin(
+        &headers,
+        &client.cors_origins,
+        project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
+    )?;
+    let default_source = match project.map(|p| p.project_type).unwrap_or_default() {
+        trackdock_core::ProjectType::Web => EventSource::Web,
+        trackdock_core::ProjectType::App => EventSource::Mobile,
+        trackdock_core::ProjectType::Backend => EventSource::Server,
+    };
+
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let (browser, os, device) = parse_user_agent(ua);
+    // Trust forwarded proxy IP/country headers only when TRACKDOCK_TRUST_PROXY=true (or in
+    // unit tests without a TCP socket peer). On direct deployments, always use the peer IP so
+    // visitors are not collapsed into 0.0.0.0 and cannot spoof geo headers.
+    let trust_headers = state.config.trust_proxy || peer.is_none();
+    let ip = if trust_headers {
+        extract_client_ip(|k| headers.get(k).and_then(|v| v.to_str().ok()))
+            .or_else(|| peer.map(|ConnectInfo(addr)| addr.ip().to_string()))
+            .unwrap_or_else(|| "0.0.0.0".to_string())
+    } else {
+        peer.map(|ConnectInfo(addr)| addr.ip().to_string())
+            .unwrap_or_else(|| "0.0.0.0".to_string())
+    };
+    let geo = state.geoip.lookup_str(&ip);
+    let country = if trust_headers {
+        headers
+            .get("cf-ipcountry")
+            .or_else(|| headers.get("x-vercel-ip-country"))
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or(geo.country)
+    } else {
+        geo.country
+    };
+    let region = geo.region;
+    let city = geo.city;
+
+    let now = Utc::now();
+    let received_at_ms = now.timestamp_millis();
+    let daily_salt = now.format("%Y-%m-%d").to_string();
+    let default_device_id = compute_device_id(&ip, ua, client.project_id, &daily_salt);
+
+    let mut accepted = 0usize;
+    for env in envelopes {
+        let p = env.payload;
+        let device_id = p
+            .device_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_device_id.clone());
+        let profile_id = p
+            .profile_id
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| device_id.clone());
+        let ts = clamp_timestamp_ms(p.timestamp, received_at_ms);
+        // Route events and alias/identify mutations by (project_id, device_id) so an anonymous
+        // device that calls identify mid-session stays on the same worker shard and keeps its
+        // lock-free 30-minute session continuous.
+        let device_shard_key = format!("{}:{}", client.project_id, device_id);
+        let profile_shard_key = format!("{}:{}", client.project_id, profile_id);
+        let mut props = sanitize_properties(p.properties);
+
+        match env.kind.as_str() {
+            "identify" => {
+                state
+                    .dispatcher
+                    .submit(
+                        &device_shard_key,
+                        WorkerItem::Mutation(ProfileMutation::Identify {
+                            project_id: client.project_id,
+                            profile_id,
+                            device_id: Some(device_id),
+                            email: p.email,
+                            first_name: p.first_name,
+                            last_name: p.last_name,
+                            avatar: p.avatar,
+                            properties: props,
+                            seen_at_ms: ts,
+                        }),
+                    )
+                    .await?;
+            }
+            "increment" | "decrement" => {
+                let metric_key = p.property.unwrap_or_else(|| "count".into());
+                let raw = p.value.unwrap_or(1.0);
+                let delta = if env.kind == "decrement" { -raw } else { raw };
+                state
+                    .dispatcher
+                    .submit(
+                        &profile_shard_key,
+                        WorkerItem::Mutation(ProfileMutation::Increment {
+                            project_id: client.project_id,
+                            profile_id,
+                            metric_key,
+                            delta,
+                            updated_at_ms: ts,
+                        }),
+                    )
+                    .await?;
+            }
+            "alias" => {
+                state
+                    .dispatcher
+                    .submit(
+                        &device_shard_key,
+                        WorkerItem::Mutation(ProfileMutation::Alias {
+                            project_id: client.project_id,
+                            device_id,
+                            profile_id,
+                            updated_at_ms: ts,
+                        }),
+                    )
+                    .await?;
+            }
+            _ => {
+                let mut name = if env.kind == "revenue" {
+                    "$revenue".to_string()
+                } else {
+                    p.name.unwrap_or_else(|| "event".to_string())
+                };
+                truncate_utf8(&mut name, 100);
+                let referrer = p.referrer.unwrap_or_default();
+                let utm_source = p.utm_source.unwrap_or_default();
+                let (channel, ai_engine) = classify_traffic(&referrer, &utm_source);
+                if let Some(obj) = props.as_object_mut() {
+                    if let Some(term) = p.utm_term.filter(|s| !s.is_empty()) {
+                        obj.entry("utm_term").or_insert(Value::String(term));
+                    }
+                    if let Some(content) = p.utm_content.filter(|s| !s.is_empty()) {
+                        obj.entry("utm_content").or_insert(Value::String(content));
+                    }
+                }
+
+                let revenue = p.revenue.or_else(|| {
+                    props.get("__revenue").and_then(Value::as_f64)
+                });
+                let currency = p.currency.or_else(|| {
+                    props
+                        .get("__currency")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+
+                let source = match p
+                    .source
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("mobile" | "app" | "ios" | "android") => EventSource::Mobile,
+                    Some("server" | "backend" | "api") => EventSource::Server,
+                    Some("webhook") => EventSource::Webhook,
+                    Some("web" | "browser") => EventSource::Web,
+                    _ => default_source,
+                };
+
+                let event = EnrichedEvent {
+                    event_id: Uuid::now_v7(),
+                    project_id: client.project_id,
+                    name,
+                    source,
+                    profile_id,
+                    device_id,
+                    session_id: p.session_id.unwrap_or_default(),
+                    created_at_ms: ts,
+                    path: p.path.unwrap_or_default(),
+                    origin: p.origin.unwrap_or_default(),
+                    referrer,
+                    channel: channel.to_string(),
+                    ai_engine: ai_engine.to_string(),
+                    utm_source,
+                    utm_medium: p.utm_medium.unwrap_or_default(),
+                    utm_campaign: p.utm_campaign.unwrap_or_default(),
+                    country: country.clone(),
+                    region: region.clone(),
+                    city: city.clone(),
+                    device: device.to_string(),
+                    browser: browser.to_string(),
+                    os: os.to_string(),
+                    revenue,
+                    currency,
+                    properties: props,
+                };
+
+                if serde_json::to_vec(&event).map(|b| b.len()).unwrap_or(0) > MAX_EVENT_BYTES {
+                    return Err(TrackdockError::InvalidInput("single event exceeds 64KB limit".into()).into());
+                }
+
+                state
+                    .dispatcher
+                    .submit(&device_shard_key, WorkerItem::Event(event))
+                    .await?;
+            }
+        }
+        accepted += 1;
+    }
+
+    Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": accepted }))))
+}
+
+async fn query_live_stats(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<LiveStatsResult>, ApiError> {
+    let project_id = resolve_read_project(&state, &headers).await?;
+    let res = state
+        .events
+        .query_live_stats(project_id, Utc::now().timestamp_millis())
+        .await?;
+    Ok(Json(res))
+}
+
+async fn query_session_breakdown(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<SessionBreakdownQuery>,
+) -> Result<Json<trackdock_core::BreakdownResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "session_breakdown",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_session_breakdown(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_profiles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<ProfileListQuery>,
+) -> Result<Json<ProfileListPage>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let res = state.events.query_profiles(&q).await?;
+    Ok(Json(res))
+}
+
+async fn query_metrics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<MetricsQuery>,
+) -> Result<Json<trackdock_core::MetricsResult>, ApiError> {
+    // Security invariant: always overwrite project_id from authenticated client credentials.
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "metrics",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_metrics(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_trends(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<TrendQuery>,
+) -> Result<Json<trackdock_core::TrendResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    q.bucket = q.range.effective_bucket(q.bucket);
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "trends",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_trends(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_breakdown(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<BreakdownQuery>,
+) -> Result<Json<trackdock_core::BreakdownResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "breakdown",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_breakdown(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<EventListQuery>,
+) -> Result<Json<trackdock_core::EventPage>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let res = state.events.query_events(&q).await?;
+    Ok(Json(res))
+}
+
+async fn query_funnel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<FunnelQuery>,
+) -> Result<Json<FunnelResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "funnel",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_funnel(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_retention(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<RetentionQuery>,
+) -> Result<Json<RetentionResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "retention",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_retention(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct TimelineQueryParams {
+    include_anonymous: Option<bool>,
+    limit: Option<u32>,
+    cursor_ts: Option<i64>,
+    cursor_id: Option<Uuid>,
+}
+
+async fn query_profile_timeline(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(profile_id): Path<String>,
+    Query(params): Query<TimelineQueryParams>,
+) -> Result<Json<TimelinePage>, ApiError> {
+    if profile_id.trim().is_empty() {
+        return Err(TrackdockError::InvalidInput("profile_id must not be empty".into()).into());
+    }
+    let project_id = resolve_read_project(&state, &headers).await?;
+    let cursor = match (params.cursor_ts, params.cursor_id) {
+        (Some(ts), Some(id)) => Some((ts, id)),
+        _ => None,
+    };
+    let q = ProfileTimelineQuery {
+        project_id,
+        profile_id,
+        include_anonymous_history: params.include_anonymous.unwrap_or(true),
+        cursor,
+        limit: params.limit.unwrap_or(50).clamp(1, 200),
+    };
+    let page = state.events.query_profile_timeline(&q).await?;
+    Ok(Json(page))
+}
+
+async fn delete_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(profile_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if profile_id.trim().is_empty() {
+        return Err(TrackdockError::InvalidInput("profile_id must not be empty".into()).into());
+    }
+    let project_id = resolve_admin_project(&state, &headers).await?;
+    let deleted_events = state
+        .events
+        .delete_profile_data(project_id, &profile_id)
+        .await?;
+    cache::invalidate_project_queries(&state.cache, project_id).await;
+    Ok(Json(json!({
+        "profile_id": profile_id,
+        "deleted_events": deleted_events,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ExportEventsParams {
+    start_ms: i64,
+    end_ms: i64,
+    event_name: Option<String>,
+    profile_id: Option<String>,
+    limit: Option<u32>,
+    format: Option<String>,
+}
+
+async fn export_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ExportEventsParams>,
+) -> Result<Response, ApiError> {
+    let project_id = resolve_read_project(&state, &headers).await?;
+    let range = DateRange {
+        start_ms: params.start_ms,
+        end_ms: params.end_ms,
+        timezone: "UTC".into(),
+    };
+    range.validate()?;
+
+    let as_csv = params
+        .format
+        .as_deref()
+        .map(|f| f.eq_ignore_ascii_case("csv"))
+        .unwrap_or(false);
+    let max_rows = params.limit.unwrap_or(1_000).clamp(1, 10_000) as usize;
+    let mut cursor: Option<(i64, Uuid)> = None;
+    let mut out = String::new();
+    if as_csv {
+        out.push_str("event_id,created_at_ms,name,profile_id,session_id,path,channel,ai_engine,country,browser,os,device,revenue,currency\n");
+    }
+    let mut emitted = 0usize;
+
+    while emitted < max_rows {
+        let remaining = (max_rows - emitted).min(200) as u32;
+        let page = state
+            .events
+            .query_events(&EventListQuery {
+                project_id,
+                range: range.clone(),
+                event_name: params.event_name.clone(),
+                profile_id: params.profile_id.clone(),
+                filters: vec![],
+                cursor,
+                limit: remaining,
+            })
+            .await?;
+
+        if page.events.is_empty() {
+            break;
+        }
+        for ev in &page.events {
+            if as_csv {
+                let row = [
+                    ev.event_id.to_string(),
+                    ev.created_at_ms.to_string(),
+                    csv_escape(&ev.name),
+                    csv_escape(&ev.profile_id),
+                    csv_escape(&ev.session_id),
+                    csv_escape(&ev.path),
+                    csv_escape(&ev.channel),
+                    csv_escape(&ev.ai_engine),
+                    csv_escape(&ev.country),
+                    csv_escape(&ev.browser),
+                    csv_escape(&ev.os),
+                    csv_escape(&ev.device),
+                    ev.revenue.map(|r| format!("{r:.2}")).unwrap_or_default(),
+                    csv_escape(ev.currency.as_deref().unwrap_or("")),
+                ]
+                .join(",");
+                out.push_str(&row);
+                out.push('\n');
+            } else {
+                let line = serde_json::to_string(ev)
+                    .map_err(|e| TrackdockError::Internal(format!("serialize event: {e}")))?;
+                out.push_str(&line);
+                out.push('\n');
+            }
+            emitted += 1;
+            if emitted >= max_rows {
+                break;
+            }
+        }
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+
+    let content_type = if as_csv {
+        "text/csv; charset=utf-8"
+    } else {
+        "application/x-ndjson; charset=utf-8"
+    };
+    Ok(([(header::CONTENT_TYPE, content_type)], out).into_response())
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum IncomingCrawlerRequest {
+    Batch(Vec<IncomingCrawlerHit>),
+    Wrapped { hits: Vec<IncomingCrawlerHit> },
+    Single(IncomingCrawlerHit),
+}
+
+impl IncomingCrawlerRequest {
+    fn into_vec(self) -> Vec<IncomingCrawlerHit> {
+        match self {
+            Self::Batch(v) => v,
+            Self::Wrapped { hits } => hits,
+            Self::Single(h) => vec![h],
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct IncomingCrawlerHit {
+    path: String,
+    #[serde(default = "default_get_method")]
+    method: String,
+    #[serde(default = "default_status_ok")]
+    status_code: u16,
+    #[serde(default)]
+    latency_ms: u32,
+    #[serde(default)]
+    response_bytes: u32,
+    #[serde(default)]
+    user_agent: String,
+    bot_name: Option<String>,
+    bot_category: Option<String>,
+    timestamp: Option<i64>,
+}
+
+fn default_get_method() -> String {
+    "GET".into()
+}
+
+fn default_status_ok() -> u16 {
+    200
+}
+
+async fn ingest_crawlers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TrackQueryParams>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    let req: IncomingCrawlerRequest = serde_json::from_slice(&body)
+        .map_err(|e| TrackdockError::InvalidInput(format!("invalid crawler payload: {e}")))?;
+    let hits = req.into_vec();
+    if hits.is_empty() || hits.len() > 200 {
+        return Err(TrackdockError::InvalidInput(
+            "crawler batch must contain between 1 and 200 hits".into(),
+        )
+        .into());
+    }
+
+    let client =
+        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?;
+    let project = state.meta.get_project(client.project_id).await?;
+    enforce_cors_origin(
+        &headers,
+        &client.cors_origins,
+        project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
+    )?;
+
+    let received_at_ms = Utc::now().timestamp_millis();
+    let mut accepted = 0usize;
+    let mut ignored = 0usize;
+
+    for h in hits {
+        let classified = classify_ai_crawler(&h.user_agent);
+        let (bot_name, bot_category) = match (
+            h.bot_name.filter(|s| !s.trim().is_empty()),
+            h.bot_category.filter(|s| !s.trim().is_empty()),
+            classified,
+        ) {
+            (Some(name), Some(cat), _) => (name, cat),
+            (Some(name), None, Some((_, cat))) => (name, cat.to_string()),
+            (Some(name), None, None) => (name, "unknown".to_string()),
+            (None, _, Some((name, cat))) => (name.to_string(), cat.to_string()),
+            (None, _, None) => {
+                ignored += 1;
+                continue;
+            }
+        };
+
+        let mut path = h.path;
+        truncate_utf8(&mut path, 512);
+        let mut method = h.method;
+        truncate_utf8(&mut method, 16);
+        let mut user_agent = h.user_agent;
+        truncate_utf8(&mut user_agent, 512);
+
+        let shard_key = format!("{}:crawler:{}", client.project_id, bot_name);
+        let hit = AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id: client.project_id,
+            bot_name,
+            bot_category,
+            method,
+            path,
+            status_code: h.status_code,
+            latency_ms: h.latency_ms,
+            response_bytes: h.response_bytes,
+            user_agent,
+            created_at_ms: clamp_timestamp_ms(h.timestamp, received_at_ms),
+        };
+
+        state
+            .dispatcher
+            .submit(&shard_key, WorkerItem::CrawlerHit(hit))
+            .await?;
+        accepted += 1;
+    }
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "accepted": accepted, "ignored": ignored })),
+    ))
+}
+
+#[derive(Deserialize)]
+struct CrawlerSummaryRequest {
+    range: DateRange,
+}
+
+async fn query_crawler_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CrawlerSummaryRequest>,
+) -> Result<Json<CrawlerSummaryResult>, ApiError> {
+    let project_id = resolve_read_project(&state, &headers).await?;
+    let res = cache::cached_query(
+        &state.cache,
+        "crawler_summary",
+        project_id,
+        &req.range,
+        &req.range,
+        || state.events.query_crawler_summary(project_id, &req.range),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+#[derive(Serialize)]
+struct DashboardWithCharts {
+    #[serde(flatten)]
+    dashboard: DashboardRecord,
+    charts: Vec<ChartReportRecord>,
+}
+
+async fn list_dashboards(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let project_id = resolve_read_project(&state, &headers).await?;
+    let dashboards = state.meta.list_dashboards(project_id).await?;
+    let mut items = Vec::with_capacity(dashboards.len());
+    for dashboard in dashboards {
+        let charts = state.meta.list_charts(dashboard.id).await?;
+        items.push(DashboardWithCharts { dashboard, charts });
+    }
+    Ok(Json(json!({ "dashboards": items })))
+}
+
+#[derive(Deserialize)]
+struct CreateDashboardRequest {
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+async fn create_dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateDashboardRequest>,
+) -> Result<(StatusCode, Json<DashboardRecord>), ApiError> {
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err(TrackdockError::InvalidInput(
+            "dashboard name must be between 1 and 120 characters".into(),
+        )
+        .into());
+    }
+    let project_id = resolve_write_project(&state, &headers).await?;
+    let created = state
+        .meta
+        .create_dashboard(project_id, name, req.description.trim())
+        .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Deserialize)]
+struct CreateChartRequest {
+    name: String,
+    chart_type: String,
+    query_spec: Value,
+}
+
+async fn create_chart(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(dashboard_id): Path<Uuid>,
+    Json(req): Json<CreateChartRequest>,
+) -> Result<(StatusCode, Json<ChartReportRecord>), ApiError> {
+    let name = req.name.trim();
+    let chart_type = req.chart_type.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err(TrackdockError::InvalidInput(
+            "chart name must be between 1 and 120 characters".into(),
+        )
+        .into());
+    }
+    const ALLOWED_CHART_TYPES: &[&str] = &[
+        "linear",
+        "bar",
+        "pie",
+        "funnel",
+        "retention",
+        "metric",
+        "table",
+    ];
+    if !ALLOWED_CHART_TYPES.contains(&chart_type) {
+        return Err(TrackdockError::InvalidInput(format!(
+            "unsupported chart_type '{chart_type}'; expected one of: {}",
+            ALLOWED_CHART_TYPES.join(", ")
+        ))
+        .into());
+    }
+
+    let project_id = resolve_write_project(&state, &headers).await?;
+    // Security invariant: ensure the target dashboard belongs to the authenticated project
+    // before attaching a chart so cross-tenant dashboard_id injection is impossible.
+    let owned = state
+        .meta
+        .list_dashboards(project_id)
+        .await?
+        .into_iter()
+        .any(|d| d.id == dashboard_id);
+    if !owned {
+        return Err(TrackdockError::NotFound("dashboard not found".into()).into());
+    }
+
+    let created = state
+        .meta
+        .create_chart(dashboard_id, project_id, name, chart_type, &req.query_spec)
+        .await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn update_chart(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(chart_id): Path<Uuid>,
+    Json(req): Json<CreateChartRequest>,
+) -> Result<Json<ChartReportRecord>, ApiError> {
+    let name = req.name.trim();
+    let chart_type = req.chart_type.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err(TrackdockError::InvalidInput(
+            "chart name must be between 1 and 120 characters".into(),
+        )
+        .into());
+    }
+    const ALLOWED_CHART_TYPES: &[&str] = &[
+        "linear",
+        "bar",
+        "pie",
+        "funnel",
+        "retention",
+        "metric",
+        "table",
+    ];
+    if !ALLOWED_CHART_TYPES.contains(&chart_type) {
+        return Err(TrackdockError::InvalidInput(format!(
+            "unsupported chart_type '{chart_type}'"
+        ))
+        .into());
+    }
+    let project_id = resolve_write_project(&state, &headers).await?;
+    let updated = state
+        .meta
+        .update_chart(project_id, chart_id, name, chart_type, &req.query_spec)
+        .await?
+        .ok_or_else(|| TrackdockError::NotFound("chart not found".into()))?;
+    Ok(Json(updated))
+}
+
+async fn delete_chart(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(chart_id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let project_id = resolve_write_project(&state, &headers).await?;
+    let deleted = state.meta.delete_chart(project_id, chart_id).await?;
+    if !deleted {
+        return Err(TrackdockError::NotFound("chart not found".into()).into());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn live_stream(
+    State(state): State<AppState>,
+    mut headers: HeaderMap,
+    Query(query): Query<TrackQueryParams>,
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    // Browser EventSource cannot set custom headers, so allow `?cid=` and `?token=` fallbacks.
+    if !headers.contains_key(header::AUTHORIZATION) {
+        if let Some(tok) = query.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(val) = header::HeaderValue::from_str(&format!("Bearer {tok}")) {
+                headers.insert(header::AUTHORIZATION, val);
+            }
+        }
+    }
+    let client = resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Read).await?;
+    let project_id = client.project_id;
+    let rx_stream = state.realtime.subscribe(project_id).await?;
+
+    let stream = rx_stream.filter_map(|ev| {
+        serde_json::to_string(&ev)
+            .ok()
+            .map(|data| Ok(SseEvent::default().event("track").data(data)))
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn serve_spa(uri: Uri) -> Response {
+    let req_path = uri.path().trim_start_matches('/');
+    let asset_path = if req_path.is_empty() {
+        "index.html"
+    } else {
+        req_path
+    };
+
+    if let Some(file) = WebAssets::get(asset_path) {
+        let mime = mime_guess::from_path(asset_path).first_or_octet_stream();
+        return ([(header::CONTENT_TYPE, mime.as_ref())], file.data).into_response();
+    }
+
+    if let Some(index) = WebAssets::get("index.html") {
+        return Html(String::from_utf8_lossy(&index.data).into_owned()).into_response();
+    }
+
+    Html("<h1>Trackdock</h1><p>Frontend bundle not built yet. Run <code>pnpm --dir web build</code>.</p>")
+        .into_response()
+}
+
+fn truncate_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+}
+
+pub(crate) struct ApiError(TrackdockError);
+
+impl From<TrackdockError> for ApiError {
+    fn from(value: TrackdockError) -> Self {
+        Self(value)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = match self.0 {
+            TrackdockError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+            TrackdockError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            TrackdockError::NotFound(_) => StatusCode::NOT_FOUND,
+            TrackdockError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
+            TrackdockError::Storage(_) | TrackdockError::Internal(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        (status, Json(json!({ "error": self.0.to_string() }))).into_response()
+    }
+}

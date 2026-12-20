@@ -1,0 +1,13 @@
+.git/
+target/
+data/
+deploy/.env
+deploy/backups/
+docs/
+sdks/
+web/node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store

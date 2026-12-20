@@ -1,0 +1,16 @@
+{
+  "name": "@trackdock/node",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Zero-dependency server-side Node.js & Edge SDK for Trackdock (Analytics, LLM Observability, GEO)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

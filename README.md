@@ -1,0 +1,161 @@
+# Trackdock
+
+**Trackdock** is a high-performance, self-hostable product analytics and GEO (Generative Engine Optimization) platform built in **Rust**.
+
+Start with a **single zero-dependency binary + SQLite (L0)** on a 512MB VPS, then progressively plug in **PostgreSQL (L1)**, **ClickHouse v25.3+ (L2)**, **NATS JetStream (L3)**, and **Valkey / S3 (L4)** as your traffic scales — with zero frontend or SDK changes.
+
+## Progressive Architecture (L0 → L4)
+
+| Tier | Configuration | Stack | Typical Scale |
+| :--- | :--- | :--- | :--- |
+| **L0** | Zero config (`trackdock serve`) | SQLite (WAL) + in-process WAL / Moka | < 50K events/day |
+| **L1** | `DATABASE_URL=postgres://...` | PostgreSQL (SeaORM meta + daily partitioned events + `COPY`) | < 500K events/day |
+| **L2** | `+ EVENT_STORE_URL=clickhouse://...` | SQLite/PG (meta) + ClickHouse v25.3+ (native `JSON`) | 500K – 30M+ events/day |
+| **L3** | `+ QUEUE_URL=nats://...` | + NATS JetStream + split `ingest/worker/api` | Multi-node cluster |
+| **L4** | `+ CACHE_URL` / `STORAGE_URL` | + Valkey/Redis + S3/R2 Session Replay | High-concurrency SaaS |
+
+## Core Capabilities
+
+- **Product & Web Analytics**: Overview, Realtime Live Stream & 170+ Country World Map, Custom Insights / Chart Studio, Multi-step Funnels, Retention Cohorts, Revenue Attribution (Stripe & Polar), Profiles Timeline, Session Replays, and Alerts.
+- **GEO (Generative Engine Optimization)**: Built-in detection for 18 AI crawlers and AI-answer referrals (ChatGPT, Claude, Perplexity, Gemini, etc.), citation tracking, and AI visibility scoring.
+- **Multi-Tenancy & Platform**: Organizations, RBAC (`owner`/`admin`/`member`/`viewer`), canonical slug URLs (`/$orgSlug/$projectSlug`), `web` / `app` / `backend` project types, Public Dashboard Shares, built-in **MCP** server (`trackdock mcp`), and 8 dashboard locales.
+- **Multi-Platform SDKs (MIT)**: Embedded `/td.js`, `@trackdock/web`, `@trackdock/node`, `@trackdock/nextjs`, `@trackdock/react-native`, `trackdock` (Python), and `trackdock-go` (Go).
+
+## Benchmarks (Trackdock L0–L4 vs OpenPanel, Plausible CE & Umami)
+
+Measured on **Apple M3 Pro (12-core, 36 GB RAM)** with **100% synthetic data** (`100,000` events, `20,000` sessions, `5,000` users spanning **365 days**). Every ClickHouse-backed system (**Trackdock L2**, **OpenPanel v2.3.0**, and **Plausible CE**) ran on **ClickHouse 25.10-alpine**, while **Trackdock L1** and **Umami v3.5.1** ran on **PostgreSQL 15**. Analytical outputs were cross-verified to match exactly across engines (e.g., 365-day pageviews `65,089` across Trackdock L0/L1/L2, Plausible CE, and Umami; 90-day 3-step funnel `1625 → 40 → 0` across Trackdock and OpenPanel).
+
+### Resource Footprint & Cold Boot (↓ lower is better)
+
+| Metric | Trackdock L0 (SQLite) | Trackdock L1 (PG 15) | Trackdock L2 (PG + CH 25.10) | Trackdock L3 / L4 (+NATS / +Redis) | Plausible CE (Elixir + PG + CH 25.10) | Umami v3.5.1 (Node + PG 15) | OpenPanel v2.3.0 (Node + PG + CH 25.10 + Redis) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **App Artifact Size** | **35.86 MB** (binary) | **35.86 MB** | **35.86 MB** | **35.86 MB** | 65.6 MB | 316 MB | 1,434 MB (3 images) |
+| **Cold Boot Ready** | **114 ms** | **189 ms** | **257 ms** | **191 / 153 ms** | 8.72 s | 16.15 s | 15.14 s |
+| **App RAM (post-100K queries)** | 202.98 MB (incl. SQLite cache) | **22.86 MB** | **18.73 MB** | ~24.5 / 24.6 MB | 405.2 MiB | 285.4 MiB | 569.7 MiB (`api`+`worker`+`dash`) |
+| **Full-Stack RAM (incl. DB/MQ)** | **202.98 MB** (zero deps) | ~58 MB | Shared CH | +19.5 / +10.8 MiB | 1,478.7 MiB (~1.44 GiB) | 476.4 MiB | 2,433.6 MiB (~2.38 GiB) |
+
+### HTTP Ingestion Throughput (`POST /track` / `/api/event` / `/api/send`, 16 concurrent threads — `eps` ↑ higher is better, latency ↓ lower is better)
+
+| Workload | Trackdock L0 | Trackdock L1 | Trackdock L2 | Trackdock L3 | Trackdock L4 | Plausible CE | Umami v3.5.1 | OpenPanel v2.3.0 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Single-Event** (`16t × 1,000`) | **4,005 eps**<br>(`2.86 / 16.4ms`) | **6,284 eps**<br>(`2.28 / 9.1ms`) | **5,041 eps**<br>(`2.72 / 14.7ms`) | **5,159 eps**<br>(`2.58 / 22.3ms`) | **4,460 eps**<br>(`3.04 / 15.6ms`) | 2,512 eps<br>(`5.14 / 16.9ms`) | 252 eps<br>(`53.4 / 315ms`) | 917 eps<br>(`15.3 / 40.0ms`) |
+| **Batch-20** (`16t × 2,000`) | **63,840 eps**<br>(`4.48 / 6.2ms`) | **82,922 eps**<br>(`3.27 / 5.8ms`) | **74,968 eps**<br>(`3.71 / 6.4ms`) | **83,406 eps**<br>(`3.39 / 5.6ms`) | **70,533 eps**<br>(`4.00 / 6.5ms`) | Unsupported (`400`) | 752 eps<br>(`373 / 655ms`) | Unsupported (`400`) |
+
+> Throughput in **`eps`** (events/sec, **↑ higher is better**); latency figures in parentheses show `P50 / P99` per HTTP request (**↓ lower is better**).
+
+### 365-Day Analytical Read Queries (100K events / 20K sessions, Cold / Warm HTTP ms — ↓ lower is better)
+
+> **Cold** = first request on empty cache (after `redis-cli FLUSHDB` on OpenPanel). **Warm** = median of 5 subsequent requests.
+
+| Query (100K events / 365 days) | Trackdock L0 (SQLite) | Trackdock L1 (PG 15) | Trackdock L2 (CH 25.10) | Plausible CE (CH 25.10) | Umami v3.5.1 (PG 15) | OpenPanel v2.3.0 (CH 25.10) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **365d Overview KPI** | `123.7` / **`0.40`** | `143.3` / `1.58` | **`18.36` / `2.86`** | `418.7` / `21.17` | `64.6` / `43.01` | `113.0` / `42.06` |
+| **365d Daily Trend (365 pts)** | **`5.85` / `0.56`** | `6.21` / `1.46` | `13.67` / `2.43` | `21.90` / `16.95` | `75.6` / `62.13` | `78.1` / `59.58` |
+| **90d Overview** | `42.7` / **`0.41`** | `36.0` / `1.71` | **`11.06` / `1.33`** | `14.96` / `13.97` | `35.0` / `34.94` | `76.3` / `41.45` |
+| **365d Country Breakdown** | **`1.44` / `0.34`** | `2.26` / `1.18` | `10.23` / `1.83` | `19.55` / `13.60` | `51.1` / `48.34` | `233.3` / `45.80` |
+| **365d Top Pages Breakdown** | `40.4` / **`0.41`** | `15.3` / `1.17` | `18.00` / `1.08` | `19.74` / `15.89` | `43.1` / `45.80` | `64.0` / `46.95` |
+| **90d 3-Step Funnel (168h)** | **`7.73` / `0.46`** | `10.6` / `0.83` | `7.90` / `1.82` | N/A (not in CE) | Saved-report API | `75.7` / `43.36` |
+| **Weekly Retention Cohort** | `41.5` / **`0.53`** | `52.0` / `1.45` | **`22.32` / `1.85`** | N/A (not in CE) | `112.8` / `82.95` | `103.5` / `56.91` |
+| **365d Custom Prop (`plan='pro'`)** | `49.6` / **`0.54`** | **`12.3` / `0.84`** | `19.39` / `1.91` | `32.41` / `42.65` | `26.7` / `23.65` (values) | `45.5` / `36.72` (list) |
+| **20× Concurrent 365d Overview (Cold)** | `125.9 ms` (`P50 121ms`) | `132.3 ms` (`P50 129ms`) | **`45.18 ms`** (`P50 35.4ms`) | `228.6 ms` (`P50 146ms`) | `746.9 ms` (`P50 568ms`) | `1,144.0 ms` (`P50 1,110ms`) |
+| **20× Concurrent 365d Overview (Warm)** | **`4.82 ms`** (`P50 1.87ms`) | `11.92 ms` (`P50 4.02ms`) | `10.90 ms` (`P50 4.06ms`) | `206.2 ms` (`P50 148ms`) | `588.3 ms` (`P50 468ms`) | `557.6 ms` (`P50 421ms`) |
+
+### Raw ClickHouse 25.10 SQL Comparison (`system.query_log` — ↓ lower is better)
+
+Excluding HTTP and API auth overhead, ClickHouse's own `system.query_log` across the identical 100K/365d benchmark suite demonstrates the underlying SQL efficiency of Trackdock's materialized rollups (`events_hourly_rollup`, `events_overview_hourly_rollup`, `events_daily_dim_rollup`), `windowFunnel` pushdown, and Singleflight coalescing:
+
+| ClickHouse 25.10 Engine | Executed `SELECT`s (↓) | Avg SQL Duration (↓) | P50 Duration (↓) | Max SQL Duration (↓) | Total Rows Scanned (↓) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **Trackdock L2** | **23** | **12.52 ms** | **12 ms** | **32 ms** | **1,067,300** |
+| **Plausible CE** | 76 | 52.33 ms | 60.5 ms | 134 ms | 8,101,996 |
+| **OpenPanel v2.3.0** | 304 | 42.16 ms | 17 ms | 202 ms | 7,026,229 |
+
+Reproduce the local 3-engine synthetic storage benchmark (100K events / 365 days):
+
+```bash
+# L0 SQLite only
+cargo run --release -p trackdock-server --example bench
+
+# Include L1 PostgreSQL and/or L2 ClickHouse
+BENCH_PG_URL=postgres://user@127.0.0.1:5432/trackdock_bench \
+BENCH_CH_URL=clickhouse://default@127.0.0.1:8123/trackdock_bench \
+  cargo run --release -p trackdock-server --example bench
+```
+
+## Workspace Structure
+
+```text
+trackdock/
+├── crates/
+│   ├── trackdock-core/               # Domain models, QuerySpec AST, Port traits & config
+│   ├── trackdock-ingest/             # /track ingestion, GeoIP/UA/AI-engine enrichment, sanitizer
+│   ├── trackdock-worker/             # Sharded FIFO worker pool, local WAL, retries & alert webhooks
+│   ├── trackdock-meta-orm/           # SeaORM 1.1 unified MetadataStore (SQLite & Postgres)
+│   ├── trackdock-store-sqlite/       # L0 SQLite WAL EventStore (split pools + VACUUM backup)
+│   ├── trackdock-store-pg/           # L1 PostgreSQL EventStore (daily partitions + COPY)
+│   ├── trackdock-store-ch/           # L2 ClickHouse v25.3+ EventStore (native JSON)
+│   ├── trackdock-store-conformance/  # Cross-engine synthetic conformance test suite
+│   ├── trackdock-api/                # Axum 0.8 HTTP API, Auth/RBAC, SSE, MCP, embedded SPA & /td.js
+│   └── trackdock-server/             # Single binary CLI (serve / seed / backup / migrate-* / mcp)
+├── migrations/                       # SQLite, PostgreSQL & ClickHouse DDLs
+├── web/                              # React 19 + TanStack Router/Query + Tailwind v4 + beUI SPA
+├── sdks/                             # MIT SDKs: web, node, nextjs, react-native, python, go
+├── deploy/                           # L0–L4 Docker Compose, trackdock.sh upgrade CLI & CH tuning
+└── docs/specs/                       # Deep technical specs (architecture, DDL, GEO, protocols)
+```
+
+## Quickstart (L0 Zero-Config)
+
+```bash
+# Run all workspace tests (unit + SQLite conformance + API + worker + ingest)
+cargo test --workspace
+
+# Start Trackdock in L0 SQLite mode on http://localhost:3000 (with optional --seed)
+cargo run -p trackdock-server -- serve --seed
+
+# Check live engine topology
+curl http://localhost:3000/healthz
+```
+
+On first boot (`TRACKDOCK_REQUIRE_AUTH=true` by default), visit `http://localhost:3000` to create the initial Owner account and workspace.
+
+## Docker Deployment & Progressive Upgrades (`L0 → L1 → L2 → L3 → L4`)
+
+Use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to deploy any tier, upgrade from a lower tier to a higher tier with automatic backup + metadata/event migration, or update Trackdock in-place:
+
+```bash
+# 1. Deploy L0 (SQLite) — auto-generates deploy/.env with random secrets (chmod 600)
+./deploy/trackdock.sh install l0 --build
+
+# 2. Preview an upgrade plan safely without making changes
+./deploy/trackdock.sh upgrade l1 --dry-run
+
+# 3. Upgrade L0 -> L1 (backup -> start PG 17 -> drain WAL -> migrate-meta + migrate-store -> verify /healthz)
+./deploy/trackdock.sh upgrade l1
+
+# 4. Upgrade L1 -> L2 (adds ClickHouse 25.10 + backfills historical events) or jump directly to L4 (+NATS +Valkey)
+./deploy/trackdock.sh upgrade l2 --days 365
+./deploy/trackdock.sh upgrade l4
+
+# 5. Upgrade Trackdock app version in-place on the current tier (with pre-upgrade backup)
+./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.2.0
+
+# Day-2 operations
+./deploy/trackdock.sh status
+./deploy/trackdock.sh backup
+./deploy/trackdock.sh logs
+```
+
+## Documentation & Specifications
+
+- [`AGENTS.md`](./AGENTS.md) — Engineering contract, workspace map, SQL/security invariants & verification commands
+- [`DESIGN.md`](./DESIGN.md) — Visual design system, tokens, beUI component rules & layout conventions
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — L0–L4 topology, crate graph, dataflow & zero-downtime migration guide
+- [`SECURITY.md`](./SECURITY.md) — Threat model, production hardening checklist & vulnerability reporting
+- [`CONTRIBUTING.md`](./CONTRIBUTING.md) — Local dev workflow, contribution playbooks & PR checklist
+- [`docs/specs/`](./docs/specs/) — Detailed Architecture, DDL, Protocol/Trait, and GEO specs
+
+## License
+
+- **Server, storage engines & dashboard**: [AGPL-3.0-only](./LICENSE)
+- **Client & server SDKs (`sdks/*`)**: [MIT](./sdks/web/LICENSE)

@@ -1,0 +1,22 @@
+# Trackdock L0 — Single-binary + embedded SQLite (zero external dependencies)
+services:
+  trackdock:
+    image: ${TRACKDOCK_IMAGE:-ghcr.io/trackdock/trackdock:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    ports:
+      - "${TRACKDOCK_PORT:-3000}:3000"
+    environment:
+      TRACKDOCK_BIND: "0.0.0.0:3000"
+      TRACKDOCK_DATA_DIR: "/data"
+      TRACKDOCK_JWT_SECRET: "${TRACKDOCK_JWT_SECRET:-}"
+      TRACKDOCK_REQUIRE_AUTH: "${TRACKDOCK_REQUIRE_AUTH:-true}"
+      ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
+      ALLOW_INVITATION: "${ALLOW_INVITATION:-true}"
+    volumes:
+      - trackdock_data:/data
+    restart: unless-stopped
+
+volumes:
+  trackdock_data:

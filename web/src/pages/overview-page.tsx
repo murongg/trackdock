@@ -1,0 +1,1401 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  ChevronDown,
+  DollarSign,
+  Filter,
+  Globe,
+  Laptop,
+  Link2,
+  Radio,
+  Search,
+  Sparkles,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  EventRowIcon,
+  formatReferrerGroup,
+  GeoRowIcon,
+  isEmptyDimensionValue,
+  PageRowIcon,
+  SourceRowIcon,
+  TechRowIcon,
+  type SourceDimensionTab,
+} from '@/components/analytics-icons';
+import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from '@/components/charts/donut-chart';
+import { HeatCalendar } from '@/components/charts/heat-calendar';
+import { LineChart } from '@/components/charts/line-chart';
+import { Sparkline } from '@/components/charts/sparkline';
+import { toast } from '@/components/motion/animated-toast-stack';
+import { Button } from '@/components/motion/button/base';
+import { CopyButton } from '@/components/motion/copy-button';
+import { Input } from '@/components/motion/input';
+import { NumberTicker } from '@/components/motion/number-ticker';
+import { RefreshButton } from '@/components/motion/refresh-button';
+import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import {
+  BeSelect,
+  DeltaChip,
+  OpWidget,
+  OpWidgetBody,
+  OpWidgetHead,
+  OpWidgetTabs,
+  PageStickyHeader,
+  SidebarToggle,
+} from '@/components/openpanel-layout';
+import { ProjectOnboardingCard } from '@/components/project-onboarding-card';
+import {
+  buildDateRange,
+  toFieldRef,
+  trackdockApi,
+  type BreakdownRowDto,
+  type FilterRuleDto,
+  type LiveStatsDto,
+  type MetricsResultDto,
+  type ProjectType,
+  type TimeRangeKey,
+  type TrendResultDto,
+} from '@/lib/api';
+import { useT } from '@/lib/app-i18n';
+import { cn } from '@/lib/utils';
+
+type MetricTabKey =
+  | 'visitors'
+  | 'sessions'
+  | 'pageviews'
+  | 'pages_per_session'
+  | 'bounce_rate'
+  | 'duration'
+  | 'revenue';
+
+interface ActiveFilter {
+  dimension: string;
+  value: string;
+}
+
+interface ActiveFilter {
+  dimension: string;
+  value: string;
+  op?: 'eq' | 'contains';
+}
+
+interface OverviewPageProps {
+  clientId: string;
+  projectDomain?: string;
+  projectType?: ProjectType;
+  canWrite?: boolean;
+  range: TimeRangeKey;
+  onChangeRange: (r: TimeRangeKey) => void;
+  refreshTick: number;
+  onRefresh: () => Promise<void>;
+  onNavigate: (page: 'geo' | 'pages' | 'events' | 'realtime' | 'studio') => void;
+}
+
+interface DualRankRow {
+  key: string;
+  filterKey: string;
+  label: string;
+  domainHint?: string | null;
+  views: number;
+  secondary: number;
+}
+
+function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${rem}s`;
+}
+
+function formatBucketLabel(ms: number, bucket: 'hour' | 'day'): string {
+  const d = new Date(ms);
+  if (bucket === 'hour') {
+    return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
+  }
+  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+}
+
+function computeDeltaPct(current: number, previous?: number): number | null {
+  if (previous === undefined || previous <= 0) return null;
+  return Number((((current - previous) / previous) * 100).toFixed(1));
+}
+
+export function OverviewPage({
+  clientId,
+  projectDomain,
+  projectType = 'web',
+  canWrite = true,
+  range,
+  onChangeRange,
+  refreshTick,
+  onRefresh,
+  onNavigate,
+}: OverviewPageProps) {
+  const t = useT();
+  const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
+  const [activeMetric, setActiveMetric] = useState<MetricTabKey>('visitors');
+  const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
+  const [filters, setFilters] = useState<ActiveFilter[]>([]);
+  const [showAddFilter, setShowAddFilter] = useState(false);
+  const [draftField, setDraftField] = useState('props.plan');
+  const [draftValue, setDraftValue] = useState('');
+
+  const [sourceTab, setSourceTab] = useState<SourceDimensionTab>('refs');
+  const [sourceSort, setSourceSort] = useState<'views' | 'secondary'>('views');
+  const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
+  const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
+  const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities'>('countries');
+  const [techTab, setTechTab] = useState<'devices' | 'os' | 'browsers'>('devices');
+  const [sourceSearch, setSourceSearch] = useState('');
+  const [pageSearch, setPageSearch] = useState('');
+  const [shareUrl, setShareUrl] = useState('');
+
+  const [live, setLive] = useState<LiveStatsDto>({
+    online_visitors: 0,
+    ai_online_visitors: 0,
+    active_sessions: 0,
+    per_minute: Array(30).fill(0),
+  });
+  const [metrics, setMetrics] = useState<MetricsResultDto | null>(null);
+  const [trends, setTrends] = useState<TrendResultDto | null>(null);
+  const [sourceViews, setSourceViews] = useState<BreakdownRowDto[]>([]);
+  const [sourceSessions, setSourceSessions] = useState<BreakdownRowDto[]>([]);
+  const [pageViews, setPageViews] = useState<BreakdownRowDto[]>([]);
+  const [pageUsers, setPageUsers] = useState<BreakdownRowDto[]>([]);
+  const [geos, setGeos] = useState<BreakdownRowDto[]>([]);
+  const [tech, setTech] = useState<BreakdownRowDto[]>([]);
+  const [channels, setChannels] = useState<BreakdownRowDto[]>([]);
+  const [businessEvents, setBusinessEvents] = useState<BreakdownRowDto[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    setIntervalMode(range === '24h' ? 'hour' : 'day');
+  }, [range]);
+
+  // Clear project-scoped transient UI state when switching projects.
+  useEffect(() => {
+    setShareUrl('');
+    setFilters([]);
+    setSourceSearch('');
+    setPageSearch('');
+    setActiveMetric('visitors');
+    setPageTab('top');
+  }, [clientId]);
+
+  const filterRules = useMemo<FilterRuleDto[]>(
+    () =>
+      filters.map((f) => ({
+        field: toFieldRef(f.dimension),
+        op: f.op ?? 'eq',
+        value: f.value,
+      })),
+    [filters],
+  );
+
+  const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
+    if (!value || value === '(none)' || value === '(direct)') return;
+    setFilters((prev) => {
+      const exists = prev.find((f) => f.dimension === dimension && f.value === value);
+      if (exists) {
+        return prev.filter((f) => !(f.dimension === dimension && f.value === value));
+      }
+      return [...prev.filter((f) => f.dimension !== dimension), { dimension, value, op }];
+    });
+  };
+
+  const isFiltered = (dimension: string, value: string) =>
+    filters.some((f) => f.dimension === dimension && f.value === value);
+
+  const loadOverview = useCallback(async () => {
+    if (!clientId) return;
+    setLoading(true);
+    try {
+      const dateRange = buildDateRange(range);
+      const sourceDimKey =
+        sourceTab === 'refs' || sourceTab === 'urls'
+          ? 'referrer'
+          : sourceTab === 'ai_engines'
+            ? 'ai_engine'
+            : sourceTab === 'types'
+              ? 'channel'
+              : sourceTab === 'utm_term'
+                ? 'props.utm_term'
+                : sourceTab === 'utm_content'
+                  ? 'props.utm_content'
+                  : sourceTab;
+      const sourceField = toFieldRef(sourceDimKey);
+      const sourceFilters =
+        sourceTab === 'ai_engines'
+          ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
+          : filterRules;
+      const geoDim = geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city';
+      const techDimField =
+        techTab === 'devices'
+          ? { kind: 'column' as const, name: 'device' }
+          : techTab === 'os'
+            ? { kind: 'column' as const, name: 'os' }
+            : projectType === 'app'
+              ? { kind: 'prop' as const, name: 'app_version' }
+              : { kind: 'column' as const, name: 'browser' };
+
+      const primarySeries =
+        activeMetric === 'revenue'
+          ? {
+              id: 'primary',
+              event_name: '$revenue',
+              agg: 'sum',
+              agg_field: { kind: 'column' as const, name: 'revenue' },
+              filters: filterRules,
+            }
+          : activeMetric === 'pageviews'
+            ? {
+                id: 'primary',
+                event_name: projectType === 'backend' ? null : 'screen_view',
+                agg: 'count',
+                agg_field: null,
+                filters: filterRules,
+              }
+            : activeMetric === 'pages_per_session'
+              ? {
+                  id: 'primary',
+                  event_name: 'screen_view',
+                  agg: 'events_per_user',
+                  agg_field: null,
+                  filters: filterRules,
+                }
+              : activeMetric === 'sessions' || activeMetric === 'bounce_rate' || activeMetric === 'duration'
+                ? {
+                    id: 'primary',
+                    event_name: null,
+                    agg: 'unique_sessions',
+                    agg_field: null,
+                    filters: filterRules,
+                  }
+                : {
+                    id: 'primary',
+                    event_name: null,
+                    agg: 'unique_users',
+                    agg_field: null,
+                    filters: filterRules,
+                  };
+
+      const seriesReq = [primarySeries];
+      if (activeMetric === 'visitors') {
+        seriesReq.push({
+          id: 'ai_search',
+          event_name: null,
+          agg: 'unique_users',
+          agg_field: null,
+          filters: [
+            ...filterRules,
+            { field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' },
+          ],
+        });
+      }
+      if (showRevenueOverlay && activeMetric !== 'revenue') {
+        seriesReq.push({
+          id: 'revenue_overlay',
+          event_name: '$revenue',
+          agg: 'sum',
+          agg_field: { kind: 'column' as const, name: 'revenue' },
+          filters: filterRules,
+        });
+      }
+
+      const [
+        liveRes,
+        metricsRes,
+        trendsRes,
+        sourceViewsRes,
+        sourceSessRes,
+        pageViewsRes,
+        pageUsersRes,
+        geoRes,
+        techRes,
+        channelRes,
+        eventsRes,
+      ] = await Promise.all([
+        trackdockApi.liveStats(clientId),
+        trackdockApi.queryMetrics(clientId, dateRange, filterRules, true),
+        trackdockApi.queryTrends(clientId, {
+          range: dateRange,
+          bucket: interval,
+          series: seriesReq,
+        }),
+        trackdockApi.queryBreakdown(clientId, {
+          range: dateRange,
+          dimension: sourceField,
+          agg: 'count',
+          filters: sourceFilters,
+          limit: 30,
+        }),
+        trackdockApi.queryBreakdown(clientId, {
+          range: dateRange,
+          dimension: sourceField,
+          agg: 'unique_sessions',
+          filters: sourceFilters,
+          limit: 30,
+        }),
+        pageTab === 'top' || projectType === 'backend'
+          ? trackdockApi.queryBreakdown(clientId, {
+              range: dateRange,
+              event_name: projectType === 'backend' ? null : 'screen_view',
+              dimension: { kind: 'column', name: 'path' },
+              agg: 'count',
+              filters: filterRules,
+              limit: 20,
+            })
+          : trackdockApi.querySessionBreakdown(
+              clientId,
+              dateRange,
+              pageTab === 'entry' ? 'entry_path' : 'exit_path',
+              20,
+            ),
+        pageTab === 'top' || projectType === 'backend'
+          ? trackdockApi.queryBreakdown(clientId, {
+              range: dateRange,
+              event_name: projectType === 'backend' ? null : 'screen_view',
+              dimension: { kind: 'column', name: 'path' },
+              agg: projectType === 'backend' ? 'unique_users' : 'unique_sessions',
+              filters: filterRules,
+              limit: 20,
+            })
+          : Promise.resolve({ rows: [] as BreakdownRowDto[] }),
+        trackdockApi.queryBreakdown(clientId, {
+          range: dateRange,
+          dimension: { kind: 'column', name: geoDim },
+          agg: 'unique_users',
+          filters: filterRules,
+          limit: 10,
+        }),
+        projectType === 'backend'
+          ? Promise.resolve({ rows: [] as BreakdownRowDto[] })
+          : trackdockApi.queryBreakdown(clientId, {
+              range: dateRange,
+              dimension: techDimField,
+              agg: 'unique_users',
+              filters: filterRules,
+              limit: 10,
+            }),
+        trackdockApi.queryBreakdown(clientId, {
+          range: dateRange,
+          dimension: { kind: 'column', name: 'channel' },
+          agg: 'unique_users',
+          filters: filterRules,
+          limit: 6,
+        }),
+        trackdockApi.queryBreakdown(clientId, {
+          range: dateRange,
+          dimension: { kind: 'column', name: 'name' },
+          agg: 'count',
+          filters: [
+            ...filterRules,
+            { field: { kind: 'column', name: 'name' }, op: 'neq', value: 'screen_view' },
+          ],
+          limit: 10,
+        }),
+      ]);
+
+      setLive(liveRes);
+      setMetrics(metricsRes);
+      setTrends(trendsRes);
+      setSourceViews(sourceViewsRes.rows);
+      setSourceSessions(sourceSessRes.rows);
+      setPageViews(pageViewsRes.rows);
+      setPageUsers(pageUsersRes.rows);
+      setGeos(geoRes.rows);
+      setTech(techRes.rows);
+      setChannels(channelRes.rows);
+      setBusinessEvents(eventsRes.rows);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to load overview metrics');
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    clientId,
+    range,
+    interval,
+    activeMetric,
+    showRevenueOverlay,
+    filterRules,
+    sourceTab,
+    pageTab,
+    geoTab,
+    techTab,
+    projectType,
+  ]);
+
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview, refreshTick]);
+
+  useEffect(() => {
+    if (!clientId) return;
+    const timer = setInterval(() => {
+      void trackdockApi.liveStats(clientId).then(setLive).catch(() => {});
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [clientId]);
+
+  const { categories, chartSeries } = useMemo(() => {
+    const sList = trends?.series ?? [];
+    const basePoints = sList[0]?.points ?? [];
+    const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval));
+    const labels: Record<string, { name: string; color: string }> = {
+      primary: {
+        name:
+          activeMetric === 'revenue'
+            ? 'Revenue ($)'
+            : activeMetric === 'pageviews'
+              ? projectType === 'backend'
+                ? 'Events'
+                : 'Pageviews'
+              : activeMetric === 'pages_per_session'
+                ? 'Views / Visitor'
+                : activeMetric === 'sessions' || activeMetric === 'bounce_rate' || activeMetric === 'duration'
+                  ? 'Sessions'
+                  : 'Unique Visitors',
+        color: '#3b82f6',
+      },
+      ai_search: { name: 'AI Search (GEO)', color: '#64748b' },
+      revenue_overlay: { name: 'Revenue ($)', color: '#10b981' },
+    };
+    const mapped = sList.map((s) => ({
+      id: s.id,
+      name: labels[s.id]?.name ?? s.id,
+      color: labels[s.id]?.color ?? '#64748b',
+      values: s.points.map((p) =>
+        activeMetric === 'pages_per_session' ? Number(p.value.toFixed(2)) : Math.round(p.value),
+      ),
+    }));
+    return {
+      categories: cats.length ? cats : ['—'],
+      chartSeries: mapped.length
+        ? mapped
+        : [{ id: 'primary', name: 'Unique Visitors', color: '#3b82f6', values: [0] }],
+    };
+  }, [trends, interval, activeMetric]);
+
+  const prev = metrics?.previous;
+  const pagesPerSession =
+    metrics && metrics.total_sessions > 0
+      ? Number((metrics.pageviews / metrics.total_sessions).toFixed(2))
+      : 0;
+  const prevPagesPerSession =
+    prev && prev.total_sessions > 0 ? prev.pageviews / prev.total_sessions : undefined;
+
+  const aiSharePct = useMemo(() => {
+    const total = channels.reduce((a, b) => a + b.value, 0);
+    const ai = channels.find((c) => c.key === 'ai_search')?.value ?? 0;
+    return total > 0 ? Number(((ai / total) * 100).toFixed(1)) : 0;
+  }, [channels]);
+
+  const sourceFilterDim =
+    sourceTab === 'refs' || sourceTab === 'urls'
+      ? 'referrer'
+      : sourceTab === 'ai_engines'
+        ? 'ai_engine'
+        : sourceTab === 'types'
+          ? 'channel'
+          : sourceTab === 'utm_term'
+            ? 'props.utm_term'
+            : sourceTab === 'utm_content'
+              ? 'props.utm_content'
+              : sourceTab;
+
+  const filteredSources = useMemo<DualRankRow[]>(() => {
+    const sessMap = new Map(sourceSessions.map((r) => [r.key, Math.round(r.value)]));
+    const directLabel = t('overview.directNotSet');
+    let rows: DualRankRow[];
+
+    if (sourceTab === 'refs') {
+      // Group raw referrer URLs by friendly brand/domain (Google, ChatGPT, v2ex.com, Direct / Not set)
+      const grouped = new Map<string, DualRankRow>();
+      for (const r of sourceViews) {
+        const info = formatReferrerGroup(r.key, directLabel);
+        const existing = grouped.get(info.label);
+        const v = Math.round(r.value);
+        const s = sessMap.get(r.key) ?? 0;
+        if (existing) {
+          existing.views += v;
+          existing.secondary += s;
+          if (info.domain) existing.filterKey = info.domain;
+        } else {
+          grouped.set(info.label, {
+            key: info.label,
+            filterKey: info.domain ?? r.key,
+            label: info.label,
+            domainHint: info.domain,
+            views: v,
+            secondary: s,
+          });
+        }
+      }
+      rows = Array.from(grouped.values());
+    } else {
+      rows = sourceViews.map((r) => ({
+        key: r.key,
+        filterKey: r.key,
+        label: isEmptyDimensionValue(r.key) ? directLabel : r.key,
+        views: Math.round(r.value),
+        secondary: sessMap.get(r.key) ?? 0,
+      }));
+    }
+
+    const q = sourceSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(
+        (r) => r.label.toLowerCase().includes(q) || r.filterKey.toLowerCase().includes(q),
+      );
+    }
+    return rows.sort((a, b) =>
+      sourceSort === 'secondary' ? b.secondary - a.secondary : b.views - a.views,
+    );
+  }, [sourceViews, sourceSessions, sourceTab, sourceSearch, sourceSort, t]);
+
+  const filteredPages = useMemo<DualRankRow[]>(() => {
+    const sessMap = new Map(pageUsers.map((r) => [r.key, Math.round(r.value)]));
+    let rows: DualRankRow[] = pageViews.map((r) => ({
+      key: r.key,
+      filterKey: r.key,
+      label: r.key || '/',
+      views: Math.round(r.value),
+      secondary: pageTab === 'top' ? sessMap.get(r.key) ?? 0 : Math.round(r.value),
+    }));
+    const q = pageSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((r) => r.label.toLowerCase().includes(q));
+    }
+    return rows.sort((a, b) =>
+      pageSort === 'secondary' ? b.secondary - a.secondary : b.views - a.views,
+    );
+  }, [pageViews, pageUsers, pageTab, pageSearch, pageSort]);
+
+  // Build 12-week activity matrix from real trend buckets (leading cells stay 0 rather than repeating data)
+  const heatValues = useMemo(() => {
+    const pts = trends?.series[0]?.points ?? [];
+    const totalCells = 12 * 7;
+    const recent = pts.slice(-totalCells);
+    const max = Math.max(...recent.map((p) => p.value), 1);
+    const pad = Math.max(0, totalCells - recent.length);
+    return Array.from({ length: 12 }, (_, w) =>
+      Array.from({ length: 7 }, (_, d) => {
+        const cellIdx = w * 7 + d;
+        if (cellIdx < pad) return 0;
+        const pt = recent[cellIdx - pad];
+        return pt ? Math.min(1, pt.value / max) : 0;
+      }),
+    );
+  }, [trends]);
+
+  const handleQuickShare = async () => {
+    if (!clientId || !canWrite) return;
+    try {
+      const created = await trackdockApi.createShare(clientId, null);
+      setShareUrl(`${window.location.origin}/share/${created.token}`);
+      toast.success('Public share link created');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to create share link');
+    }
+  };
+
+  const metricTiles: Array<{
+    key: MetricTabKey;
+    label: string;
+    display: React.ReactNode;
+    delta: number | null;
+    inverted?: boolean;
+  }> =
+    projectType === 'backend'
+      ? [
+          {
+            key: 'visitors',
+            label: t('common.visitors'),
+            display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
+            delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
+          },
+          {
+            key: 'pageviews',
+            label: t('common.events'),
+            display: <NumberTicker value={metrics?.total_events ?? 0} />,
+            delta: computeDeltaPct(metrics?.total_events ?? 0, prev?.total_events),
+          },
+          {
+            key: 'revenue',
+            label: t('common.revenue'),
+            display: <NumberTicker value={Math.round(metrics?.total_revenue ?? 0)} prefix="$" />,
+            delta: computeDeltaPct(metrics?.total_revenue ?? 0, prev?.total_revenue),
+          },
+        ]
+      : [
+          {
+            key: 'visitors',
+            label: t('common.visitors'),
+            display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
+            delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
+          },
+          {
+            key: 'sessions',
+            label: t('common.sessions'),
+            display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
+            delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
+          },
+          {
+            key: 'pageviews',
+            label: projectType === 'app' ? t('overview.screens') : t('common.pageviews'),
+            display: <NumberTicker value={metrics?.pageviews ?? 0} />,
+            delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
+          },
+          {
+            key: 'pages_per_session',
+            label: t('common.pagesPerSession'),
+            display: <NumberTicker value={pagesPerSession} decimals={2} />,
+            delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
+          },
+          {
+            key: 'bounce_rate',
+            label: t('common.bounceRate'),
+            display: <NumberTicker value={Number((metrics?.bounce_rate ?? 0).toFixed(1))} decimals={1} suffix="%" />,
+            delta: computeDeltaPct(metrics?.bounce_rate ?? 0, prev?.bounce_rate),
+            inverted: true,
+          },
+          {
+            key: 'duration',
+            label: t('common.avgDuration'),
+            display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
+            delta: computeDeltaPct(metrics?.avg_session_duration_ms ?? 0, prev?.avg_session_duration_ms),
+          },
+          {
+            key: 'revenue',
+            label: t('common.revenue'),
+            display: <NumberTicker value={Math.round(metrics?.total_revenue ?? 0)} prefix="$" />,
+            delta: computeDeltaPct(metrics?.total_revenue ?? 0, prev?.total_revenue),
+          },
+        ];
+
+  return (
+    <div className="min-h-full">
+      {/* 1. OpenPanel Sticky Toolbar (Range + Interval + Filter + Live Counter + Share) */}
+      <PageStickyHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <SidebarToggle />
+            <Tabs
+              value={range}
+              onValueChange={(v) => onChangeRange(v as TimeRangeKey)}
+              variant="segment"
+            >
+              <TabsList>
+                <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
+                <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
+                <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
+                <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            <OpWidgetTabs
+              value={interval}
+              onChange={setIntervalMode}
+              items={[
+                { value: 'hour', label: t('overview.hourly') },
+                { value: 'day', label: t('overview.daily') },
+              ]}
+            />
+
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              onClick={() => setShowAddFilter((v) => !v)}
+            >
+              <Filter className="size-3.5" />
+              {t('common.filter')}
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('realtime')}
+              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-md border border-border/80 bg-card px-2.5 text-xs font-medium transition-colors hover:bg-muted/60"
+            >
+              <span className="relative flex size-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
+              </span>
+              <span className="font-mono tabular-nums">{t('overview.onlineNow', { count: live.online_visitors })}</span>
+            </button>
+
+            {shareUrl ? (
+              <div className="flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2 text-xs">
+                <a
+                  href={shareUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="max-w-44 truncate font-mono text-[11px] text-blue-400 hover:underline"
+                >
+                  {shareUrl}
+                </a>
+                <CopyButton value={shareUrl} />
+              </div>
+            ) : canWrite ? (
+              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={handleQuickShare}>
+                <Link2 className="size-3.5" />
+                {t('overview.createShareLink')}
+              </Button>
+            ) : null}
+
+            <RefreshButton onRefresh={onRefresh} />
+          </div>
+        </div>
+
+        {/* Inline Filter Picker + Active Filter Chips */}
+        {showAddFilter && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card p-2.5 text-xs">
+            <BeSelect
+              value={draftField}
+              onValueChange={setDraftField}
+              className="w-40"
+              triggerClassName="h-7 font-mono text-xs"
+              options={[
+                { value: 'props.plan', label: 'props.plan' },
+                { value: 'channel', label: 'channel' },
+                { value: 'ai_engine', label: 'ai_engine' },
+                { value: 'country', label: 'country' },
+                { value: 'path', label: 'path' },
+                { value: 'browser', label: 'browser' },
+                { value: 'os', label: 'os' },
+                { value: 'device', label: 'device' },
+                { value: 'utm_source', label: 'utm_source' },
+              ]}
+            />
+            <span className="font-mono text-muted-foreground">is</span>
+            <div className="w-44">
+              <Input
+                size="xs"
+                value={draftValue}
+                onChange={setDraftValue}
+                placeholder="e.g. pro, US, chatgpt..."
+              />
+            </div>
+            <Button
+              size="sm"
+              variant="primary"
+              className="h-7 text-xs"
+              disabled={!draftValue.trim()}
+              onClick={() => {
+                toggleFilter(draftField, draftValue.trim());
+                setDraftValue('');
+                setShowAddFilter(false);
+              }}
+            >
+              {t('common.apply')}
+            </Button>
+          </div>
+        )}
+
+        {filters.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {filters.map((f) => (
+              <button
+                key={`${f.dimension}:${f.value}`}
+                type="button"
+                onClick={() => toggleFilter(f.dimension, f.value)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 font-mono text-[11px] text-blue-400"
+              >
+                <span>
+                  {f.dimension} = {f.value}
+                </span>
+                <X className="size-3" />
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFilters([])}
+              className="cursor-pointer px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              {t('common.clearAll')}
+            </button>
+          </div>
+        )}
+      </PageStickyHeader>
+
+      {/* 2. Exact OpenPanel 6-Column Grid (`grid grid-cols-6 gap-4 p-4`) */}
+      <div className="grid grid-cols-6 gap-4 p-4">
+        {!loading && metrics && metrics.total_events === 0 && filters.length === 0 && clientId && (
+          <div className="col-span-6">
+            <ProjectOnboardingCard
+              clientId={clientId}
+              projectType={projectType}
+              onEventArrived={onRefresh}
+            />
+          </div>
+        )}
+
+        {/* Hero Block: Unified 4×2 Clickable Metric Strip + Full-Width Primary Chart (`col-span-6`) */}
+        <div className="col-span-6 space-y-2.5">
+          <div className="grid grid-cols-2 overflow-hidden rounded-md border border-border/80 bg-card md:grid-cols-4">
+            {metricTiles.map((tile) => {
+              const selected = activeMetric === tile.key;
+              return (
+                <button
+                  key={tile.key}
+                  type="button"
+                  onClick={() => setActiveMetric(tile.key)}
+                  className={cn(
+                    'relative flex cursor-pointer flex-col justify-between border-b border-r border-border/60 px-4 py-3 text-left transition-colors',
+                    selected ? 'bg-muted/45' : 'hover:bg-muted/25',
+                  )}
+                >
+                  {selected && (
+                    <span className="absolute inset-x-0 top-0 h-[2px] bg-blue-500" />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {tile.label}
+                    </span>
+                    <DeltaChip deltaPct={tile.delta} inverted={tile.inverted} />
+                  </div>
+                  <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums">
+                    {tile.display}
+                  </div>
+                </button>
+              );
+            })}
+
+            {/* 8th tile: AI Search (GEO) quick stat linking directly to AI & GEO */}
+            <button
+              type="button"
+              onClick={() => onNavigate('geo')}
+              className="relative flex cursor-pointer flex-col justify-between border-b border-border/60 px-4 py-3 text-left transition-colors hover:bg-muted/25"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                  <Sparkles className="size-3 text-blue-400" />
+                  {t('overview.aiShare')} (GEO)
+                </span>
+                <ArrowRight className="size-3 text-muted-foreground" />
+              </div>
+              <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums">
+                {aiSharePct}%
+              </div>
+            </button>
+          </div>
+
+          {/* Primary Full-Width Area Chart directly beneath the metric strip */}
+          <OpWidget>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">
+                  {metricTiles.find((m) => m.key === activeMetric)?.label}
+                </span>
+                <span>·</span>
+                <span className="font-mono text-[11px]">
+                  {range} / {interval}
+                </span>
+                {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {activeMetric !== 'revenue' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRevenueOverlay((v) => !v)}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors',
+                      showRevenueOverlay
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-400'
+                        : 'border-border text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <DollarSign className="size-3" />
+                    {t('overview.revenueOverlay')}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="p-4">
+              <LineChart
+                series={chartSeries}
+                categories={categories}
+                variant="area"
+                curve="monotone"
+                label={t('nav.overview')}
+                formatValue={(v) =>
+                  activeMetric === 'revenue'
+                    ? `$${Math.round(v).toLocaleString()}`
+                    : Math.round(v).toLocaleString()
+                }
+              />
+            </div>
+          </OpWidget>
+        </div>
+
+        {/* Row 1: OpenPanel-style Sources (9 underline tabs + flush search + VIEWS/SESS. + favicons) + Pages */}
+        <OpWidget className="col-span-6 md:col-span-3">
+          <div className="border-b border-border/80 px-3 pt-1.5">
+            <Tabs
+              value={sourceTab}
+              onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
+              variant="underline"
+            >
+              <TabsList className="w-full gap-0.5 overflow-x-auto border-b-0">
+                <TabsTrigger value="refs" className="px-2 py-2 text-xs">{t('overview.refs')}</TabsTrigger>
+                <TabsTrigger value="urls" className="px-2 py-2 text-xs">{t('overview.urls')}</TabsTrigger>
+                <TabsTrigger value="ai_engines" className="px-2 py-2 text-xs">{t('overview.aiEngines')}</TabsTrigger>
+                <TabsTrigger value="types" className="px-2 py-2 text-xs">{t('overview.types')}</TabsTrigger>
+                <TabsTrigger value="utm_source" className="px-2 py-2 text-xs">{t('overview.utmSource')}</TabsTrigger>
+                <TabsTrigger value="utm_medium" className="px-2 py-2 text-xs">{t('overview.utmMedium')}</TabsTrigger>
+                <TabsTrigger value="utm_campaign" className="px-2 py-2 text-xs">{t('overview.utmCampaign')}</TabsTrigger>
+                <TabsTrigger value="utm_term" className="px-2 py-2 text-xs">{t('overview.utmTerm')}</TabsTrigger>
+                <TabsTrigger value="utm_content" className="px-2 py-2 text-xs">{t('overview.utmContent')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
+          <div className="border-b border-border/70 bg-muted/15 px-2.5 py-1">
+            <Input
+              size="xs"
+              value={sourceSearch}
+              onChange={setSourceSearch}
+              placeholder={t('overview.searchSources')}
+              leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+              classNames={{ field: 'border-0 bg-transparent ring-0' }}
+            />
+          </div>
+          <OpDualRankTable
+            rows={filteredSources}
+            nameHeader={t('overview.col.referrer')}
+            primaryHeader={t('overview.col.views')}
+            secondaryHeader={t('overview.col.sess')}
+            sortBy={sourceSort}
+            onChangeSort={setSourceSort}
+            renderIcon={(r) => (
+              <SourceRowIcon tab={sourceTab} value={r.filterKey} domainHint={r.domainHint} />
+            )}
+            isSelected={(r) => isFiltered(sourceFilterDim, r.filterKey)}
+            onPick={(r) =>
+              toggleFilter(
+                sourceFilterDim,
+                r.filterKey,
+                sourceTab === 'refs' && r.domainHint ? 'contains' : 'eq',
+              )
+            }
+          />
+        </OpWidget>
+
+        <OpWidget className="col-span-6 md:col-span-3">
+          <div className="flex items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
+            <Tabs
+              value={pageTab}
+              onValueChange={(v) => setPageTab(v as typeof pageTab)}
+              variant="underline"
+            >
+              <TabsList className="gap-1 border-b-0">
+                <TabsTrigger value="top" className="px-2 py-2 text-xs">
+                  {projectType === 'app'
+                    ? t('overview.screens')
+                    : projectType === 'backend'
+                      ? t('overview.endpoints')
+                      : t('overview.pages')}
+                </TabsTrigger>
+                {projectType !== 'backend' && (
+                  <>
+                    <TabsTrigger value="entry" className="px-2 py-2 text-xs">{t('overview.entryPages')}</TabsTrigger>
+                    <TabsTrigger value="exit" className="px-2 py-2 text-xs">{t('overview.exitPages')}</TabsTrigger>
+                  </>
+                )}
+              </TabsList>
+            </Tabs>
+            <button
+              type="button"
+              onClick={() => onNavigate(projectType === 'backend' ? 'events' : 'pages')}
+              className="inline-flex cursor-pointer items-center gap-1 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+            >
+              {t('overview.viewAll')} <ArrowRight className="size-3" />
+            </button>
+          </div>
+          <div className="border-b border-border/70 bg-muted/15 px-2.5 py-1">
+            <Input
+              size="xs"
+              value={pageSearch}
+              onChange={setPageSearch}
+              placeholder={t('overview.searchPages')}
+              leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+              classNames={{ field: 'border-0 bg-transparent ring-0' }}
+            />
+          </div>
+          <OpDualRankTable
+            rows={filteredPages}
+            mono
+            nameHeader={t('overview.col.path')}
+            primaryHeader={t('overview.col.views')}
+            secondaryHeader={t('overview.col.sess')}
+            sortBy={pageSort}
+            onChangeSort={setPageSort}
+            renderIcon={() => <PageRowIcon projectDomain={projectDomain} />}
+            isSelected={(r) => isFiltered('path', r.filterKey)}
+            onPick={(r) => toggleFilter('path', r.filterKey)}
+          />
+        </OpWidget>
+
+        {/* Row 2: Top Devices (hidden for Backend API projects) + Top Events */}
+        {projectType !== 'backend' && (
+          <OpWidget className="col-span-6 md:col-span-3">
+            <OpWidgetHead
+              title={t('overview.technology')}
+              icon={<Laptop className="size-3.5" />}
+              actions={
+                <OpWidgetTabs
+                  value={techTab}
+                  onChange={setTechTab}
+                  items={[
+                    { value: 'devices', label: t('overview.devices') },
+                    { value: 'os', label: t('overview.os') },
+                    {
+                      value: 'browsers',
+                      label: projectType === 'app' ? 'App Version' : t('overview.browsers'),
+                    },
+                  ]}
+                />
+              }
+            />
+            <OpWidgetBody>
+              <OpRankList
+                rows={tech}
+                renderIcon={(k) => <TechRowIcon kind={techTab} value={k} />}
+                isSelected={(k) =>
+                  isFiltered(
+                    techTab === 'os'
+                      ? 'os'
+                      : techTab === 'browsers'
+                        ? projectType === 'app'
+                          ? 'props.app_version'
+                          : 'browser'
+                        : 'device',
+                    k,
+                  )
+                }
+                onPick={(k) =>
+                  toggleFilter(
+                    techTab === 'os'
+                      ? 'os'
+                      : techTab === 'browsers'
+                        ? projectType === 'app'
+                          ? 'props.app_version'
+                          : 'browser'
+                        : 'device',
+                    k,
+                  )
+                }
+              />
+            </OpWidgetBody>
+          </OpWidget>
+        )}
+
+        <OpWidget className={projectType === 'backend' ? 'col-span-6' : 'col-span-6 md:col-span-3'}>
+          <OpWidgetHead
+            title={t('overview.topEvents')}
+            icon={<Zap className="size-3.5" />}
+            actions={
+              <button
+                type="button"
+                onClick={() => onNavigate('events')}
+                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+              >
+                {t('overview.viewAll')} <ArrowRight className="size-3" />
+              </button>
+            }
+          />
+          <OpWidgetBody>
+            <OpRankList
+              rows={businessEvents}
+              mono
+              renderIcon={(k) => <EventRowIcon name={k} />}
+              isSelected={(k) => isFiltered('name', k)}
+              onPick={(k) => toggleFilter('name', k)}
+            />
+          </OpWidgetBody>
+        </OpWidget>
+
+        {/* Row 3: Top Geography (col-span-3) + Acquisition Mix Donut (col-span-3) */}
+        <OpWidget className="col-span-6 md:col-span-3">
+          <OpWidgetHead
+            title={t('overview.geography')}
+            icon={<Globe className="size-3.5" />}
+            actions={
+              <OpWidgetTabs
+                value={geoTab}
+                onChange={setGeoTab}
+                items={[
+                  { value: 'countries', label: t('overview.countries') },
+                  { value: 'regions', label: t('overview.regions') },
+                  { value: 'cities', label: t('overview.cities') },
+                ]}
+              />
+            }
+          />
+          <OpWidgetBody>
+            <OpRankList
+              rows={geos}
+              renderIcon={(k) => <GeoRowIcon kind={geoTab} value={k} />}
+              isSelected={(k) =>
+                isFiltered(
+                  geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city',
+                  k,
+                )
+              }
+              onPick={(k) =>
+                toggleFilter(
+                  geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city',
+                  k,
+                )
+              }
+            />
+          </OpWidgetBody>
+        </OpWidget>
+
+        <OpWidget className="col-span-6 md:col-span-3">
+          <OpWidgetHead
+            title={t('overview.channelMix')}
+          />
+          <OpWidgetBody>
+            {channels.length > 0 ? (
+              <DonutChart
+                segments={channels.map((c, i) => ({
+                  id: c.key,
+                  name: c.key,
+                  color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#cbd5e1'][i % 5],
+                  value: Math.max(1, Math.round(c.value)),
+                }))}
+                onSelect={(id) => toggleFilter('channel', id)}
+                formatValue={(v) => v.toLocaleString()}
+                label={t('overview.channelMix')}
+              >
+                <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
+                  <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
+                    <DonutChartCenter totalLabel={t('common.visitors')} />
+                  </DonutChartPlot>
+                  <DonutChartLegend />
+                </div>
+              </DonutChart>
+            ) : (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                {t('common.noData')}
+              </div>
+            )}
+          </OpWidgetBody>
+        </OpWidget>
+
+        {/* Row 4: Full-Width Weekly Activity & Live 30m Pulse (`col-span-6`) */}
+        <OpWidget className="col-span-6">
+          <OpWidgetHead
+            title={t('overview.activityHeatmap')}
+            icon={<Radio className="size-3.5" />}
+            actions={
+              <div className="flex items-center gap-3">
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {t('realtime.totalEvents', { count: live.per_minute.reduce((a, b) => a + b, 0) })} / 30m
+                </span>
+                <div className="w-36">
+                  <Sparkline
+                    data={live.per_minute.length >= 2 ? live.per_minute : [0, 0]}
+                    label={t('overview.activityHeatmap')}
+                    variant="area"
+                    curve="step"
+                    color="#3b82f6"
+                    height={24}
+                  />
+                </div>
+              </div>
+            }
+          />
+          <OpWidgetBody className="flex items-center justify-between overflow-x-auto">
+            <HeatCalendar
+              weeks={12}
+              values={heatValues}
+              maxCount={Math.max(...(trends?.series[0]?.points ?? []).map((p) => Math.round(p.value)), 1)}
+              unit={t('common.visitors')}
+              color="#3b82f6"
+            />
+          </OpWidgetBody>
+        </OpWidget>
+      </div>
+    </div>
+  );
+}
+
+function OpDualRankTable({
+  rows,
+  mono,
+  nameHeader,
+  primaryHeader,
+  secondaryHeader,
+  sortBy,
+  onChangeSort,
+  renderIcon,
+  isSelected,
+  onPick,
+}: {
+  rows: DualRankRow[];
+  mono?: boolean;
+  nameHeader: string;
+  primaryHeader: string;
+  secondaryHeader: string;
+  sortBy: 'views' | 'secondary';
+  onChangeSort: (next: 'views' | 'secondary') => void;
+  renderIcon: (row: DualRankRow) => React.ReactNode;
+  isSelected: (row: DualRankRow) => boolean;
+  onPick: (row: DualRankRow) => void;
+}) {
+  const t = useT();
+  const maxVal = Math.max(
+    ...rows.map((r) => (sortBy === 'secondary' ? r.secondary : r.views)),
+    1,
+  );
+
+  return (
+    <div className="flex flex-1 flex-col">
+      {/* OpenPanel-style 3-column sortable header strip */}
+      <div className="grid grid-cols-[1fr_64px_64px] items-center border-b border-border/70 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <span className="truncate">{nameHeader}</span>
+        <button
+          type="button"
+          onClick={() => onChangeSort('views')}
+          className={cn(
+            'inline-flex cursor-pointer items-center justify-end gap-0.5 transition-colors hover:text-foreground',
+            sortBy === 'views' && 'text-foreground',
+          )}
+        >
+          <span>{primaryHeader}</span>
+          <ChevronDown className={cn('size-3', sortBy === 'views' ? 'opacity-100' : 'opacity-40')} />
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeSort('secondary')}
+          className={cn(
+            'inline-flex cursor-pointer items-center justify-end gap-0.5 transition-colors hover:text-foreground',
+            sortBy === 'secondary' && 'text-foreground',
+          )}
+        >
+          <span>{secondaryHeader}</span>
+          <ChevronDown className={cn('size-3', sortBy === 'secondary' ? 'opacity-100' : 'opacity-40')} />
+        </button>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="py-10 text-center text-xs text-muted-foreground">
+          {t('overview.noMatchingRows')}
+        </div>
+      ) : (
+        <div className="divide-y divide-border/40">
+          {rows.slice(0, 9).map((row) => {
+            const active = isSelected(row);
+            const metric = sortBy === 'secondary' ? row.secondary : row.views;
+            const barWidth = Math.max(2, Math.round((metric / maxVal) * 100));
+            return (
+              <button
+                key={row.key}
+                type="button"
+                onClick={() => onPick(row)}
+                className={cn(
+                  'group relative grid w-full cursor-pointer grid-cols-[1fr_64px_64px] items-center px-3.5 py-2 text-left text-xs transition-colors',
+                  active ? 'bg-blue-500/15' : 'hover:bg-muted/35',
+                )}
+              >
+                <div
+                  className={cn(
+                    'pointer-events-none absolute inset-y-0.5 left-0 rounded-r transition-all',
+                    active ? 'bg-blue-500/20' : 'bg-muted/45',
+                  )}
+                  style={{ width: `${barWidth}%` }}
+                />
+                <span className="relative z-10 flex min-w-0 items-center gap-2.5 pr-2">
+                  {renderIcon(row)}
+                  <span className={cn('truncate font-medium text-foreground', mono && 'font-mono text-[11.5px]')}>
+                    {row.label}
+                  </span>
+                </span>
+                <span className="relative z-10 text-right font-mono text-xs font-medium text-foreground tabular-nums">
+                  {row.views.toLocaleString()}
+                </span>
+                <span className="relative z-10 text-right font-mono text-xs text-muted-foreground tabular-nums">
+                  {row.secondary.toLocaleString()}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OpRankList({
+  rows,
+  mono,
+  renderIcon,
+  isSelected,
+  onPick,
+}: {
+  rows: BreakdownRowDto[];
+  mono?: boolean;
+  renderIcon?: (key: string) => React.ReactNode;
+  isSelected: (key: string) => boolean;
+  onPick: (key: string) => void;
+}) {
+  const t = useT();
+  if (rows.length === 0) {
+    return (
+      <div className="py-8 text-center text-xs text-muted-foreground">
+        {t('overview.noMatchingRows')}
+      </div>
+    );
+  }
+  const total = rows.reduce((acc, r) => acc + r.value, 0) || 1;
+  const max = rows[0]?.value || 1;
+
+  return (
+    <div className="space-y-1">
+      {rows.slice(0, 8).map((row) => {
+        const active = isSelected(row.key);
+        const pct = Math.round((row.value / total) * 100);
+        const barWidth = Math.max(3, Math.round((row.value / max) * 100));
+        return (
+          <button
+            key={row.key}
+            type="button"
+            onClick={() => onPick(row.key)}
+            className={cn(
+              'group relative flex w-full cursor-pointer items-center justify-between overflow-hidden rounded px-2.5 py-1.5 text-left text-xs transition-colors',
+              active
+                ? 'bg-blue-500/15 ring-1 ring-blue-500/50'
+                : 'hover:bg-muted/40',
+            )}
+          >
+            <div
+              className={cn(
+                'pointer-events-none absolute inset-y-0 left-0 rounded-r transition-all',
+                active ? 'bg-blue-500/20' : 'bg-muted/60',
+              )}
+              style={{ width: `${barWidth}%` }}
+            />
+            <span className="relative z-10 flex min-w-0 items-center gap-2 pr-3">
+              {renderIcon?.(row.key)}
+              <span className={cn('truncate font-medium', mono && 'font-mono')}>
+                {row.key}
+              </span>
+            </span>
+            <span className="relative z-10 flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums">
+              <span className="font-medium text-foreground">
+                {Math.round(row.value).toLocaleString()}
+              </span>
+              <span className="w-8 text-right text-muted-foreground">{pct}%</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}

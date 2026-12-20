@@ -1,0 +1,1608 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use trackdock_api::{build_router, AppState};
+use trackdock_core::{MetadataStore, TrackdockConfig};
+use trackdock_store_sqlite::SqliteStore;
+use trackdock_worker::ShardedIngestDispatcher;
+use uuid::Uuid;
+
+async fn setup_app_with_auth(require_auth: bool) -> (axum::Router, String, Uuid) {
+    let store = Arc::new(
+        SqliteStore::open_in_memory()
+            .await
+            .expect("sqlite in-memory"),
+    );
+    let client = store
+        .ensure_default_project()
+        .await
+        .expect("default project");
+
+    let config = TrackdockConfig::from_lookup(|k| {
+        if !require_auth && k == "TRACKDOCK_REQUIRE_AUTH" {
+            Some("false".to_string())
+        } else {
+            None
+        }
+    })
+    .expect("default l0 config");
+
+    let dispatcher = ShardedIngestDispatcher::spawn_with_meta(
+        store.clone(),
+        Some(store.clone()),
+        2,
+        1024,
+        100,
+        Duration::from_millis(25),
+    );
+
+    let cache = trackdock_api::cache::build_cache(&config.cache);
+    let realtime =
+        trackdock_api::realtime::build_realtime_broker(&config.queue, &dispatcher).await;
+
+    let auth_secret = trackdock_api::resolve_or_create_auth_secret(&(store.clone() as Arc<dyn MetadataStore>))
+        .await
+        .expect("auth secret");
+
+    let router = build_router(AppState {
+        config: Arc::new(config),
+        meta: store.clone(),
+        events: store,
+        dispatcher,
+        geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        cache,
+        realtime,
+        auth_secret,
+    });
+
+    (router, client.client_id, client.project_id)
+}
+
+async fn setup_app() -> (axum::Router, String, Uuid) {
+    setup_app_with_auth(false).await
+}
+
+async fn send_json(
+    router: &axum::Router,
+    method: Method,
+    uri: &str,
+    client_id: &str,
+    content_type: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("trackdock-client-id", client_id);
+    if !content_type.is_empty() {
+        builder = builder.header(header::CONTENT_TYPE, content_type);
+    }
+    let body_bytes = match body {
+        Some(v) => serde_json::to_vec(&v).unwrap(),
+        None => Vec::new(),
+    };
+    let req = builder.body(Body::from(body_bytes)).unwrap();
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+    };
+    (status, parsed)
+}
+
+#[tokio::test]
+async fn end_to_end_ingest_sessions_queries_export_and_gdpr() {
+    let (app, cid, _pid) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let t0 = now_ms - 180_000;
+    let t1 = now_ms - 60_000;
+    let t2 = now_ms - 30_000;
+
+    // 1. Send zero-preflight text/plain batch simulating browser sendBeacon:
+    // anonymous screen_view -> identify -> signup -> increment counter
+    let batch = json!([
+        {
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "deviceId": "synth_dev_alpha",
+                "path": "/pricing",
+                "referrer": "https://chatgpt.com/",
+                "timestamp": t0,
+                "properties": { "plan": "pro", "seats": 5 }
+            }
+        },
+        {
+            "type": "identify",
+            "payload": {
+                "deviceId": "synth_dev_alpha",
+                "profileId": "synth_user_alpha",
+                "email": "alpha@example.test",
+                "timestamp": t1,
+                "properties": { "tier": "pro" }
+            }
+        },
+        {
+            "type": "track",
+            "payload": {
+                "name": "signup",
+                "deviceId": "synth_dev_alpha",
+                "profileId": "synth_user_alpha",
+                "path": "/signup",
+                "timestamp": t2,
+                "properties": { "plan": "pro", "seats": 5 }
+            }
+        },
+        {
+            "type": "increment",
+            "payload": {
+                "profileId": "synth_user_alpha",
+                "property": "logins",
+                "value": 3,
+                "timestamp": t2
+            }
+        }
+    ]);
+
+    let (status, body) = send_json(&app, Method::POST, "/track", &cid, "text/plain", Some(batch)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "body={body}");
+    assert_eq!(body["accepted"], 4);
+
+    // Wait for sharded worker flush
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let range = json!({
+        "start_ms": t0 - 60_000,
+        "end_ms": now_ms + 60_000,
+        "timezone": "UTC"
+    });
+
+    // 2. Metrics with JSON property filter + stitched 30m session duration
+    let (status, metrics) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": Uuid::nil(),
+            "range": range,
+            "filters": [
+                { "field": { "kind": "prop", "name": "plan" }, "op": "eq", "value": "pro" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "metrics={metrics}");
+    assert_eq!(metrics["total_events"], 2);
+    assert_eq!(
+        metrics["unique_visitors"], 1,
+        "anonymous + identified visitor must count as 1 unique visitor: {metrics}"
+    );
+    assert_eq!(metrics["total_sessions"], 1);
+    assert!(
+        metrics["avg_session_duration_ms"].as_f64().unwrap() >= 149_000.0,
+        "expected stitched session duration ~150s, got {metrics}"
+    );
+
+    // 3. Funnel query (screen_view -> signup within 10 minutes)
+    let (status, funnel) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/funnel",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": Uuid::nil(),
+            "range": range,
+            "steps": [
+                { "label": "View Pricing", "event_name": "screen_view", "filters": [] },
+                { "label": "Signed Up", "event_name": "signup", "filters": [] }
+            ],
+            "window_seconds": 600,
+            "order": "loose"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "funnel={funnel}");
+    assert_eq!(funnel["steps"][0]["users"], 1);
+    assert_eq!(
+        funnel["steps"][1]["users"], 1,
+        "anonymous screen_view should stitch via identity_map to identified signup: {funnel}"
+    );
+    assert!((funnel["steps"][1]["conversion_rate"].as_f64().unwrap() - 100.0).abs() < 0.01);
+
+    // 4. Retention query
+    let (status, ret) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/retention",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": Uuid::nil(),
+            "range": range,
+            "start_event": { "label": "View", "event_name": "screen_view", "filters": [] },
+            "return_event": { "label": "Signup", "event_name": "signup", "filters": [] },
+            "period": "day",
+            "periods": 3
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "retention={ret}");
+    assert!(!ret["cohorts"].as_array().unwrap().is_empty());
+
+    // 5. Profile timeline stitches anonymous history & returns counter
+    let (status, timeline) = send_json(
+        &app,
+        Method::GET,
+        "/v1/query/profiles/synth_user_alpha/timeline?include_anonymous=true&limit=20",
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "timeline={timeline}");
+    assert_eq!(timeline["events"].as_array().unwrap().len(), 2);
+    assert_eq!(timeline["counters"][0][0], "logins");
+    assert_eq!(timeline["counters"][0][1], 3.0);
+
+    // 6. Export NDJSON
+    let export_uri = format!(
+        "/v1/export/events?start_ms={}&end_ms={}&limit=10",
+        t0 - 60_000,
+        now_ms + 60_000
+    );
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(&export_uri)
+        .header("trackdock-client-id", &cid)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ct.starts_with("application/x-ndjson"));
+    let ndjson_text = String::from_utf8(
+        resp.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+    .unwrap();
+    let lines: Vec<&str> = ndjson_text.lines().collect();
+    assert_eq!(lines.len(), 2);
+    for line in lines {
+        let parsed: Value = serde_json::from_str(line).expect("valid json line");
+        assert!(parsed["event_id"].is_string());
+    }
+
+    // 7. GDPR Delete Profile wipes both identified and aliased device events
+    let (status, del) = send_json(
+        &app,
+        Method::DELETE,
+        "/v1/profiles/synth_user_alpha",
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "del={del}");
+    assert_eq!(del["deleted_events"], 2);
+
+    let (status, after_timeline) = send_json(
+        &app,
+        Method::GET,
+        "/v1/query/profiles/synth_user_alpha/timeline",
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after_timeline["events"].as_array().unwrap().len(), 0);
+    assert_eq!(after_timeline["counters"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn geo_crawler_ingest_and_summary_endpoint() {
+    let (app, cid, _pid) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let payload = json!({
+        "hits": [
+            {
+                "path": "/docs/quickstart",
+                "status_code": 200,
+                "latency_ms": 42,
+                "user_agent": "Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)",
+                "timestamp": now_ms - 10_000
+            },
+            {
+                "path": "/pricing",
+                "status_code": 503,
+                "latency_ms": 180,
+                "user_agent": "Mozilla/5.0 (compatible; PerplexityBot/1.0)",
+                "timestamp": now_ms - 5_000
+            },
+            {
+                "path": "/ignored-human",
+                "status_code": 200,
+                "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0"
+            }
+        ]
+    });
+
+    let (status, ingest_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/ingest/crawlers",
+        &cid,
+        "application/json",
+        Some(payload),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "res={ingest_res}");
+    assert_eq!(ingest_res["accepted"], 2);
+    assert_eq!(ingest_res["ignored"], 1);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let (status, summary) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/crawlers/summary",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": {
+                "start_ms": now_ms - 60_000,
+                "end_ms": now_ms + 60_000,
+                "timezone": "UTC"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "summary={summary}");
+    assert_eq!(summary["total_hits"], 2);
+    assert_eq!(summary["error_hits"], 1);
+    assert_eq!(summary["by_bot"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn dashboards_and_custom_charts_crud_enforces_ownership() {
+    let (app, cid, _pid) = setup_app().await;
+
+    // Create dashboard
+    let (status, dash) = send_json(
+        &app,
+        Method::POST,
+        "/v1/dashboards",
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "Growth Executive",
+            "description": "Synthetic KPIs and GEO funnels"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "dash={dash}");
+    let dash_id = dash["id"].as_str().unwrap().to_string();
+
+    // Create chart under owned dashboard
+    let (status, chart) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/dashboards/{dash_id}/charts"),
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "AI Referrals Trend",
+            "chart_type": "linear",
+            "query_spec": { "bucket": "day", "breakdown": "ai_engine" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "chart={chart}");
+    let chart_id = chart["id"].as_str().unwrap().to_string();
+
+    // Reject unsupported chart_type with 400 Bad Request
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/dashboards/{dash_id}/charts"),
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "Invalid Chart Type",
+            "chart_type": "sparkle",
+            "query_spec": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Reject chart creation against unknown/unowned dashboard
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/dashboards/{}/charts", Uuid::now_v7()),
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "Orphan Chart",
+            "chart_type": "bar",
+            "query_spec": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // List dashboards returns nested charts
+    let (status, listed) = send_json(&app, Method::GET, "/v1/dashboards", &cid, "", None).await;
+    assert_eq!(status, StatusCode::OK, "listed={listed}");
+    let dashboards = listed["dashboards"].as_array().unwrap();
+    let created_entry = dashboards
+        .iter()
+        .find(|d| d["id"].as_str() == Some(dash_id.as_str()))
+        .expect("dashboard in list");
+    assert_eq!(created_entry["charts"].as_array().unwrap().len(), 1);
+    assert_eq!(created_entry["charts"][0]["id"], chart_id);
+
+    // Update chart in place via PATCH /v1/charts/{id}
+    let (status, updated_chart) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/charts/{chart_id}"),
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "AI Referrals Trend v2",
+            "chart_type": "bar",
+            "query_spec": { "bucket": "day", "breakdown": "channel" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "updated={updated_chart}");
+    assert_eq!(updated_chart["name"], "AI Referrals Trend v2");
+    assert_eq!(updated_chart["chart_type"], "bar");
+
+    // Delete chart -> 204, second delete -> 404
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/v1/charts/{chart_id}"),
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/v1/charts/{chart_id}"),
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn openpanel_parity_projects_clients_shares_alerts_webhooks_replay_ai_and_mcp() {
+    let (app, cid, _pid) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    // 1. Projects & Clients CRUD + ClientMode & Secret enforcement
+    let (status, proj_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &cid,
+        "application/json",
+        Some(json!({ "name": "Second App", "domain": "second.example.test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "proj={proj_res}");
+
+    let (status, write_client_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &cid,
+        "application/json",
+        Some(json!({ "name": "Browser Write Key", "mode": "write" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "client={write_client_res}");
+    let write_cid = write_client_res["client"]["client_id"].as_str().unwrap().to_string();
+
+    // Write-only client must be rejected on read query endpoints
+    let (status, _) = send_json(&app, Method::GET, "/v1/query/live", &write_cid, "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Read client with secret requires trackdock-client-secret header
+    let (status, read_client_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &cid,
+        "application/json",
+        Some(json!({ "name": "BI Read Key", "mode": "read" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let read_cid = read_client_res["client"]["client_id"].as_str().unwrap().to_string();
+    let read_sec = read_client_res["client_secret"].as_str().unwrap().to_string();
+    let (status, _) = send_json(&app, Method::GET, "/v1/query/live", &read_cid, "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/v1/query/live")
+        .header("trackdock-client-id", &read_cid)
+        .header("trackdock-client-secret", &read_sec)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 2. Real-time Alert CRUD + Live Trigger on Stripe Webhook + Test-Fire
+    let (status, alert) = send_json(
+        &app,
+        Method::POST,
+        "/v1/alerts",
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "Enterprise Paid",
+            "kind": "event_realtime",
+            "condition_spec": { "event_name": "$revenue", "min_revenue": 50.0 },
+            "channels_spec": [{ "type": "webhook", "url": "https://hooks.example.test/rev" }],
+            "cooldown_seconds": 60
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "alert={alert}");
+    let alert_id = alert["id"].as_str().unwrap().to_string();
+
+    let (status, wh_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/webhooks/stripe",
+        &write_cid,
+        "application/json",
+        Some(json!({
+            "id": "evt_synth_live_1",
+            "type": "checkout.session.completed",
+            "created": now_ms / 1000,
+            "data": {
+                "object": {
+                    "id": "cs_synth_1",
+                    "amount_total": 9900,
+                    "currency": "usd",
+                    "metadata": { "profileId": "synth_payer_1", "plan": "enterprise" }
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "wh={wh_res}");
+
+    // Track $ai_generation event too
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &write_cid,
+        "text/plain",
+        Some(json!({
+            "type": "track",
+            "payload": {
+                "name": "$ai_generation",
+                "deviceId": "synth_ai_dev",
+                "profileId": "synth_payer_1",
+                "timestamp": now_ms - 5_000,
+                "properties": {
+                    "model": "claude-3.7-sonnet",
+                    "provider": "anthropic",
+                    "input_tokens": 800,
+                    "output_tokens": 250,
+                    "cost_usd": 0.0062,
+                    "latency_ms": 910
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Verify alert was automatically triggered by the $revenue webhook event
+    let (status, alerts_list) = send_json(&app, Method::GET, "/v1/alerts", &cid, "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !alerts_list["deliveries"].as_array().unwrap().is_empty(),
+        "expected realtime alert delivery, got {alerts_list}"
+    );
+
+    let (status, test_del) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/alerts/{alert_id}/test"),
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "test_del={test_del}");
+    assert_eq!(test_del["status"], "test");
+
+    // 3. AI Observability endpoint
+    let (status, ai_obs) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/ai",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000 }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "ai={ai_obs}");
+    assert_eq!(ai_obs["total_calls"], 1);
+    assert_eq!(ai_obs["by_model"][0]["model"], "claude-3.7-sonnet");
+
+    // 4. Session Replay ingest & query
+    let (status, rep_in) = send_json(
+        &app,
+        Method::POST,
+        "/v1/ingest/replay",
+        &write_cid,
+        "application/json",
+        Some(json!({
+            "session_id": "sess_rep_1",
+            "profile_id": "synth_payer_1",
+            "seq": 0,
+            "started_at_ms": now_ms - 15_000,
+            "ended_at_ms": now_ms - 2_000,
+            "events": [{ "type": 2, "data": { "node": "dom_snapshot" } }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "rep={rep_in}");
+
+    let (status, segs) = send_json(
+        &app,
+        Method::GET,
+        "/v1/query/replays/sess_rep_1",
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(segs.as_array().unwrap().len(), 1);
+
+    // 5. Public Share Link (password protected)
+    let (status, share) = send_json(
+        &app,
+        Method::POST,
+        "/v1/shares",
+        &cid,
+        "application/json",
+        Some(json!({ "password": "synth-share-pass", "expires_in_hours": 24 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "share={share}");
+    let token = share["token"].as_str().unwrap().to_string();
+
+    // Missing password -> 401
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(&format!("/v1/public/share/{token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // Valid password -> 200 with metrics
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(&format!("/v1/public/share/{token}"))
+        .header("x-share-password", "synth-share-pass")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // 6. Streamable HTTP MCP Server (`tools/list` + `tools/call`)
+    let (status, mcp_list) = send_json(
+        &app,
+        Method::POST,
+        "/v1/mcp",
+        &cid,
+        "application/json",
+        Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(mcp_list["result"]["tools"].as_array().unwrap().len() >= 8);
+
+    let (status, mcp_call) = send_json(
+        &app,
+        Method::POST,
+        "/v1/mcp",
+        &cid,
+        "application/json",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "query_metrics", "arguments": { "hours": 24 } }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "mcp={mcp_call}");
+    let text = mcp_call["result"]["content"][0]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    assert!((parsed["total_revenue"].as_f64().unwrap() - 99.0).abs() < 0.01);
+
+    // 7. Local Owner Auth (register once -> login -> status)
+    let (status, reg) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        &cid,
+        "application/json",
+        Some(json!({
+            "email": "admin@example.test",
+            "name": "Local Owner",
+            "password": "synthetic-password-123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "reg={reg}");
+    assert!(reg["token"].is_string());
+
+    let (status, login) = send_json(
+        &app,
+        Method::POST,
+        "/v1/auth/login",
+        &cid,
+        "application/json",
+        Some(json!({
+            "email": "admin@example.test",
+            "password": "synthetic-password-123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login={login}");
+    let owner_token = login["token"].as_str().unwrap().to_string();
+
+    // 8. CSV export (authenticated with Owner Bearer token after owner account exists)
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(&format!(
+            "/v1/export/events?start_ms={}&end_ms={}&format=csv",
+            now_ms - 60_000,
+            now_ms + 60_000
+        ))
+        .header("trackdock-client-id", &cid)
+        .header("authorization", format!("Bearer {owner_token}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let csv = String::from_utf8(
+        resp.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+    .unwrap();
+    assert!(csv.starts_with("event_id,created_at_ms,name,"));
+    assert!(csv.lines().count() >= 3);
+}
+
+async fn send_authed_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    client_id: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(tok) = bearer {
+        builder = builder.header("authorization", format!("Bearer {tok}"));
+    }
+    if let Some(cid) = client_id {
+        builder = builder.header("trackdock-client-id", cid);
+    }
+    let req = if let Some(b) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&b).unwrap()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn default_config_enforces_auth_before_first_owner_setup() {
+    // Use real default config (no env overrides) -> must lock dashboard before any user registers.
+    let (app, default_cid, _default_pid) = setup_app_with_auth(true).await;
+
+    let (status, auth_status) =
+        send_authed_json(&app, Method::GET, "/v1/auth/status", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(auth_status["require_auth"], json!(true));
+    assert_eq!(auth_status["has_owner"], json!(false));
+    assert_eq!(auth_status["authenticated"], json!(false));
+    assert_eq!(auth_status["orgs"].as_array().unwrap().len(), 0);
+
+    let (status, boot) =
+        send_authed_json(&app, Method::GET, "/v1/bootstrap", None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(boot["auth_required"], json!(true));
+    assert_eq!(boot["has_owner"], json!(false));
+    assert!(boot["default_client_id"].is_null());
+
+    // Unauthenticated dashboard & analytics endpoints must be blocked before first owner setup.
+    let (status, _) =
+        send_authed_json(&app, Method::GET, "/v1/projects", None, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_authed_json(
+        &app,
+        Method::GET,
+        "/v1/query/live",
+        None,
+        Some(&default_cid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Public SDK ingestion remains open via client_id.
+    let (status, _) = send_authed_json(
+        &app,
+        Method::POST,
+        "/track",
+        None,
+        Some(&default_cid),
+        Some(json!({ "type": "track", "payload": { "name": "screen_view", "path": "/" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // Registering the first Owner account unlocks the workspace immediately.
+    let (status, reg) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        None,
+        Some(json!({
+            "email": "first-owner@example.test",
+            "name": "First Owner",
+            "password": "synthetic-owner-pass",
+            "org_name": "Primary Workspace"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "reg={reg}");
+    let token = reg["token"].as_str().unwrap().to_string();
+
+    let (status, projects) =
+        send_authed_json(&app, Method::GET, "/v1/projects", Some(&token), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let proj_list = projects["projects"].as_array().unwrap();
+    assert!(!proj_list.is_empty());
+    assert!(!proj_list[0]["slug"].as_str().unwrap_or_default().is_empty());
+
+    // OpenPanel-style project slug generation: clean first, random suffix only on collision.
+    let (status, p1) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        Some(&token),
+        None,
+        Some(json!({ "name": "Web App", "domain": "app.example.test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "p1={p1}");
+    assert_eq!(p1["project"]["slug"], json!("web-app"));
+
+    let (status, p2) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        Some(&token),
+        None,
+        Some(json!({ "name": "Web App", "domain": "app2.example.test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "p2={p2}");
+    let p2_slug = p2["project"]["slug"].as_str().unwrap();
+    assert!(p2_slug.starts_with("web-app-") && p2_slug != "web-app", "p2_slug={p2_slug}");
+}
+
+#[tokio::test]
+async fn multi_tenancy_org_isolation_invitations_and_rbac() {
+    let (app, default_cid, default_pid) = setup_app_with_auth(true).await;
+
+    // 1. First user registers -> claims bootstrapped default org as owner
+    let (status, reg_a) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        None,
+        Some(json!({
+            "email": "alice@tenant-a.test",
+            "name": "Alice Owner",
+            "password": "synthetic-password-a",
+            "org_name": "Tenant A Corp"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "reg_a={reg_a}");
+    let token_a = reg_a["token"].as_str().unwrap().to_string();
+    let org_a_id = reg_a["orgs"][0]["org"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reg_a["orgs"][0]["org"]["name"], "Tenant A Corp");
+    assert_eq!(reg_a["orgs"][0]["role"], "owner");
+
+    // 2. Once a user exists, anonymous reads to /v1/projects and /v1/query/live are blocked,
+    //    while public SDK ingestion (/track) continues to work without a user session!
+    let (status, _) =
+        send_authed_json(&app, Method::GET, "/v1/projects", None, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_authed_json(
+        &app,
+        Method::GET,
+        "/v1/query/live",
+        None,
+        Some(&default_cid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_authed_json(
+        &app,
+        Method::POST,
+        "/track",
+        None,
+        Some(&default_cid),
+        Some(json!({ "type": "track", "payload": { "name": "screen_view", "properties": { "path": "/" } } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // 3. Second user registers independently -> gets their own isolated organization & project
+    let (status, reg_b) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        None,
+        Some(json!({
+            "email": "bob@tenant-b.test",
+            "name": "Bob Owner",
+            "password": "synthetic-password-b",
+            "org_name": "Tenant B Labs"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "reg_b={reg_b}");
+    let token_b = reg_b["token"].as_str().unwrap().to_string();
+    let org_b_id = reg_b["orgs"][0]["org"]["id"].as_str().unwrap().to_string();
+    assert_ne!(org_a_id, org_b_id);
+
+    // 4. Cross-tenant isolation: Bob only sees Org B projects and CANNOT read Org A data
+    let (status, projs_b) =
+        send_authed_json(&app, Method::GET, "/v1/projects", Some(&token_b), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let b_list = projs_b["projects"].as_array().unwrap();
+    assert_eq!(b_list.len(), 1);
+    assert_eq!(b_list[0]["org_id"], org_b_id);
+    assert_ne!(b_list[0]["id"].as_str().unwrap(), default_pid.to_string());
+
+    // Bob trying to query Alice's project using Alice's client_id must be rejected!
+    let (status, _) = send_authed_json(
+        &app,
+        Method::GET,
+        "/v1/query/live",
+        Some(&token_b),
+        Some(&default_cid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Bob trying to inspect Alice's org members must be rejected!
+    let (status, _) = send_authed_json(
+        &app,
+        Method::GET,
+        &format!("/v1/orgs/{org_a_id}/members"),
+        Some(&token_b),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 5. Organization Invitations + RBAC progression (read -> write -> admin)
+    let (status, invite) = send_authed_json(
+        &app,
+        Method::POST,
+        &format!("/v1/orgs/{org_a_id}/invites"),
+        Some(&token_a),
+        None,
+        Some(json!({ "email": "carol@tenant-a.test", "role": "read" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "invite={invite}");
+    let invite_token = invite["token"].as_str().unwrap().to_string();
+
+    // Public invite preview works without auth
+    let (status, preview) = send_authed_json(
+        &app,
+        Method::GET,
+        &format!("/v1/invites/{invite_token}"),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["org_name"], "Tenant A Corp");
+    assert_eq!(preview["role"], "read");
+    assert_eq!(preview["accepted"], false);
+
+    // Carol registers via invite token -> joins Tenant A as `read`
+    let (status, reg_c) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/auth/register",
+        None,
+        None,
+        Some(json!({
+            "email": "carol@tenant-a.test",
+            "name": "Carol Viewer",
+            "password": "synthetic-password-c",
+            "invite_token": invite_token
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "reg_c={reg_c}");
+    let token_c = reg_c["token"].as_str().unwrap().to_string();
+    let user_c_id = reg_c["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reg_c["orgs"][0]["org"]["id"], org_a_id);
+    assert_eq!(reg_c["orgs"][0]["role"], "read");
+
+    // Carol (`read`) CAN query Tenant A analytics
+    let (status, _) = send_authed_json(
+        &app,
+        Method::GET,
+        "/v1/query/live",
+        Some(&token_c),
+        Some(&default_cid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Carol (`read`) CANNOT create dashboards or projects
+    let (status, _) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/dashboards",
+        Some(&token_c),
+        Some(&default_cid),
+        Some(json!({ "name": "Blocked Board" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        Some(&token_c),
+        None,
+        Some(json!({ "org_id": org_a_id, "name": "Blocked Project" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Alice promotes Carol to `write` -> Carol CAN create dashboards, still CANNOT create projects
+    let (status, _) = send_authed_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/orgs/{org_a_id}/members/{user_c_id}"),
+        Some(&token_a),
+        None,
+        Some(json!({ "role": "write" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/dashboards",
+        Some(&token_c),
+        Some(&default_cid),
+        Some(json!({ "name": "Carol Analytics Board" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        Some(&token_c),
+        None,
+        Some(json!({ "org_id": org_a_id, "name": "Still Blocked Project" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Alice promotes Carol to `admin` -> Carol CAN create projects in Tenant A
+    let (status, _) = send_authed_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/orgs/{org_a_id}/members/{user_c_id}"),
+        Some(&token_a),
+        None,
+        Some(json!({ "role": "admin" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, created_proj) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        Some(&token_c),
+        None,
+        Some(json!({
+            "org_id": org_a_id,
+            "name": "Admin Created App",
+            "project_type": "app",
+            "domain": "com.example.mobile"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "created_proj={created_proj}");
+    assert_eq!(created_proj["project"]["org_id"], org_a_id);
+    assert_eq!(created_proj["project"]["project_type"], "app");
+
+    // Backend / API project type round-trip
+    let (status, backend_proj) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        Some(&token_c),
+        None,
+        Some(json!({
+            "org_id": org_a_id,
+            "name": "Billing API",
+            "project_type": "backend",
+            "domain": "api.example.test"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "backend_proj={backend_proj}");
+    assert_eq!(backend_proj["project"]["project_type"], "backend");
+    assert_eq!(backend_proj["project"]["slug"], "billing-api");
+
+    // 6. Alice creates a second organization cleanly
+    let (status, org2) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/orgs",
+        Some(&token_a),
+        None,
+        Some(json!({ "name": "Alice Side Studio" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "org2={org2}");
+    let (status, alice_orgs) =
+        send_authed_json(&app, Method::GET, "/v1/orgs", Some(&token_a), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(alice_orgs["orgs"].as_array().unwrap().len(), 2);
+
+    // 7. Embedded drop-in tracker script (/td.js and OpenPanel-compatible /op1.js alias)
+    for path in ["/td.js", "/op1.js"] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "path={path}");
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ct.contains("javascript"), "ct={ct}");
+        let body = String::from_utf8(
+            resp.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("screen_view") && body.contains("data-client-id"));
+    }
+}
+
+#[tokio::test]
+async fn webhook_revenue_backfills_last_touch_ai_attribution_and_handles_refunds() {
+    let (app, cid, _project_id) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    // 1. Anonymous visitor arrives from ChatGPT with UTM campaign, then identifies as `geo_buyer_42`
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!([
+            {
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "deviceId": "anon_dev_geo_42",
+                    "path": "/pricing",
+                    "referrer": "https://chatgpt.com/",
+                    "utmSource": "chatgpt",
+                    "utmCampaign": "geo-spring",
+                    "timestamp": now_ms - 5_000
+                }
+            },
+            {
+                "type": "identify",
+                "payload": {
+                    "deviceId": "anon_dev_geo_42",
+                    "profileId": "geo_buyer_42",
+                    "email": "geo_buyer@example.test",
+                    "timestamp": now_ms - 4_000
+                }
+            }
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // 2. Stripe Checkout webhook arrives ($99.00) with NO browser referrer -> must backfill ChatGPT/ai_search
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/webhooks/stripe?cid={cid}"),
+        &cid,
+        "application/json",
+        Some(json!({
+            "id": "evt_attr_charge_1",
+            "type": "checkout.session.completed",
+            "created": now_ms / 1000,
+            "data": {
+                "object": {
+                    "id": "cs_attr_1",
+                    "amount_total": 9900,
+                    "currency": "usd",
+                    "metadata": { "profileId": "geo_buyer_42", "plan": "pro" }
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // 3. Partial Stripe Refund webhook arrives ($20.00) -> net revenue must become $79.00
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/v1/webhooks/stripe?cid={cid}"),
+        &cid,
+        "application/json",
+        Some(json!({
+            "id": "evt_attr_refund_1",
+            "type": "charge.refunded",
+            "created": (now_ms / 1000) + 1,
+            "data": {
+                "object": {
+                    "id": "ch_attr_1",
+                    "amount_refunded": 2000,
+                    "currency": "usd",
+                    "metadata": { "profileId": "geo_buyer_42", "plan": "pro" }
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // 4. Verify breakdown by ai_engine attributes net $79.00 to `chatgpt`
+    let (status, ai_rev) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/breakdown",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": "00000000-0000-0000-0000-000000000000",
+            "event_name": "$revenue",
+            "dimension": { "kind": "column", "name": "ai_engine" },
+            "agg": "sum",
+            "range": { "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000 },
+            "filters": [],
+            "limit": 10
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "ai_rev={ai_rev}");
+    let rows = ai_rev["rows"].as_array().unwrap();
+    let chatgpt_row = rows
+        .iter()
+        .find(|r| r["key"].as_str() == Some("chatgpt"))
+        .expect("expected Stripe webhook revenue attributed to chatgpt");
+    assert!(
+        (chatgpt_row["value"].as_f64().unwrap() - 79.0).abs() < 0.01,
+        "expected net revenue 79.0 after $20 refund, got {chatgpt_row}"
+    );
+}
+
+#[tokio::test]
+async fn backend_and_app_projects_auto_resolve_event_source_and_session_policy() {
+    let (app, cid, _pid) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    // Create a Backend / API project and an App project
+    let (status, backend_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &cid,
+        "application/json",
+        Some(json!({
+            "name": "Orders API",
+            "project_type": "backend",
+            "domain": "api.example.test"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "backend={backend_res}");
+    let backend_cid = backend_res["client"]["client_id"].as_str().unwrap().to_string();
+
+    // Send event to Backend project WITHOUT explicit source -> must default to `server` and skip browser sessions
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &backend_cid,
+        "application/json",
+        Some(json!({
+            "type": "track",
+            "payload": {
+                "name": "order_created",
+                "profileId": "svc_user_1",
+                "path": "/v1/orders",
+                "timestamp": now_ms
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let (status, ev_page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &backend_cid,
+        "application/json",
+        Some(json!({
+            "project_id": "00000000-0000-0000-0000-000000000000",
+            "range": { "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000 },
+            "filters": [],
+            "limit": 10
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "ev_page={ev_page}");
+    let evs = ev_page["events"].as_array().unwrap();
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0]["source"], "server");
+    assert_eq!(evs[0]["session_id"], "");
+}
+
+#[tokio::test]
+async fn security_hardening_read_key_scope_ssrf_mcp_and_analytics_regressions() {
+    let (app, root_cid, _pid) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    // 1. Mint a Read-only client key with secret
+    let (status, read_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &root_cid,
+        "application/json",
+        Some(json!({ "name": "CI Reader", "mode": "read", "cors_origins": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "read_res={read_res}");
+    let read_cid = read_res["client"]["client_id"].as_str().unwrap().to_string();
+    let read_secret = read_res["client_secret"].as_str().unwrap().to_string();
+
+    // Read-only key MUST be rejected on management write endpoints (shares, alerts, dashboards)
+    let req_share = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/shares")
+        .header("trackdock-client-id", &read_cid)
+        .header("trackdock-client-secret", &read_secret)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"dashboard_id":null}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req_share).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // Read-only key MUST be rejected on crawler ingestion
+    let req_crawler = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/ingest/crawlers")
+        .header("trackdock-client-id", &read_cid)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"path":"/docs","user_agent":"GPTBot/1.0"}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req_crawler).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // 2. SSRF URLs must be rejected on create_alert
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/alerts",
+        &root_cid,
+        "application/json",
+        Some(json!({
+            "name": "Internal Probe",
+            "kind": "event_realtime",
+            "condition_spec": { "event_name": "$revenue" },
+            "channels_spec": [{ "type": "webhook", "url": "http://169.254.169.254/latest/meta-data/" }],
+            "cooldown_seconds": 60
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3. Ingest synthetic events and verify `events_per_user`, `BreakdownQuery.agg_field`, and MCP `query_trends` without `project_id`
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &root_cid,
+        "application/json",
+        Some(json!([
+            {
+                "type": "track",
+                "payload": {
+                    "name": "api_call",
+                    "profileId": "synth_u1",
+                    "path": "/v1/search",
+                    "timestamp": now_ms - 5_000,
+                    "properties": { "plan": "pro", "latency_ms": 120 }
+                }
+            },
+            {
+                "type": "track",
+                "payload": {
+                    "name": "api_call",
+                    "profileId": "synth_u1",
+                    "path": "/v1/search",
+                    "timestamp": now_ms - 4_000,
+                    "properties": { "plan": "pro", "latency_ms": 280 }
+                }
+            }
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // Breakdown with numeric agg_field (`avg(props.latency_ms)`)
+    let (status, bd) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/breakdown",
+        &root_cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000 },
+            "event_name": "api_call",
+            "dimension": { "kind": "prop", "name": "plan" },
+            "agg": "avg",
+            "agg_field": { "kind": "prop", "name": "latency_ms" },
+            "limit": 5
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "bd={bd}");
+    assert!((bd["rows"][0]["value"].as_f64().unwrap() - 200.0).abs() < 0.01);
+
+    // MCP `query_trends` WITHOUT `project_id` and with `events_per_user`
+    let (status, mcp) = send_json(
+        &app,
+        Method::POST,
+        "/v1/mcp",
+        &root_cid,
+        "application/json",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "query_trends",
+                "arguments": {
+                    "query": {
+                        "range": { "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000 },
+                        "bucket": "day",
+                        "series": [{ "id": "epu", "event_name": "$all", "agg": "events_per_user", "agg_field": null, "filters": [] }]
+                    }
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "mcp={mcp}");
+    assert_ne!(mcp["result"]["isError"], true, "mcp={mcp}");
+    let text = mcp["result"]["content"][0]["text"].as_str().unwrap();
+    let parsed: Value = serde_json::from_str(text).unwrap();
+    let pts = parsed["series"][0]["points"].as_array().unwrap();
+    assert!(pts.iter().any(|p| (p["value"].as_f64().unwrap() - 2.0).abs() < 0.01));
+
+    // 4. Client CORS origin allowlist enforcement
+    let (status, restricted) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &root_cid,
+        "application/json",
+        Some(json!({ "name": "Strict Web", "mode": "write", "cors_origins": ["https://allowed.example.test"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let strict_cid = restricted["client"]["client_id"].as_str().unwrap();
+    let bad_origin_req = Request::builder()
+        .method(Method::POST)
+        .uri("/track")
+        .header("trackdock-client-id", strict_cid)
+        .header(header::ORIGIN, "https://evil.example.test")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"type":"track","payload":{"name":"screen_view"}}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(bad_origin_req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}

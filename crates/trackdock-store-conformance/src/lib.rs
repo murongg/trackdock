@@ -1,0 +1,685 @@
+use serde_json::json;
+use trackdock_core::{
+    AiCrawlerHit, BreakdownQuery, DateRange, EnrichedEvent, EventListQuery, EventSource,
+    EventStore, FieldRef, FilterOp, FilterRule, FunnelOrder, FunnelQuery, FunnelStep, MetricAgg,
+    MetricsQuery, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ReplaySegment,
+    RetentionQuery, SeriesSpec, SessionBreakdownQuery, SessionDelta, SessionDimension,
+    StandardColumn, TimeBucket, TrendQuery,
+};
+use uuid::Uuid;
+
+fn synthetic_event(
+    project_id: Uuid,
+    name: &str,
+    profile_id: &str,
+    session_id: &str,
+    created_at_ms: i64,
+    revenue: Option<f64>,
+) -> EnrichedEvent {
+    EnrichedEvent {
+        event_id: Uuid::now_v7(),
+        project_id,
+        name: name.to_string(),
+        source: EventSource::Web,
+        profile_id: profile_id.to_string(),
+        device_id: format!("dev_{profile_id}"),
+        session_id: session_id.to_string(),
+        created_at_ms,
+        path: "/pricing".to_string(),
+        origin: "https://example.test".to_string(),
+        referrer: "https://chatgpt.com/".to_string(),
+        channel: "ai_search".to_string(),
+        ai_engine: "chatgpt".to_string(),
+        utm_source: "chatgpt.com".to_string(),
+        utm_medium: String::new(),
+        utm_campaign: String::new(),
+        country: "US".to_string(),
+        region: String::new(),
+        city: String::new(),
+        device: "desktop".to_string(),
+        browser: "Chrome".to_string(),
+        os: "macOS".to_string(),
+        revenue,
+        currency: revenue.map(|_| "USD".to_string()),
+        properties: json!({ "plan": "pro", "seats": 3 }),
+    }
+}
+
+/// Shared cross-engine conformance suite.
+/// Every `EventStore` implementation (SQLite, PostgreSQL, ClickHouse) must pass this suite
+/// using synthetic fixtures to guarantee identical analytics semantics across tiers.
+pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
+    test_insert_idempotency_and_metrics(store).await;
+    test_keyset_pagination_order(store).await;
+    test_profile_mutations_and_timeline(store).await;
+    test_filters_with_json_properties(store).await;
+    test_funnel_loose_strict_and_window(store).await;
+    test_retention_cohorts(store).await;
+    test_crawler_summary_and_gdpr_delete(store).await;
+    test_live_sessions_profiles_replay_and_ai_observability(store).await;
+}
+
+async fn test_insert_idempotency_and_metrics<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let base_ts = 1_766_000_000_000_i64;
+
+    let e1 = synthetic_event(project_id, "screen_view", "u_1", "s_1", base_ts, None);
+    let e2 = synthetic_event(project_id, "signup", "u_1", "s_1", base_ts + 1_000, None);
+    let e3 = synthetic_event(
+        project_id,
+        "$revenue",
+        "u_2",
+        "s_2",
+        base_ts + 2_000,
+        Some(49.5),
+    );
+
+    // Insert twice with idempotent=true; duplicate event_ids must not inflate metrics.
+    store
+        .insert_events(&[e1.clone(), e2.clone(), e3.clone()], true)
+        .await
+        .expect("initial batch insert");
+    store
+        .insert_events(&[e1, e2, e3], true)
+        .await
+        .expect("duplicate idempotent insert");
+
+    let metrics = store
+        .query_metrics(&MetricsQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base_ts - 1_000,
+                end_ms: base_ts + 10_000,
+                timezone: "UTC".into(),
+            },
+            filters: vec![],
+            compare_previous: false,
+        })
+        .await
+        .expect("query metrics");
+
+    assert_eq!(metrics.total_events, 3);
+    assert_eq!(metrics.unique_visitors, 2);
+    assert_eq!(metrics.total_sessions, 2);
+    assert_eq!(metrics.pageviews, 1);
+    assert!((metrics.total_revenue - 49.5).abs() < 1e-6);
+
+    let ai_breakdown = store
+        .query_breakdown(&BreakdownQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base_ts - 1_000,
+                end_ms: base_ts + 10_000,
+                timezone: "UTC".into(),
+            },
+            event_name: None,
+            dimension: FieldRef::Column(StandardColumn::AiEngine),
+            agg: MetricAgg::Count,
+            agg_field: None,
+            filters: vec![],
+            limit: 10,
+        })
+        .await
+        .expect("query breakdown");
+    assert_eq!(ai_breakdown.rows.len(), 1);
+    assert_eq!(ai_breakdown.rows[0].key, "chatgpt");
+    assert!((ai_breakdown.rows[0].value - 3.0).abs() < 1e-6);
+
+    let trends = store
+        .query_trends(&TrendQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base_ts - 3_600_000,
+                end_ms: base_ts + 3_600_000,
+                timezone: "UTC".into(),
+            },
+            bucket: TimeBucket::Hour,
+            series: vec![SeriesSpec {
+                id: "events".into(),
+                event_name: None,
+                agg: MetricAgg::Count,
+                agg_field: None,
+                filters: vec![],
+            }],
+            breakdown: None,
+            breakdown_limit: 10,
+        })
+        .await
+        .expect("query trends");
+    assert_eq!(trends.series.len(), 1);
+    let total_trend: f64 = trends.series[0].points.iter().map(|p| p.value).sum();
+    assert!((total_trend - 3.0).abs() < 1e-6);
+}
+
+async fn test_keyset_pagination_order<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let base_ts = 1_766_010_000_000_i64;
+    let batch: Vec<_> = (0..5)
+        .map(|i| synthetic_event(project_id, "click", "u_page", "s_page", base_ts + i * 1000, None))
+        .collect();
+
+    store.insert_events(&batch, true).await.expect("insert 5");
+
+    let page1 = store
+        .query_events(&EventListQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base_ts - 1000,
+                end_ms: base_ts + 10_000,
+                timezone: "UTC".into(),
+            },
+            event_name: Some("click".into()),
+            profile_id: None,
+            filters: vec![],
+            cursor: None,
+            limit: 2,
+        })
+        .await
+        .expect("page 1");
+    assert_eq!(page1.events.len(), 2);
+    assert!(page1.events[0].created_at_ms >= page1.events[1].created_at_ms);
+    let cursor = page1.next_cursor.expect("cursor for page 2");
+
+    let page2 = store
+        .query_events(&EventListQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base_ts - 1000,
+                end_ms: base_ts + 10_000,
+                timezone: "UTC".into(),
+            },
+            event_name: Some("click".into()),
+            profile_id: None,
+            filters: vec![],
+            cursor: Some(cursor),
+            limit: 10,
+        })
+        .await
+        .expect("page 2");
+    assert_eq!(page2.events.len(), 3);
+    assert!(page2.next_cursor.is_none());
+}
+
+async fn test_profile_mutations_and_timeline<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let ts = 1_766_020_000_000_i64;
+
+    store
+        .apply_profile_mutations(&[
+            ProfileMutation::Identify {
+                project_id,
+                profile_id: "usr_synth_1".into(),
+                device_id: Some("dev_anon_1".into()),
+                email: Some("user@example.test".into()),
+                first_name: Some("Alex".into()),
+                last_name: None,
+                avatar: None,
+                properties: json!({ "tier": "starter" }),
+                seen_at_ms: ts,
+            },
+            ProfileMutation::Increment {
+                project_id,
+                profile_id: "usr_synth_1".into(),
+                metric_key: "credits_used".into(),
+                delta: 10.0,
+                updated_at_ms: ts + 100,
+            },
+            ProfileMutation::Increment {
+                project_id,
+                profile_id: "usr_synth_1".into(),
+                metric_key: "credits_used".into(),
+                delta: 5.0,
+                updated_at_ms: ts + 200,
+            },
+        ])
+        .await
+        .expect("apply mutations");
+
+    let mut anon_ev = synthetic_event(project_id, "screen_view", "dev_anon_1", "s_a", ts - 500, None);
+    anon_ev.device_id = "dev_anon_1".into();
+    let authed_ev = synthetic_event(project_id, "signup", "usr_synth_1", "s_a", ts, None);
+
+    store
+        .insert_events(&[anon_ev, authed_ev], true)
+        .await
+        .expect("insert timeline events");
+
+    let timeline = store
+        .query_profile_timeline(&ProfileTimelineQuery {
+            project_id,
+            profile_id: "usr_synth_1".into(),
+            include_anonymous_history: true,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .expect("query timeline");
+
+    assert_eq!(timeline.events.len(), 2);
+    assert_eq!(timeline.counters.len(), 1);
+    assert_eq!(timeline.counters[0].0, "credits_used");
+    assert!((timeline.counters[0].1 - 15.0).abs() < 1e-6);
+}
+
+async fn test_filters_with_json_properties<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let ts = 1_766_030_000_000_i64;
+
+    let mut pro = synthetic_event(project_id, "signup", "u_pro", "s_1", ts, Some(79.0));
+    pro.properties = json!({ "plan": "pro", "seats": 5 });
+    let mut free = synthetic_event(project_id, "signup", "u_free", "s_2", ts + 500, None);
+    free.properties = json!({ "plan": "free", "seats": 1 });
+    free.ai_engine = "perplexity".into();
+
+    store.insert_events(&[pro, free], true).await.unwrap();
+
+    let metrics = store
+        .query_metrics(&MetricsQuery {
+            project_id,
+            range: DateRange {
+                start_ms: ts - 1000,
+                end_ms: ts + 10_000,
+                timezone: "UTC".into(),
+            },
+            filters: vec![
+                FilterRule {
+                    field: FieldRef::Prop("plan".into()),
+                    op: FilterOp::Eq,
+                    value: Some(json!("pro")),
+                },
+                FilterRule {
+                    field: FieldRef::Prop("seats".into()),
+                    op: FilterOp::Gte,
+                    value: Some(json!(3)),
+                },
+            ],
+            compare_previous: false,
+        })
+        .await
+        .expect("filtered metrics");
+
+    assert_eq!(metrics.total_events, 1);
+    assert_eq!(metrics.unique_visitors, 1);
+    assert!((metrics.total_revenue - 79.0).abs() < 1e-6);
+}
+
+async fn test_funnel_loose_strict_and_window<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let base = 1_766_040_000_000_i64;
+
+    // u1 completes all 3 steps within 10s, with an unrelated event between step 1 and 2
+    let u1_s1 = synthetic_event(project_id, "screen_view", "u1", "s1", base, None);
+    let u1_mid = synthetic_event(project_id, "scroll", "u1", "s1", base + 2_000, None);
+    let u1_s2 = synthetic_event(project_id, "signup", "u1", "s1", base + 5_000, None);
+    let u1_s3 = synthetic_event(project_id, "$revenue", "u1", "s1", base + 8_000, Some(29.0));
+
+    // u2 completes step 1 -> step 2 within window, but step 3 is outside the 60s window
+    let u2_s1 = synthetic_event(project_id, "screen_view", "u2", "s2", base, None);
+    let u2_s2 = synthetic_event(project_id, "signup", "u2", "s2", base + 10_000, None);
+    let u2_s3 = synthetic_event(project_id, "$revenue", "u2", "s2", base + 120_000, Some(29.0));
+
+    // u3 only completes step 1
+    let u3_s1 = synthetic_event(project_id, "screen_view", "u3", "s3", base, None);
+
+    store
+        .insert_events(&[u1_s1, u1_mid, u1_s2, u1_s3, u2_s1, u2_s2, u2_s3, u3_s1], true)
+        .await
+        .unwrap();
+
+    let steps = vec![
+        FunnelStep {
+            label: "Pricing".into(),
+            event_name: "screen_view".into(),
+            filters: vec![FilterRule {
+                field: FieldRef::Column(StandardColumn::Path),
+                op: FilterOp::Eq,
+                value: Some(json!("/pricing")),
+            }],
+        },
+        FunnelStep {
+            label: "Signup".into(),
+            event_name: "signup".into(),
+            filters: vec![],
+        },
+        FunnelStep {
+            label: "Paid".into(),
+            event_name: "$revenue".into(),
+            filters: vec![],
+        },
+    ];
+
+    let loose = store
+        .query_funnel(&FunnelQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base - 1000,
+                end_ms: base + 200_000,
+                timezone: "UTC".into(),
+            },
+            steps: steps.clone(),
+            window_seconds: 60,
+            order: FunnelOrder::Loose,
+            breakdown: None,
+        })
+        .await
+        .expect("loose funnel");
+
+    assert_eq!(loose.steps.len(), 3);
+    assert_eq!(loose.steps[0].users, 3);
+    assert_eq!(loose.steps[1].users, 2);
+    assert_eq!(loose.steps[2].users, 1);
+
+    let strict = store
+        .query_funnel(&FunnelQuery {
+            project_id,
+            range: DateRange {
+                start_ms: base - 1000,
+                end_ms: base + 200_000,
+                timezone: "UTC".into(),
+            },
+            steps,
+            window_seconds: 60,
+            order: FunnelOrder::Strict,
+            breakdown: None,
+        })
+        .await
+        .expect("strict funnel");
+
+    // In strict mode, u1's intervening `scroll` breaks step1->step2, while u2 has direct step1->step2.
+    assert_eq!(strict.steps[0].users, 3);
+    assert_eq!(strict.steps[1].users, 1);
+    assert_eq!(strict.steps[2].users, 0);
+}
+
+async fn test_retention_cohorts<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let day_ms = 86_400_000_i64;
+    // Align to UTC day boundary
+    let day0 = (1_766_100_000_000_i64 / day_ms) * day_ms + 3_600_000;
+
+    // Two users sign up on day0; u1 returns on day1 and day2, u2 returns only on day1
+    let events = vec![
+        synthetic_event(project_id, "signup", "r_u1", "s1", day0, None),
+        synthetic_event(project_id, "signup", "r_u2", "s2", day0 + 1000, None),
+        synthetic_event(project_id, "feature_used", "r_u1", "s3", day0 + day_ms, None),
+        synthetic_event(project_id, "feature_used", "r_u2", "s4", day0 + day_ms + 1000, None),
+        synthetic_event(project_id, "feature_used", "r_u1", "s5", day0 + 2 * day_ms, None),
+    ];
+    store.insert_events(&events, true).await.unwrap();
+
+    let ret = store
+        .query_retention(&RetentionQuery {
+            project_id,
+            range: DateRange {
+                start_ms: day0 - 3_600_000,
+                end_ms: day0 + 4 * day_ms,
+                timezone: "UTC".into(),
+            },
+            start_event: FunnelStep {
+                label: "Signup".into(),
+                event_name: "signup".into(),
+                filters: vec![],
+            },
+            return_event: Some(FunnelStep {
+                label: "Active".into(),
+                event_name: "feature_used".into(),
+                filters: vec![],
+            }),
+            period: TimeBucket::Day,
+            periods: 3,
+        })
+        .await
+        .expect("retention query");
+
+    assert_eq!(ret.cohorts.len(), 1);
+    assert_eq!(ret.cohorts[0].cohort_size, 2);
+    assert_eq!(ret.cohorts[0].retained, vec![2, 2, 1]);
+}
+
+async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let ts = 1_766_050_000_000_i64;
+
+    store
+        .insert_crawler_hits(&[
+            AiCrawlerHit {
+                hit_id: Uuid::now_v7(),
+                project_id,
+                bot_name: "OAI-SearchBot".into(),
+                bot_category: "search_index".into(),
+                method: "GET".into(),
+                path: "/llms.txt".into(),
+                status_code: 200,
+                latency_ms: 20,
+                response_bytes: 2048,
+                user_agent: "OAI-SearchBot/1.0".into(),
+                created_at_ms: ts,
+            },
+            AiCrawlerHit {
+                hit_id: Uuid::now_v7(),
+                project_id,
+                bot_name: "OAI-SearchBot".into(),
+                bot_category: "search_index".into(),
+                method: "GET".into(),
+                path: "/pricing".into(),
+                status_code: 403,
+                latency_ms: 12,
+                response_bytes: 256,
+                user_agent: "OAI-SearchBot/1.0".into(),
+                created_at_ms: ts + 1000,
+            },
+        ])
+        .await
+        .unwrap();
+
+    let summary = store
+        .query_crawler_summary(
+            project_id,
+            &DateRange {
+                start_ms: ts - 1000,
+                end_ms: ts + 10_000,
+                timezone: "UTC".into(),
+            },
+        )
+        .await
+        .expect("crawler summary");
+    assert_eq!(summary.total_hits, 2);
+    assert_eq!(summary.error_hits, 1);
+    assert_eq!(summary.by_bot[0].bot_name, "OAI-SearchBot");
+
+    // GDPR delete must remove events, profile, and counters for target profile_id
+    let ev = synthetic_event(project_id, "signup", "gdpr_user", "s_g", ts, None);
+    store.insert_events(&[ev], true).await.unwrap();
+    let deleted = store
+        .delete_profile_data(project_id, "gdpr_user")
+        .await
+        .expect("gdpr delete");
+    assert!(deleted >= 1);
+
+    let timeline = store
+        .query_profile_timeline(&ProfileTimelineQuery {
+            project_id,
+            profile_id: "gdpr_user".into(),
+            include_anonymous_history: true,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert!(timeline.events.is_empty());
+}
+
+async fn test_live_sessions_profiles_replay_and_ai_observability<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let now_ms = 1_766_500_000_000_i64;
+
+    // 1. Previous-period comparison + live stats
+    let prev_ev = synthetic_event(project_id, "screen_view", "cmp_u1", "cmp_s1", now_ms - 120_000, None);
+    let cur_ev1 = synthetic_event(project_id, "screen_view", "cmp_u1", "cmp_s2", now_ms - 30_000, None);
+    let cur_ev2 = synthetic_event(project_id, "$revenue", "cmp_u2", "cmp_s3", now_ms - 10_000, Some(99.0));
+    let mut ai_ev = synthetic_event(project_id, "$ai_generation", "cmp_u2", "cmp_s3", now_ms - 5_000, None);
+    ai_ev.properties = json!({
+        "model": "gpt-4o-mini",
+        "provider": "openai",
+        "input_tokens": 420,
+        "output_tokens": 180,
+        "cost_usd": 0.0024,
+        "latency_ms": 640.0,
+        "status": "ok"
+    });
+    store
+        .insert_events(&[prev_ev, cur_ev1, cur_ev2, ai_ev], true)
+        .await
+        .unwrap();
+
+    let metrics = store
+        .query_metrics(&MetricsQuery {
+            project_id,
+            range: DateRange {
+                start_ms: now_ms - 60_000,
+                end_ms: now_ms,
+                timezone: "UTC".into(),
+            },
+            filters: vec![],
+            compare_previous: true,
+        })
+        .await
+        .expect("metrics with compare_previous");
+    assert_eq!(metrics.total_events, 3);
+    let prev = metrics.previous.expect("previous comparison present");
+    assert_eq!(prev.total_events, 1);
+
+    let live = store.query_live_stats(project_id, now_ms).await.expect("live stats");
+    assert_eq!(live.online_visitors, 2);
+    assert_eq!(live.ai_online_visitors, 2);
+    assert_eq!(live.per_minute.len(), 30);
+    assert!(live.per_minute.iter().sum::<u64>() >= 4);
+
+    // 2. Session breakdown (entry_path / exit_path)
+    store
+        .upsert_sessions(&[SessionDelta {
+            project_id,
+            session_id: "cmp_s2".into(),
+            profile_id: "cmp_u1".into(),
+            device_id: "dev_cmp_u1".into(),
+            started_at_ms: now_ms - 30_000,
+            ended_at_ms: now_ms - 5_000,
+            duration_ms: 25_000,
+            event_count: 2,
+            pageview_count: 1,
+            entry_path: "/docs".into(),
+            exit_path: "/checkout".into(),
+            referrer: "https://chatgpt.com/".into(),
+            channel: "ai_search".into(),
+            ai_engine: "chatgpt".into(),
+            utm_source: String::new(),
+            utm_medium: String::new(),
+            utm_campaign: String::new(),
+            country: "US".into(),
+            device: "desktop".into(),
+            browser: "Chrome".into(),
+            os: "macOS".into(),
+            updated_at_ms: now_ms,
+        }])
+        .await
+        .unwrap();
+
+    let entry_bd = store
+        .query_session_breakdown(&SessionBreakdownQuery {
+            project_id,
+            range: DateRange {
+                start_ms: now_ms - 60_000,
+                end_ms: now_ms,
+                timezone: "UTC".into(),
+            },
+            dimension: SessionDimension::EntryPath,
+            limit: 10,
+        })
+        .await
+        .expect("session entry breakdown");
+    assert_eq!(entry_bd.rows.len(), 1);
+    assert_eq!(entry_bd.rows[0].key, "/docs");
+
+    // 3. Profiles directory search
+    store
+        .apply_profile_mutations(&[ProfileMutation::Identify {
+            project_id,
+            profile_id: "cmp_u2".into(),
+            device_id: Some("dev_cmp_u2".into()),
+            email: Some("cmp2@example.test".into()),
+            first_name: Some("Synthetic".into()),
+            last_name: Some("Buyer".into()),
+            avatar: None,
+            properties: json!({ "plan": "pro" }),
+            seen_at_ms: now_ms,
+        }])
+        .await
+        .unwrap();
+
+    let profiles = store
+        .query_profiles(&ProfileListQuery {
+            project_id,
+            search: Some("cmp2@example.test".into()),
+            limit: 20,
+            offset: 0,
+        })
+        .await
+        .expect("query profiles");
+    assert_eq!(profiles.total, 1);
+    assert_eq!(profiles.profiles[0].profile_id, "cmp_u2");
+    assert!((profiles.profiles[0].total_revenue - 99.0).abs() < 0.01);
+
+    // 4. Session Replay segments
+    store
+        .insert_replay_segment(&ReplaySegment {
+            segment_id: Uuid::now_v7(),
+            project_id,
+            session_id: "cmp_s2".into(),
+            profile_id: "cmp_u1".into(),
+            seq: 0,
+            started_at_ms: now_ms - 30_000,
+            ended_at_ms: now_ms - 10_000,
+            event_count: 14,
+            payload: json!([{ "type": 2, "timestamp": now_ms - 30_000 }]),
+            created_at_ms: now_ms,
+        })
+        .await
+        .expect("insert replay segment");
+
+    let replays = store
+        .list_replay_sessions(
+            project_id,
+            &DateRange {
+                start_ms: now_ms - 60_000,
+                end_ms: now_ms,
+                timezone: "UTC".into(),
+            },
+            10,
+        )
+        .await
+        .expect("list replay sessions");
+    assert_eq!(replays.len(), 1);
+    assert_eq!(replays[0].session_id, "cmp_s2");
+    let segs = store
+        .query_replay_segments(project_id, "cmp_s2")
+        .await
+        .expect("query replay segments");
+    assert_eq!(segs.len(), 1);
+
+    // 5. AI Observability ($ai_generation)
+    let ai = store
+        .query_ai_observability(
+            project_id,
+            &DateRange {
+                start_ms: now_ms - 60_000,
+                end_ms: now_ms,
+                timezone: "UTC".into(),
+            },
+        )
+        .await
+        .expect("ai observability");
+    assert_eq!(ai.total_calls, 1);
+    assert_eq!(ai.total_input_tokens, 420);
+    assert_eq!(ai.total_output_tokens, 180);
+    assert_eq!(ai.by_model[0].model, "gpt-4o-mini");
+}

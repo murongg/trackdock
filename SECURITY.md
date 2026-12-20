@@ -1,0 +1,60 @@
+# SECURITY.md — Trackdock Security Architecture & Policy
+
+This document covers Trackdock's security controls, production hardening checklist, data-privacy guarantees, and vulnerability reporting process.
+
+---
+
+## 1. Security Model & Built-in Protections
+
+| Area | Implemented Control |
+| :--- | :--- |
+| **Auth by Default** | `TRACKDOCK_REQUIRE_AUTH=true` by default; first boot requires Owner account creation (`/setup`) before exposing dashboards or management APIs. |
+| **Session Secret** | Signing secret loads from `TRACKDOCK_AUTH_SECRET`; if unset, a 32-byte CSPRNG secret is generated once and persisted in `system_state`. No hardcoded fallback secret exists. |
+| **RBAC & Invitations** | Role hierarchy (`owner > admin > member > viewer`), atomic single-use invite acceptance with email verification, protection against last-owner downgrade/removal, and race-safe first-owner bootstrap. |
+| **API Key Scopes** | Strict separation between `write` (ingestion/replays only), `read` (analytics & exports), and `root` (management mutations, GDPR deletion, MCP admin). |
+| **SQL Injection Prevention** | Metadata queries use SeaORM typed models (`trackdock-meta-orm`); SQLite/PG event queries use `sqlx::QueryBuilder` bound parameters; ClickHouse uses native HTTP `{pN:Type}` query parameters; dynamic `props.*` paths are strictly validated by `validate_prop_key`. |
+| **Proxy Spoofing Protection** | Client IP comes from TCP peer `ConnectInfo<SocketAddr>`. Forwarded headers (`cf-connecting-ip`, `x-forwarded-for`, `cf-ipcountry`) are ignored unless `TRACKDOCK_TRUST_PROXY=true`. |
+| **Webhook SSRF Protection** | Outbound alert webhooks enforce HTTP(S) schemes, resolve DNS and block loopback, RFC1918 private, link-local, CGNAT, and cloud metadata IPs (`169.254.169.254`, IPv6 ULA/link-local), and disable HTTP redirects. |
+| **Billing Webhook Integrity** | Stripe webhooks verify HMAC-SHA256 signatures with a `±300s` timestamp replay window and idempotent event/refund deduplication. Polar webhooks verify Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`). |
+| **Per-Client CORS** | Ingestion endpoints enforce each client's configured `cors_origins` allowlist when present. |
+| **CSV Formula Escaping** | Exported CSV cells escape leading formula characters (`=`, `+`, `-`, `@`, `\t`, `\r`) and embedded carriage returns/newlines. |
+| **Privacy & GDPR Erasure** | Cookieless anonymous tracking uses daily-salted BLAKE3 hashing; `DELETE /api/v1/projects/:id/profiles/:profile_id` purges events, sessions, profile snapshots, identity aliases, and `replay_segments` across all 3 engines. |
+
+---
+
+## 2. Production Hardening Checklist
+
+Before exposing a Trackdock deployment to the internet:
+
+1. **Terminate TLS** in front of Trackdock (Caddy, Nginx, Traefik, or Cloudflare Tunnel) and serve over HTTPS only.
+2. **Set `TRACKDOCK_AUTH_SECRET`** explicitly (at least 32 random bytes, e.g., `openssl rand -hex 32`), especially in multi-instance L3/L4 clusters so all API nodes validate the same session tokens.
+3. **Keep `TRACKDOCK_REQUIRE_AUTH=true`** (default) and set `ALLOW_REGISTRATION=false` after creating the initial Owner account if your instance is private.
+4. **Configure `TRACKDOCK_TRUST_PROXY` carefully**:
+   - Set `TRACKDOCK_TRUST_PROXY=true` **only** when Trackdock sits behind a trusted reverse proxy that strips/overwrites client-supplied `X-Forwarded-For` / `CF-Connecting-IP` headers.
+   - Leave `TRACKDOCK_TRUST_PROXY=false` when directly reachable from the internet.
+5. **Configure Billing Secrets**: Set `TRACKDOCK_STRIPE_WEBHOOK_SECRET` and/or `TRACKDOCK_POLAR_WEBHOOK_SECRET` before enabling revenue webhook endpoints.
+6. **Least-Privilege API Keys**:
+   - Use **`write`** keys in browsers and mobile apps, with `cors_origins` pinned to your production domains.
+   - Use **`read`** keys for BI/reporting integrations.
+   - Restrict **`root`** keys to trusted backend automation and MCP hosts.
+7. **Network Isolation**: Never expose PostgreSQL (`5432`), ClickHouse (`8123`/`9000`), NATS (`4222`), or Valkey/Redis (`6379`) on public interfaces.
+
+---
+
+## 3. Data Privacy in Development & Testing
+
+- Never commit real user emails, IPs, production tokens, customer exports, or proprietary telemetry into tests, fixtures, issues, or documentation.
+- All automated tests and `trackdock seed` must generate purely synthetic data.
+
+---
+
+## 4. Reporting a Vulnerability
+
+If you discover a security vulnerability in Trackdock:
+
+1. **Do not** open a public GitHub issue with exploit details.
+2. Report privately via GitHub Security Advisories (Private Vulnerability Reporting) on the repository, or contact the maintainers directly with:
+   - Affected crate, endpoint, SDK, or deployment tier (L0–L4)
+   - Reproduction steps or proof-of-concept using synthetic inputs
+   - Assessed impact and suggested mitigation (if known)
+3. We aim to acknowledge reports within **48 hours** and coordinate a fix and advisory before public disclosure.

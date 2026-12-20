@@ -1,0 +1,2061 @@
+//! Unified SeaORM `MetadataStore` supporting both SQLite (L0) and PostgreSQL (L1+)
+//! through a single set of strongly-typed entities and parameterized ORM queries.
+
+pub mod entities;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use sea_orm::sea_query::OnConflict;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Set, SqlxPostgresConnector, SqlxSqliteConnector,
+    TransactionTrait,
+};
+use serde_json::{json, Value};
+use trackdock_core::{
+    slugify, with_random_suffix, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
+    ClientMode, ClientRecord, CreatedClient, DashboardRecord, MetadataStore, OrgInviteRecord,
+    OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, ProjectRecord, ProjectType,
+    ShareLinkRecord, TrackdockError, TrackdockResult, UserRecord,
+};
+use trackdock_ingest::hash_secret;
+use uuid::Uuid;
+
+use crate::entities::{
+    alert_deliveries, alert_rules, chart_reports, clients, dashboards, org_invitations,
+    org_members, organizations, projects, share_links, system_state, users,
+};
+
+#[derive(Clone)]
+pub struct SeaOrmMetadataStore {
+    write_db: DatabaseConnection,
+    read_db: DatabaseConnection,
+}
+
+impl SeaOrmMetadataStore {
+    /// Wraps existing SQLite WAL write/read pools with zero extra connections.
+    pub fn from_sqlite_pools(write_pool: sqlx::SqlitePool, read_pool: sqlx::SqlitePool) -> Self {
+        Self {
+            write_db: SqlxSqliteConnector::from_sqlx_sqlite_pool(write_pool),
+            read_db: SqlxSqliteConnector::from_sqlx_sqlite_pool(read_pool),
+        }
+    }
+
+    /// Wraps an existing PostgreSQL `sqlx::PgPool` with zero extra connections.
+    pub fn from_pg_pool(pool: sqlx::PgPool) -> Self {
+        let conn = SqlxPostgresConnector::from_sqlx_postgres_pool(pool);
+        Self {
+            write_db: conn.clone(),
+            read_db: conn,
+        }
+    }
+
+    async fn allocate_org_slug(&self, name: &str) -> TrackdockResult<String> {
+        let base = slugify(name, "org");
+        let mut candidate = base.clone();
+        for _ in 0..8 {
+            let exists = organizations::Entity::find()
+                .filter(organizations::Column::Slug.eq(&candidate))
+                .count(&self.write_db)
+                .await
+                .map_err(map_db)?;
+            if exists == 0 {
+                return Ok(candidate);
+            }
+            candidate = with_random_suffix(&base);
+        }
+        Ok(with_random_suffix(&base))
+    }
+
+    async fn allocate_project_slug(&self, org_id: Uuid, name: &str) -> TrackdockResult<String> {
+        let base = slugify(name, "proj");
+        let mut candidate = base.clone();
+        for _ in 0..8 {
+            let exists = projects::Entity::find()
+                .filter(projects::Column::OrgId.eq(org_id))
+                .filter(projects::Column::Slug.eq(&candidate))
+                .count(&self.write_db)
+                .await
+                .map_err(map_db)?;
+            if exists == 0 {
+                return Ok(candidate);
+            }
+            candidate = with_random_suffix(&base);
+        }
+        Ok(with_random_suffix(&base))
+    }
+}
+
+fn map_db(err: DbErr) -> TrackdockError {
+    TrackdockError::Storage(err.to_string())
+}
+
+fn mode_to_str(mode: ClientMode) -> &'static str {
+    match mode {
+        ClientMode::Read => "read",
+        ClientMode::Write => "write",
+        ClientMode::Root => "root",
+    }
+}
+
+fn parse_mode(raw: &str) -> ClientMode {
+    match raw {
+        "read" => ClientMode::Read,
+        "root" => ClientMode::Root,
+        _ => ClientMode::Write,
+    }
+}
+
+fn parse_org_role(raw: &str) -> TrackdockResult<OrgRole> {
+    OrgRole::parse(raw)
+        .ok_or_else(|| TrackdockError::Storage(format!("invalid org role stored: {raw}")))
+}
+
+fn json_to_string_vec(val: &Value) -> Vec<String> {
+    serde_json::from_value(val.clone()).unwrap_or_default()
+}
+
+fn to_org_record(m: organizations::Model) -> OrganizationRecord {
+    OrganizationRecord {
+        id: m.id,
+        name: m.name,
+        slug: m.slug,
+        plan: m.plan,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
+}
+
+fn to_project_record(m: projects::Model) -> ProjectRecord {
+    ProjectRecord {
+        id: m.id,
+        org_id: m.org_id,
+        slug: m.slug,
+        name: m.name,
+        project_type: ProjectType::parse(&m.project_type),
+        domain: m.domain,
+        cors_origins: json_to_string_vec(&m.cors_origins),
+        retention_days: m.retention_days.max(7) as u32,
+    }
+}
+
+fn to_client_record(m: clients::Model) -> ClientRecord {
+    ClientRecord {
+        id: m.id,
+        project_id: m.project_id,
+        name: m.name,
+        client_id: m.client_id,
+        secret_hash: m.secret_hash,
+        mode: parse_mode(&m.mode),
+        cors_origins: json_to_string_vec(&m.cors_origins),
+    }
+}
+
+fn to_dashboard_record(m: dashboards::Model) -> DashboardRecord {
+    DashboardRecord {
+        id: m.id,
+        project_id: m.project_id,
+        name: m.name,
+        description: m.description,
+        is_default: m.is_default,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
+}
+
+fn to_chart_record(m: chart_reports::Model) -> ChartReportRecord {
+    ChartReportRecord {
+        id: m.id,
+        dashboard_id: m.dashboard_id,
+        project_id: m.project_id,
+        name: m.name,
+        chart_type: m.chart_type,
+        query_spec: m.query_spec,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
+}
+
+fn to_alert_record(m: alert_rules::Model) -> AlertRuleRecord {
+    AlertRuleRecord {
+        id: m.id,
+        project_id: m.project_id,
+        name: m.name,
+        enabled: m.enabled,
+        kind: m.kind,
+        condition_spec: m.condition_spec,
+        channels_spec: m.channels_spec,
+        cooldown_seconds: m.cooldown_seconds.max(0) as u32,
+        last_triggered_at_ms: m.last_triggered_at,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
+}
+
+fn to_delivery_record(m: alert_deliveries::Model) -> AlertDeliveryRecord {
+    AlertDeliveryRecord {
+        id: m.id,
+        alert_id: m.alert_id,
+        project_id: m.project_id,
+        event_name: m.event_name,
+        status: m.status,
+        message: m.message,
+        created_at_ms: m.created_at,
+    }
+}
+
+fn to_share_tuple(m: share_links::Model) -> (ShareLinkRecord, Option<String>) {
+    let has_password = m
+        .password_hash
+        .as_deref()
+        .map(|s| !s.is_empty())
+        .unwrap_or(false);
+    let rec = ShareLinkRecord {
+        id: m.id,
+        project_id: m.project_id,
+        dashboard_id: m.dashboard_id,
+        token: m.token,
+        has_password,
+        expires_at_ms: m.expires_at,
+        created_at_ms: m.created_at,
+    };
+    (rec, m.password_hash)
+}
+
+#[async_trait]
+impl MetadataStore for SeaOrmMetadataStore {
+    async fn resolve_client(&self, client_id: &str) -> TrackdockResult<Option<ClientRecord>> {
+        let row = clients::Entity::find()
+            .filter(clients::Column::ClientId.eq(client_id))
+            .filter(clients::Column::RevokedAt.is_null())
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_client_record))
+    }
+
+    async fn get_project(&self, project_id: Uuid) -> TrackdockResult<Option<ProjectRecord>> {
+        let row = projects::Entity::find_by_id(project_id)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_project_record))
+    }
+
+    async fn list_projects(&self) -> TrackdockResult<Vec<ProjectRecord>> {
+        let rows = projects::Entity::find()
+            .order_by_asc(projects::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_project_record).collect())
+    }
+
+    async fn list_projects_for_org(&self, org_id: Uuid) -> TrackdockResult<Vec<ProjectRecord>> {
+        let rows = projects::Entity::find()
+            .filter(projects::Column::OrgId.eq(org_id))
+            .order_by_asc(projects::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_project_record).collect())
+    }
+
+    async fn list_projects_for_user(&self, user_id: Uuid) -> TrackdockResult<Vec<ProjectRecord>> {
+        let memberships = org_members::Entity::find()
+            .filter(org_members::Column::UserId.eq(user_id))
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        let org_ids: Vec<Uuid> = memberships.into_iter().map(|m| m.org_id).collect();
+        if org_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = projects::Entity::find()
+            .filter(projects::Column::OrgId.is_in(org_ids))
+            .order_by_asc(projects::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_project_record).collect())
+    }
+
+    async fn create_project(
+        &self,
+        name: &str,
+        project_type: ProjectType,
+        domain: &str,
+        cors_origins: &[String],
+        retention_days: u32,
+    ) -> TrackdockResult<(ProjectRecord, CreatedClient)> {
+        let _ = self.ensure_default_project().await?;
+        let first_org = organizations::Entity::find()
+            .order_by_asc(organizations::Column::CreatedAt)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?
+            .ok_or_else(|| TrackdockError::Storage("default organization missing".into()))?;
+        self.create_project_in_org(
+            first_org.id,
+            name,
+            project_type,
+            domain,
+            cors_origins,
+            retention_days,
+        )
+        .await
+    }
+
+    async fn create_project_in_org(
+        &self,
+        org_id: Uuid,
+        name: &str,
+        project_type: ProjectType,
+        domain: &str,
+        cors_origins: &[String],
+        retention_days: u32,
+    ) -> TrackdockResult<(ProjectRecord, CreatedClient)> {
+        let now = Utc::now().timestamp_millis();
+        let project_id = Uuid::now_v7();
+        let slug = self.allocate_project_slug(org_id, name).await?;
+        let cors_vec: Vec<String> = if cors_origins.is_empty() {
+            vec!["*".into()]
+        } else {
+            cors_origins.to_vec()
+        };
+        let cors_val = serde_json::to_value(&cors_vec).unwrap_or_else(|_| json!(["*"]));
+        let retention = retention_days.clamp(7, 3650);
+
+        let client_pk = Uuid::now_v7();
+        let public_client_id = format!("td_pub_{}", &Uuid::new_v4().simple().to_string()[..16]);
+
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        projects::ActiveModel {
+            id: Set(project_id),
+            org_id: Set(org_id),
+            slug: Set(slug.clone()),
+            name: Set(name.to_string()),
+            project_type: Set(project_type.as_str().to_string()),
+            domain: Set(domain.to_string()),
+            cors_origins: Set(cors_val.clone()),
+            retention_days: Set(retention as i32),
+            settings: Set(json!({})),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+
+        clients::ActiveModel {
+            id: Set(client_pk),
+            project_id: Set(project_id),
+            name: Set("Default Root Client".to_string()),
+            client_id: Set(public_client_id.clone()),
+            secret_hash: Set(String::new()),
+            mode: Set("root".to_string()),
+            cors_origins: Set(cors_val),
+            revoked_at: Set(None),
+            created_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+
+        let project = ProjectRecord {
+            id: project_id,
+            org_id,
+            slug,
+            name: name.to_string(),
+            project_type,
+            domain: domain.to_string(),
+            cors_origins: cors_vec.clone(),
+            retention_days: retention,
+        };
+        let created_client = CreatedClient {
+            client: ClientRecord {
+                id: client_pk,
+                project_id,
+                name: "Default Root Client".into(),
+                client_id: public_client_id,
+                secret_hash: String::new(),
+                mode: ClientMode::Root,
+                cors_origins: cors_vec,
+            },
+            client_secret: String::new(),
+        };
+        Ok((project, created_client))
+    }
+
+    async fn update_project(
+        &self,
+        project_id: Uuid,
+        name: &str,
+        project_type: ProjectType,
+        domain: &str,
+        cors_origins: &[String],
+        retention_days: u32,
+    ) -> TrackdockResult<Option<ProjectRecord>> {
+        let Some(existing) = projects::Entity::find_by_id(project_id)
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now().timestamp_millis();
+        let cors_vec: Vec<String> = if cors_origins.is_empty() {
+            vec!["*".into()]
+        } else {
+            cors_origins.to_vec()
+        };
+        let cors_val = serde_json::to_value(&cors_vec).unwrap_or_else(|_| json!(["*"]));
+
+        let mut active: projects::ActiveModel = existing.into();
+        active.name = Set(name.to_string());
+        active.project_type = Set(project_type.as_str().to_string());
+        active.domain = Set(domain.to_string());
+        active.cors_origins = Set(cors_val);
+        active.retention_days = Set(retention_days.clamp(7, 3650) as i32);
+        active.updated_at = Set(now);
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_project_record(updated)))
+    }
+
+    async fn delete_project(&self, project_id: Uuid) -> TrackdockResult<bool> {
+        let res = projects::Entity::delete_by_id(project_id)
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn list_clients(&self, project_id: Uuid) -> TrackdockResult<Vec<ClientRecord>> {
+        let rows = clients::Entity::find()
+            .filter(clients::Column::ProjectId.eq(project_id))
+            .filter(clients::Column::RevokedAt.is_null())
+            .order_by_asc(clients::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_client_record).collect())
+    }
+
+    async fn create_client(
+        &self,
+        project_id: Uuid,
+        name: &str,
+        mode: ClientMode,
+        cors_origins: &[String],
+    ) -> TrackdockResult<CreatedClient> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let prefix = match mode {
+            ClientMode::Read => "td_read_",
+            ClientMode::Write => "td_pub_",
+            ClientMode::Root => "td_root_",
+        };
+        let public_client_id = format!("{prefix}{}", &Uuid::new_v4().simple().to_string()[..16]);
+        let plain_secret = format!("td_sec_{}", Uuid::new_v4().simple());
+        let secret_hash = hash_secret(&plain_secret);
+        let cors_vec: Vec<String> = if cors_origins.is_empty() {
+            vec!["*".into()]
+        } else {
+            cors_origins.to_vec()
+        };
+        let cors_val = serde_json::to_value(&cors_vec).unwrap_or_else(|_| json!(["*"]));
+
+        clients::ActiveModel {
+            id: Set(id),
+            project_id: Set(project_id),
+            name: Set(name.to_string()),
+            client_id: Set(public_client_id.clone()),
+            secret_hash: Set(secret_hash.clone()),
+            mode: Set(mode_to_str(mode).to_string()),
+            cors_origins: Set(cors_val),
+            revoked_at: Set(None),
+            created_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+
+        Ok(CreatedClient {
+            client: ClientRecord {
+                id,
+                project_id,
+                name: name.to_string(),
+                client_id: public_client_id,
+                secret_hash,
+                mode,
+                cors_origins: cors_vec,
+            },
+            client_secret: plain_secret,
+        })
+    }
+
+    async fn revoke_client(
+        &self,
+        project_id: Uuid,
+        client_record_id: Uuid,
+    ) -> TrackdockResult<bool> {
+        let now = Utc::now().timestamp_millis();
+        let res = clients::Entity::update_many()
+            .col_expr(clients::Column::RevokedAt, sea_orm::sea_query::Expr::value(now))
+            .filter(clients::Column::Id.eq(client_record_id))
+            .filter(clients::Column::ProjectId.eq(project_id))
+            .filter(clients::Column::RevokedAt.is_null())
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn get_system_state(&self, key: &str) -> TrackdockResult<Option<String>> {
+        let row = system_state::Entity::find_by_id(key.to_string())
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(|m| m.value))
+    }
+
+    async fn set_system_state(&self, key: &str, value: &str) -> TrackdockResult<()> {
+        let now = Utc::now().timestamp_millis();
+        system_state::Entity::insert(system_state::ActiveModel {
+            key: Set(key.to_string()),
+            value: Set(value.to_string()),
+            updated_at: Set(now),
+        })
+        .on_conflict(
+            OnConflict::column(system_state::Column::Key)
+                .update_columns([system_state::Column::Value, system_state::Column::UpdatedAt])
+                .to_owned(),
+        )
+        .exec(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(())
+    }
+
+    async fn ensure_default_project(&self) -> TrackdockResult<ClientRecord> {
+        let pick_best_client = |rows: Vec<clients::Model>| -> Option<ClientRecord> {
+            let mut parsed: Vec<ClientRecord> = rows.into_iter().map(to_client_record).collect();
+            parsed.sort_by_key(|c| match c.mode {
+                ClientMode::Root => 0,
+                ClientMode::Read => 1,
+                ClientMode::Write => 2,
+            });
+            parsed.into_iter().next()
+        };
+
+        let existing = clients::Entity::find()
+            .filter(clients::Column::RevokedAt.is_null())
+            .order_by_asc(clients::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        if let Some(best) = pick_best_client(existing) {
+            return Ok(best);
+        }
+
+        // Re-check inside a write transaction so concurrent first-boot calls to `/v1/bootstrap`
+        // and `/v1/auth/status` never race on the `"default"` org/project UNIQUE constraint.
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        let existing_in_tx = clients::Entity::find()
+            .filter(clients::Column::RevokedAt.is_null())
+            .order_by_asc(clients::Column::CreatedAt)
+            .all(&tx)
+            .await
+            .map_err(map_db)?;
+        if let Some(best) = pick_best_client(existing_in_tx) {
+            let _ = tx.rollback().await;
+            return Ok(best);
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let org = match organizations::Entity::find()
+            .order_by_asc(organizations::Column::CreatedAt)
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        {
+            Some(found) => found,
+            None => {
+                let org_id = Uuid::now_v7();
+                let _ = organizations::Entity::insert(organizations::ActiveModel {
+                    id: Set(org_id),
+                    name: Set("Default Org".to_string()),
+                    slug: Set("default".to_string()),
+                    plan: Set("self_hosted".to_string()),
+                    created_at: Set(now),
+                    updated_at: Set(now),
+                })
+                .on_conflict(
+                    OnConflict::column(organizations::Column::Slug)
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await;
+                organizations::Entity::find()
+                    .order_by_asc(organizations::Column::CreatedAt)
+                    .one(&tx)
+                    .await
+                    .map_err(map_db)?
+                    .ok_or_else(|| TrackdockError::Internal("failed to resolve default org".into()))?
+            }
+        };
+
+        // Reuse an existing project if one already exists (e.g. when all clients were revoked)
+        // instead of creating a duplicate `"Default Project"`.
+        let project = match projects::Entity::find()
+            .filter(projects::Column::OrgId.eq(org.id))
+            .order_by_asc(projects::Column::CreatedAt)
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        {
+            Some(found) => found,
+            None => {
+                let project_id = Uuid::now_v7();
+                let _ = projects::Entity::insert(projects::ActiveModel {
+                    id: Set(project_id),
+                    org_id: Set(org.id),
+                    slug: Set("default".to_string()),
+                    name: Set("Default Project".to_string()),
+                    project_type: Set(ProjectType::Web.as_str().to_string()),
+                    domain: Set("app.example.test".to_string()),
+                    cors_origins: Set(json!(["*"])),
+                    retention_days: Set(365),
+                    settings: Set(json!({})),
+                    created_at: Set(now),
+                    updated_at: Set(now),
+                })
+                .on_conflict(
+                    OnConflict::columns([projects::Column::OrgId, projects::Column::Slug])
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await;
+                projects::Entity::find()
+                    .filter(projects::Column::OrgId.eq(org.id))
+                    .order_by_asc(projects::Column::CreatedAt)
+                    .one(&tx)
+                    .await
+                    .map_err(map_db)?
+                    .ok_or_else(|| {
+                        TrackdockError::Internal("failed to resolve default project".into())
+                    })?
+            }
+        };
+
+        // Re-check clients for the resolved project before inserting a new default client.
+        let proj_clients = clients::Entity::find()
+            .filter(clients::Column::ProjectId.eq(project.id))
+            .filter(clients::Column::RevokedAt.is_null())
+            .order_by_asc(clients::Column::CreatedAt)
+            .all(&tx)
+            .await
+            .map_err(map_db)?;
+        if let Some(best) = pick_best_client(proj_clients) {
+            tx.commit().await.map_err(map_db)?;
+            return Ok(best);
+        }
+
+        let client_pk = Uuid::now_v7();
+        let public_client_id = format!("td_pub_{}", &Uuid::new_v4().simple().to_string()[..16]);
+        clients::ActiveModel {
+            id: Set(client_pk),
+            project_id: Set(project.id),
+            name: Set("Default Web Client".to_string()),
+            client_id: Set(public_client_id.clone()),
+            secret_hash: Set(String::new()),
+            mode: Set("root".to_string()),
+            cors_origins: Set(json!(["*"])),
+            revoked_at: Set(None),
+            created_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+
+        Ok(ClientRecord {
+            id: client_pk,
+            project_id: project.id,
+            name: "Default Web Client".into(),
+            client_id: public_client_id,
+            secret_hash: String::new(),
+            mode: ClientMode::Root,
+            cors_origins: vec!["*".into()],
+        })
+    }
+
+    async fn list_dashboards(&self, project_id: Uuid) -> TrackdockResult<Vec<DashboardRecord>> {
+        let rows = dashboards::Entity::find()
+            .filter(dashboards::Column::ProjectId.eq(project_id))
+            .order_by_desc(dashboards::Column::IsDefault)
+            .order_by_asc(dashboards::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_dashboard_record).collect())
+    }
+
+    async fn create_dashboard(
+        &self,
+        project_id: Uuid,
+        name: &str,
+        description: &str,
+    ) -> TrackdockResult<DashboardRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let inserted = dashboards::ActiveModel {
+            id: Set(id),
+            project_id: Set(project_id),
+            name: Set(name.to_string()),
+            description: Set(description.to_string()),
+            layout: Set(json!([])),
+            is_default: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_dashboard_record(inserted))
+    }
+
+    async fn update_dashboard(
+        &self,
+        project_id: Uuid,
+        dashboard_id: Uuid,
+        name: &str,
+        description: &str,
+    ) -> TrackdockResult<Option<DashboardRecord>> {
+        let Some(existing) = dashboards::Entity::find_by_id(dashboard_id)
+            .filter(dashboards::Column::ProjectId.eq(project_id))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: dashboards::ActiveModel = existing.into();
+        active.name = Set(name.to_string());
+        active.description = Set(description.to_string());
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_dashboard_record(updated)))
+    }
+
+    async fn delete_dashboard(
+        &self,
+        project_id: Uuid,
+        dashboard_id: Uuid,
+    ) -> TrackdockResult<bool> {
+        let res = dashboards::Entity::delete_many()
+            .filter(dashboards::Column::Id.eq(dashboard_id))
+            .filter(dashboards::Column::ProjectId.eq(project_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn list_charts(&self, dashboard_id: Uuid) -> TrackdockResult<Vec<ChartReportRecord>> {
+        let rows = chart_reports::Entity::find()
+            .filter(chart_reports::Column::DashboardId.eq(dashboard_id))
+            .order_by_asc(chart_reports::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_chart_record).collect())
+    }
+
+    async fn create_chart(
+        &self,
+        dashboard_id: Uuid,
+        project_id: Uuid,
+        name: &str,
+        chart_type: &str,
+        query_spec: &Value,
+    ) -> TrackdockResult<ChartReportRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let inserted = chart_reports::ActiveModel {
+            id: Set(id),
+            dashboard_id: Set(dashboard_id),
+            project_id: Set(project_id),
+            name: Set(name.to_string()),
+            chart_type: Set(chart_type.to_string()),
+            query_spec: Set(query_spec.clone()),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_chart_record(inserted))
+    }
+
+    async fn update_chart(
+        &self,
+        project_id: Uuid,
+        chart_id: Uuid,
+        name: &str,
+        chart_type: &str,
+        query_spec: &Value,
+    ) -> TrackdockResult<Option<ChartReportRecord>> {
+        let Some(existing) = chart_reports::Entity::find_by_id(chart_id)
+            .filter(chart_reports::Column::ProjectId.eq(project_id))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: chart_reports::ActiveModel = existing.into();
+        active.name = Set(name.to_string());
+        active.chart_type = Set(chart_type.to_string());
+        active.query_spec = Set(query_spec.clone());
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_chart_record(updated)))
+    }
+
+    async fn delete_chart(&self, project_id: Uuid, chart_id: Uuid) -> TrackdockResult<bool> {
+        let res = chart_reports::Entity::delete_many()
+            .filter(chart_reports::Column::Id.eq(chart_id))
+            .filter(chart_reports::Column::ProjectId.eq(project_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn list_alerts(&self, project_id: Uuid) -> TrackdockResult<Vec<AlertRuleRecord>> {
+        let rows = alert_rules::Entity::find()
+            .filter(alert_rules::Column::ProjectId.eq(project_id))
+            .order_by_desc(alert_rules::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_alert_record).collect())
+    }
+
+    async fn list_all_enabled_alerts(&self) -> TrackdockResult<Vec<AlertRuleRecord>> {
+        let rows = alert_rules::Entity::find()
+            .filter(alert_rules::Column::Enabled.eq(true))
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_alert_record).collect())
+    }
+
+    async fn create_alert(
+        &self,
+        project_id: Uuid,
+        name: &str,
+        kind: &str,
+        condition_spec: &Value,
+        channels_spec: &Value,
+        cooldown_seconds: u32,
+    ) -> TrackdockResult<AlertRuleRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let inserted = alert_rules::ActiveModel {
+            id: Set(id),
+            project_id: Set(project_id),
+            name: Set(name.to_string()),
+            enabled: Set(true),
+            kind: Set(kind.to_string()),
+            condition_spec: Set(condition_spec.clone()),
+            channels_spec: Set(channels_spec.clone()),
+            cooldown_seconds: Set(cooldown_seconds as i32),
+            last_triggered_at: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_alert_record(inserted))
+    }
+
+    async fn update_alert(
+        &self,
+        project_id: Uuid,
+        alert_id: Uuid,
+        enabled: Option<bool>,
+        name: Option<&str>,
+        condition_spec: Option<&Value>,
+        channels_spec: Option<&Value>,
+        cooldown_seconds: Option<u32>,
+    ) -> TrackdockResult<Option<AlertRuleRecord>> {
+        let Some(existing) = alert_rules::Entity::find_by_id(alert_id)
+            .filter(alert_rules::Column::ProjectId.eq(project_id))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: alert_rules::ActiveModel = existing.into();
+        if let Some(v) = enabled {
+            active.enabled = Set(v);
+        }
+        if let Some(v) = name {
+            active.name = Set(v.to_string());
+        }
+        if let Some(v) = condition_spec {
+            active.condition_spec = Set(v.clone());
+        }
+        if let Some(v) = channels_spec {
+            active.channels_spec = Set(v.clone());
+        }
+        if let Some(v) = cooldown_seconds {
+            active.cooldown_seconds = Set(v as i32);
+        }
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_alert_record(updated)))
+    }
+
+    async fn delete_alert(&self, project_id: Uuid, alert_id: Uuid) -> TrackdockResult<bool> {
+        let res = alert_rules::Entity::delete_many()
+            .filter(alert_rules::Column::Id.eq(alert_id))
+            .filter(alert_rules::Column::ProjectId.eq(project_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn record_alert_delivery(
+        &self,
+        alert_id: Uuid,
+        project_id: Uuid,
+        event_name: &str,
+        status: &str,
+        message: &str,
+    ) -> TrackdockResult<AlertDeliveryRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        let inserted = alert_deliveries::ActiveModel {
+            id: Set(id),
+            alert_id: Set(alert_id),
+            project_id: Set(project_id),
+            event_name: Set(event_name.to_string()),
+            status: Set(status.to_string()),
+            message: Set(message.to_string()),
+            created_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+
+        alert_rules::Entity::update_many()
+            .col_expr(
+                alert_rules::Column::LastTriggeredAt,
+                sea_orm::sea_query::Expr::value(now),
+            )
+            .filter(alert_rules::Column::Id.eq(alert_id))
+            .exec(&tx)
+            .await
+            .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(to_delivery_record(inserted))
+    }
+
+    async fn list_alert_deliveries(
+        &self,
+        project_id: Uuid,
+        limit: u32,
+    ) -> TrackdockResult<Vec<AlertDeliveryRecord>> {
+        let rows = alert_deliveries::Entity::find()
+            .filter(alert_deliveries::Column::ProjectId.eq(project_id))
+            .order_by_desc(alert_deliveries::Column::CreatedAt)
+            .limit(limit.clamp(1, 200) as u64)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_delivery_record).collect())
+    }
+
+    async fn list_share_links(&self, project_id: Uuid) -> TrackdockResult<Vec<ShareLinkRecord>> {
+        let rows = share_links::Entity::find()
+            .filter(share_links::Column::ProjectId.eq(project_id))
+            .order_by_desc(share_links::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(|m| to_share_tuple(m).0).collect())
+    }
+
+    async fn create_share_link(
+        &self,
+        project_id: Uuid,
+        dashboard_id: Option<Uuid>,
+        password_hash: Option<&str>,
+        expires_at_ms: Option<i64>,
+    ) -> TrackdockResult<ShareLinkRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let token = format!("sh_{}", &Uuid::new_v4().simple().to_string()[..20]);
+        let inserted = share_links::ActiveModel {
+            id: Set(id),
+            project_id: Set(project_id),
+            dashboard_id: Set(dashboard_id),
+            token: Set(token),
+            password_hash: Set(password_hash.map(ToOwned::to_owned)),
+            expires_at: Set(expires_at_ms),
+            created_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_share_tuple(inserted).0)
+    }
+
+    async fn resolve_share_link(
+        &self,
+        token: &str,
+    ) -> TrackdockResult<Option<(ShareLinkRecord, Option<String>)>> {
+        let row = share_links::Entity::find()
+            .filter(share_links::Column::Token.eq(token))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_share_tuple))
+    }
+
+    async fn delete_share_link(&self, project_id: Uuid, share_id: Uuid) -> TrackdockResult<bool> {
+        let res = share_links::Entity::delete_many()
+            .filter(share_links::Column::Id.eq(share_id))
+            .filter(share_links::Column::ProjectId.eq(project_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn count_users(&self) -> TrackdockResult<u64> {
+        users::Entity::find()
+            .count(&self.read_db)
+            .await
+            .map_err(map_db)
+    }
+
+    async fn create_user(
+        &self,
+        email: &str,
+        name: &str,
+        password_hash: &str,
+    ) -> TrackdockResult<UserRecord> {
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let normalized_email = email.trim().to_ascii_lowercase();
+        let inserted = users::ActiveModel {
+            id: Set(id),
+            email: Set(normalized_email),
+            name: Set(name.to_string()),
+            password_hash: Set(password_hash.to_string()),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("UNIQUE") || msg.contains("duplicate key") {
+                TrackdockError::InvalidInput("email is already registered".into())
+            } else {
+                map_db(e)
+            }
+        })?;
+
+        Ok(UserRecord {
+            id: inserted.id,
+            email: inserted.email,
+            name: inserted.name,
+            created_at_ms: inserted.created_at,
+        })
+    }
+
+    async fn find_user_with_hash(
+        &self,
+        email: &str,
+    ) -> TrackdockResult<Option<(UserRecord, String)>> {
+        let normalized = email.trim().to_ascii_lowercase();
+        let row = users::Entity::find()
+            .filter(users::Column::Email.eq(normalized))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(|u| {
+            (
+                UserRecord {
+                    id: u.id,
+                    email: u.email,
+                    name: u.name,
+                    created_at_ms: u.created_at,
+                },
+                u.password_hash,
+            )
+        }))
+    }
+
+    async fn get_user(&self, user_id: Uuid) -> TrackdockResult<Option<UserRecord>> {
+        let row = users::Entity::find_by_id(user_id)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(|u| UserRecord {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            created_at_ms: u.created_at,
+        }))
+    }
+
+    async fn list_all_orgs(&self) -> TrackdockResult<Vec<OrganizationRecord>> {
+        let rows = organizations::Entity::find()
+            .order_by_asc(organizations::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_org_record).collect())
+    }
+
+    async fn list_user_orgs(&self, user_id: Uuid) -> TrackdockResult<Vec<OrgMembershipSummary>> {
+        let rows = org_members::Entity::find()
+            .filter(org_members::Column::UserId.eq(user_id))
+            .find_also_related(organizations::Entity)
+            .order_by_asc(org_members::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (member, org_opt) in rows {
+            if let Some(org) = org_opt {
+                out.push(OrgMembershipSummary {
+                    org: to_org_record(org),
+                    role: parse_org_role(&member.role)?,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn get_org(&self, org_id: Uuid) -> TrackdockResult<Option<OrganizationRecord>> {
+        let row = organizations::Entity::find_by_id(org_id)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_org_record))
+    }
+
+    async fn create_org(
+        &self,
+        name: &str,
+        owner_user_id: Uuid,
+    ) -> TrackdockResult<(OrganizationRecord, ProjectRecord, CreatedClient)> {
+        let now = Utc::now().timestamp_millis();
+        let org_id = Uuid::now_v7();
+        let slug = self.allocate_org_slug(name).await?;
+
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        let org = organizations::ActiveModel {
+            id: Set(org_id),
+            name: Set(name.to_string()),
+            slug: Set(slug),
+            plan: Set("self_hosted".to_string()),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+
+        org_members::ActiveModel {
+            org_id: Set(org_id),
+            user_id: Set(owner_user_id),
+            role: Set("owner".to_string()),
+            created_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+
+        let (project, client) = self
+            .create_project_in_org(
+                org_id,
+                "Default Project",
+                ProjectType::Web,
+                "",
+                &["*".into()],
+                365,
+            )
+            .await?;
+
+        Ok((to_org_record(org), project, client))
+    }
+
+    async fn update_org(
+        &self,
+        org_id: Uuid,
+        name: &str,
+    ) -> TrackdockResult<Option<OrganizationRecord>> {
+        let Some(existing) = organizations::Entity::find_by_id(org_id)
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: organizations::ActiveModel = existing.into();
+        active.name = Set(name.to_string());
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_org_record(updated)))
+    }
+
+    async fn delete_org(&self, org_id: Uuid) -> TrackdockResult<bool> {
+        let res = organizations::Entity::delete_by_id(org_id)
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn get_member_role(
+        &self,
+        org_id: Uuid,
+        user_id: Uuid,
+    ) -> TrackdockResult<Option<OrgRole>> {
+        let row = org_members::Entity::find_by_id((org_id, user_id))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        row.map(|m| parse_org_role(&m.role)).transpose()
+    }
+
+    async fn list_org_members(&self, org_id: Uuid) -> TrackdockResult<Vec<OrgMemberRecord>> {
+        let rows = org_members::Entity::find()
+            .filter(org_members::Column::OrgId.eq(org_id))
+            .find_also_related(users::Entity)
+            .order_by_asc(org_members::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (member, user_opt) in rows {
+            if let Some(user) = user_opt {
+                out.push(OrgMemberRecord {
+                    org_id: member.org_id,
+                    user_id: member.user_id,
+                    email: user.email,
+                    name: user.name,
+                    role: parse_org_role(&member.role)?,
+                    created_at_ms: member.created_at,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn upsert_org_member(
+        &self,
+        org_id: Uuid,
+        user_id: Uuid,
+        role: OrgRole,
+    ) -> TrackdockResult<()> {
+        let now = Utc::now().timestamp_millis();
+        org_members::Entity::insert(org_members::ActiveModel {
+            org_id: Set(org_id),
+            user_id: Set(user_id),
+            role: Set(role.as_str().to_string()),
+            created_at: Set(now),
+        })
+        .on_conflict(
+            OnConflict::columns([org_members::Column::OrgId, org_members::Column::UserId])
+                .update_column(org_members::Column::Role)
+                .to_owned(),
+        )
+        .exec(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(())
+    }
+
+    async fn remove_org_member(&self, org_id: Uuid, user_id: Uuid) -> TrackdockResult<bool> {
+        let res = org_members::Entity::delete_by_id((org_id, user_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn count_org_owners(&self, org_id: Uuid) -> TrackdockResult<u64> {
+        org_members::Entity::find()
+            .filter(org_members::Column::OrgId.eq(org_id))
+            .filter(org_members::Column::Role.eq("owner"))
+            .count(&self.read_db)
+            .await
+            .map_err(map_db)
+    }
+
+    async fn list_org_invites(&self, org_id: Uuid) -> TrackdockResult<Vec<OrgInviteRecord>> {
+        let rows = org_invitations::Entity::find()
+            .filter(org_invitations::Column::OrgId.eq(org_id))
+            .filter(org_invitations::Column::AcceptedAt.is_null())
+            .find_also_related(organizations::Entity)
+            .order_by_desc(org_invitations::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (inv, org_opt) in rows {
+            out.push(OrgInviteRecord {
+                id: inv.id,
+                org_id: inv.org_id,
+                org_name: org_opt.map(|o| o.name).unwrap_or_default(),
+                email: inv.email,
+                role: parse_org_role(&inv.role)?,
+                token: inv.token,
+                invited_by: inv.invited_by,
+                expires_at_ms: inv.expires_at,
+                accepted_at_ms: inv.accepted_at,
+                created_at_ms: inv.created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn create_org_invite(
+        &self,
+        org_id: Uuid,
+        email: &str,
+        role: OrgRole,
+        invited_by: Option<Uuid>,
+        expires_at_ms: i64,
+    ) -> TrackdockResult<OrgInviteRecord> {
+        let org = organizations::Entity::find_by_id(org_id)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?
+            .ok_or_else(|| TrackdockError::NotFound("organization not found".into()))?;
+        let id = Uuid::now_v7();
+        let now = Utc::now().timestamp_millis();
+        let token = format!("inv_{}", Uuid::new_v4().simple());
+        let normalized_email = email.trim().to_ascii_lowercase();
+
+        org_invitations::ActiveModel {
+            id: Set(id),
+            org_id: Set(org_id),
+            email: Set(normalized_email.clone()),
+            role: Set(role.as_str().to_string()),
+            token: Set(token.clone()),
+            invited_by: Set(invited_by),
+            expires_at: Set(expires_at_ms),
+            accepted_at: Set(None),
+            created_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+
+        Ok(OrgInviteRecord {
+            id,
+            org_id,
+            org_name: org.name,
+            email: normalized_email,
+            role,
+            token,
+            invited_by,
+            expires_at_ms,
+            accepted_at_ms: None,
+            created_at_ms: now,
+        })
+    }
+
+    async fn resolve_org_invite(&self, token: &str) -> TrackdockResult<Option<OrgInviteRecord>> {
+        let row = org_invitations::Entity::find()
+            .filter(org_invitations::Column::Token.eq(token))
+            .find_also_related(organizations::Entity)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+
+        row.map(|(inv, org_opt)| {
+            Ok(OrgInviteRecord {
+                id: inv.id,
+                org_id: inv.org_id,
+                org_name: org_opt.map(|o| o.name).unwrap_or_default(),
+                email: inv.email,
+                role: parse_org_role(&inv.role)?,
+                token: inv.token,
+                invited_by: inv.invited_by,
+                expires_at_ms: inv.expires_at,
+                accepted_at_ms: inv.accepted_at,
+                created_at_ms: inv.created_at,
+            })
+        })
+        .transpose()
+    }
+
+    async fn mark_org_invite_accepted(&self, invite_id: Uuid) -> TrackdockResult<bool> {
+        let now = Utc::now().timestamp_millis();
+        // Atomic single-use claim: only succeeds if the invitation has not been accepted yet.
+        let res = org_invitations::Entity::update_many()
+            .col_expr(
+                org_invitations::Column::AcceptedAt,
+                sea_orm::sea_query::Expr::value(now),
+            )
+            .filter(org_invitations::Column::Id.eq(invite_id))
+            .filter(org_invitations::Column::AcceptedAt.is_null())
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn delete_org_invite(&self, org_id: Uuid, invite_id: Uuid) -> TrackdockResult<bool> {
+        let res = org_invitations::Entity::delete_many()
+            .filter(org_invitations::Column::Id.eq(invite_id))
+            .filter(org_invitations::Column::OrgId.eq(org_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn export_metadata_snapshot(&self) -> TrackdockResult<Value> {
+        Ok(json!({
+            "system_state": system_state::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "organizations": organizations::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "users": users::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "org_members": org_members::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "org_invitations": org_invitations::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "projects": projects::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "clients": clients::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "dashboards": dashboards::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "chart_reports": chart_reports::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "alert_rules": alert_rules::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "alert_deliveries": alert_deliveries::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "share_links": share_links::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+        }))
+    }
+
+    async fn import_metadata_snapshot(&self, snapshot: &Value) -> TrackdockResult<usize> {
+        let parse_vec = |field: &str| -> Value {
+            snapshot.get(field).cloned().unwrap_or_else(|| json!([]))
+        };
+        let sys: Vec<system_state::Model> = serde_json::from_value(parse_vec("system_state"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot system_state: {e}")))?;
+        let orgs: Vec<organizations::Model> = serde_json::from_value(parse_vec("organizations"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot organizations: {e}")))?;
+        let usrs: Vec<users::Model> = serde_json::from_value(parse_vec("users"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot users: {e}")))?;
+        let mems: Vec<org_members::Model> = serde_json::from_value(parse_vec("org_members"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot org_members: {e}")))?;
+        let invs: Vec<org_invitations::Model> = serde_json::from_value(parse_vec("org_invitations"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot org_invitations: {e}")))?;
+        let projs: Vec<projects::Model> = serde_json::from_value(parse_vec("projects"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot projects: {e}")))?;
+        let clis: Vec<clients::Model> = serde_json::from_value(parse_vec("clients"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot clients: {e}")))?;
+        let dashes: Vec<dashboards::Model> = serde_json::from_value(parse_vec("dashboards"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot dashboards: {e}")))?;
+        let charts: Vec<chart_reports::Model> = serde_json::from_value(parse_vec("chart_reports"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot chart_reports: {e}")))?;
+        let alerts: Vec<alert_rules::Model> = serde_json::from_value(parse_vec("alert_rules"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot alert_rules: {e}")))?;
+        let deliveries: Vec<alert_deliveries::Model> =
+            serde_json::from_value(parse_vec("alert_deliveries"))
+                .map_err(|e| TrackdockError::InvalidInput(format!("snapshot alert_deliveries: {e}")))?;
+        let shares: Vec<share_links::Model> = serde_json::from_value(parse_vec("share_links"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot share_links: {e}")))?;
+
+        let project_count = projs.len();
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+
+        for row in sys {
+            let am: system_state::ActiveModel = row.into();
+            let _ = system_state::Entity::insert(am)
+                .on_conflict(OnConflict::column(system_state::Column::Key).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in orgs {
+            let am: organizations::ActiveModel = row.into();
+            let _ = organizations::Entity::insert(am)
+                .on_conflict(OnConflict::column(organizations::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in usrs {
+            let am: users::ActiveModel = row.into();
+            let _ = users::Entity::insert(am)
+                .on_conflict(OnConflict::column(users::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in mems {
+            let am: org_members::ActiveModel = row.into();
+            let _ = org_members::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::columns([org_members::Column::OrgId, org_members::Column::UserId])
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await;
+        }
+        for row in invs {
+            let am: org_invitations::ActiveModel = row.into();
+            let _ = org_invitations::Entity::insert(am)
+                .on_conflict(OnConflict::column(org_invitations::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in projs {
+            let am: projects::ActiveModel = row.into();
+            let _ = projects::Entity::insert(am)
+                .on_conflict(OnConflict::column(projects::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in clis {
+            let am: clients::ActiveModel = row.into();
+            let _ = clients::Entity::insert(am)
+                .on_conflict(OnConflict::column(clients::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in dashes {
+            let am: dashboards::ActiveModel = row.into();
+            let _ = dashboards::Entity::insert(am)
+                .on_conflict(OnConflict::column(dashboards::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in charts {
+            let am: chart_reports::ActiveModel = row.into();
+            let _ = chart_reports::Entity::insert(am)
+                .on_conflict(OnConflict::column(chart_reports::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in alerts {
+            let am: alert_rules::ActiveModel = row.into();
+            let _ = alert_rules::Entity::insert(am)
+                .on_conflict(OnConflict::column(alert_rules::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in deliveries {
+            let am: alert_deliveries::ActiveModel = row.into();
+            let _ = alert_deliveries::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::column(alert_deliveries::Column::Id)
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await;
+        }
+        for row in shares {
+            let am: share_links::ActiveModel = row.into();
+            let _ = share_links::Entity::insert(am)
+                .on_conflict(OnConflict::column(share_links::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+
+        tx.commit().await.map_err(map_db)?;
+        Ok(project_count)
+    }
+}
+
+/// Delegates all `MetadataStore` trait methods from a store wrapper struct (`SqliteStore`, `PgStore`)
+/// to its embedded `SeaOrmMetadataStore` field.
+#[macro_export]
+macro_rules! delegate_metadata_store {
+    ($store:ty, $field:ident) => {
+        #[async_trait::async_trait]
+        impl trackdock_core::MetadataStore for $store {
+            async fn resolve_client(
+                &self,
+                client_id: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ClientRecord>> {
+                self.$field.resolve_client(client_id).await
+            }
+            async fn get_project(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectRecord>> {
+                self.$field.get_project(project_id).await
+            }
+            async fn list_projects(
+                &self,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ProjectRecord>> {
+                self.$field.list_projects().await
+            }
+            async fn list_projects_for_org(
+                &self,
+                org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ProjectRecord>> {
+                self.$field.list_projects_for_org(org_id).await
+            }
+            async fn list_projects_for_user(
+                &self,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ProjectRecord>> {
+                self.$field.list_projects_for_user(user_id).await
+            }
+            async fn create_project(
+                &self,
+                name: &str,
+                project_type: trackdock_core::ProjectType,
+                domain: &str,
+                cors_origins: &[String],
+                retention_days: u32,
+            ) -> trackdock_core::TrackdockResult<(
+                trackdock_core::ProjectRecord,
+                trackdock_core::CreatedClient,
+            )> {
+                self.$field
+                    .create_project(name, project_type, domain, cors_origins, retention_days)
+                    .await
+            }
+            async fn create_project_in_org(
+                &self,
+                org_id: uuid::Uuid,
+                name: &str,
+                project_type: trackdock_core::ProjectType,
+                domain: &str,
+                cors_origins: &[String],
+                retention_days: u32,
+            ) -> trackdock_core::TrackdockResult<(
+                trackdock_core::ProjectRecord,
+                trackdock_core::CreatedClient,
+            )> {
+                self.$field
+                    .create_project_in_org(
+                        org_id,
+                        name,
+                        project_type,
+                        domain,
+                        cors_origins,
+                        retention_days,
+                    )
+                    .await
+            }
+            async fn update_project(
+                &self,
+                project_id: uuid::Uuid,
+                name: &str,
+                project_type: trackdock_core::ProjectType,
+                domain: &str,
+                cors_origins: &[String],
+                retention_days: u32,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectRecord>> {
+                self.$field
+                    .update_project(
+                        project_id,
+                        name,
+                        project_type,
+                        domain,
+                        cors_origins,
+                        retention_days,
+                    )
+                    .await
+            }
+            async fn delete_project(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_project(project_id).await
+            }
+            async fn list_clients(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ClientRecord>> {
+                self.$field.list_clients(project_id).await
+            }
+            async fn create_client(
+                &self,
+                project_id: uuid::Uuid,
+                name: &str,
+                mode: trackdock_core::ClientMode,
+                cors_origins: &[String],
+            ) -> trackdock_core::TrackdockResult<trackdock_core::CreatedClient> {
+                self.$field
+                    .create_client(project_id, name, mode, cors_origins)
+                    .await
+            }
+            async fn revoke_client(
+                &self,
+                project_id: uuid::Uuid,
+                client_record_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.revoke_client(project_id, client_record_id).await
+            }
+            async fn get_system_state(
+                &self,
+                key: &str,
+            ) -> trackdock_core::TrackdockResult<Option<String>> {
+                self.$field.get_system_state(key).await
+            }
+            async fn set_system_state(
+                &self,
+                key: &str,
+                value: &str,
+            ) -> trackdock_core::TrackdockResult<()> {
+                self.$field.set_system_state(key, value).await
+            }
+            async fn ensure_default_project(
+                &self,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ClientRecord> {
+                self.$field.ensure_default_project().await
+            }
+            async fn list_dashboards(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::DashboardRecord>> {
+                self.$field.list_dashboards(project_id).await
+            }
+            async fn create_dashboard(
+                &self,
+                project_id: uuid::Uuid,
+                name: &str,
+                description: &str,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::DashboardRecord> {
+                self.$field
+                    .create_dashboard(project_id, name, description)
+                    .await
+            }
+            async fn update_dashboard(
+                &self,
+                project_id: uuid::Uuid,
+                dashboard_id: uuid::Uuid,
+                name: &str,
+                description: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::DashboardRecord>> {
+                self.$field
+                    .update_dashboard(project_id, dashboard_id, name, description)
+                    .await
+            }
+            async fn delete_dashboard(
+                &self,
+                project_id: uuid::Uuid,
+                dashboard_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_dashboard(project_id, dashboard_id).await
+            }
+            async fn list_charts(
+                &self,
+                dashboard_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ChartReportRecord>> {
+                self.$field.list_charts(dashboard_id).await
+            }
+            async fn create_chart(
+                &self,
+                dashboard_id: uuid::Uuid,
+                project_id: uuid::Uuid,
+                name: &str,
+                chart_type: &str,
+                query_spec: &serde_json::Value,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ChartReportRecord> {
+                self.$field
+                    .create_chart(dashboard_id, project_id, name, chart_type, query_spec)
+                    .await
+            }
+            async fn update_chart(
+                &self,
+                project_id: uuid::Uuid,
+                chart_id: uuid::Uuid,
+                name: &str,
+                chart_type: &str,
+                query_spec: &serde_json::Value,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ChartReportRecord>> {
+                self.$field
+                    .update_chart(project_id, chart_id, name, chart_type, query_spec)
+                    .await
+            }
+            async fn delete_chart(
+                &self,
+                project_id: uuid::Uuid,
+                chart_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_chart(project_id, chart_id).await
+            }
+            async fn list_alerts(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::AlertRuleRecord>> {
+                self.$field.list_alerts(project_id).await
+            }
+            async fn list_all_enabled_alerts(
+                &self,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::AlertRuleRecord>> {
+                self.$field.list_all_enabled_alerts().await
+            }
+            async fn create_alert(
+                &self,
+                project_id: uuid::Uuid,
+                name: &str,
+                kind: &str,
+                condition_spec: &serde_json::Value,
+                channels_spec: &serde_json::Value,
+                cooldown_seconds: u32,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::AlertRuleRecord> {
+                self.$field
+                    .create_alert(
+                        project_id,
+                        name,
+                        kind,
+                        condition_spec,
+                        channels_spec,
+                        cooldown_seconds,
+                    )
+                    .await
+            }
+            async fn update_alert(
+                &self,
+                project_id: uuid::Uuid,
+                alert_id: uuid::Uuid,
+                enabled: Option<bool>,
+                name: Option<&str>,
+                condition_spec: Option<&serde_json::Value>,
+                channels_spec: Option<&serde_json::Value>,
+                cooldown_seconds: Option<u32>,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::AlertRuleRecord>> {
+                self.$field
+                    .update_alert(
+                        project_id,
+                        alert_id,
+                        enabled,
+                        name,
+                        condition_spec,
+                        channels_spec,
+                        cooldown_seconds,
+                    )
+                    .await
+            }
+            async fn delete_alert(
+                &self,
+                project_id: uuid::Uuid,
+                alert_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_alert(project_id, alert_id).await
+            }
+            async fn record_alert_delivery(
+                &self,
+                alert_id: uuid::Uuid,
+                project_id: uuid::Uuid,
+                event_name: &str,
+                status: &str,
+                message: &str,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::AlertDeliveryRecord> {
+                self.$field
+                    .record_alert_delivery(alert_id, project_id, event_name, status, message)
+                    .await
+            }
+            async fn list_alert_deliveries(
+                &self,
+                project_id: uuid::Uuid,
+                limit: u32,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::AlertDeliveryRecord>> {
+                self.$field.list_alert_deliveries(project_id, limit).await
+            }
+            async fn list_share_links(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ShareLinkRecord>> {
+                self.$field.list_share_links(project_id).await
+            }
+            async fn create_share_link(
+                &self,
+                project_id: uuid::Uuid,
+                dashboard_id: Option<uuid::Uuid>,
+                password_hash: Option<&str>,
+                expires_at_ms: Option<i64>,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ShareLinkRecord> {
+                self.$field
+                    .create_share_link(project_id, dashboard_id, password_hash, expires_at_ms)
+                    .await
+            }
+            async fn resolve_share_link(
+                &self,
+                token: &str,
+            ) -> trackdock_core::TrackdockResult<
+                Option<(trackdock_core::ShareLinkRecord, Option<String>)>,
+            > {
+                self.$field.resolve_share_link(token).await
+            }
+            async fn delete_share_link(
+                &self,
+                project_id: uuid::Uuid,
+                share_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_share_link(project_id, share_id).await
+            }
+            async fn count_users(&self) -> trackdock_core::TrackdockResult<u64> {
+                self.$field.count_users().await
+            }
+            async fn create_user(
+                &self,
+                email: &str,
+                name: &str,
+                password_hash: &str,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::UserRecord> {
+                self.$field.create_user(email, name, password_hash).await
+            }
+            async fn find_user_with_hash(
+                &self,
+                email: &str,
+            ) -> trackdock_core::TrackdockResult<Option<(trackdock_core::UserRecord, String)>> {
+                self.$field.find_user_with_hash(email).await
+            }
+            async fn get_user(
+                &self,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::UserRecord>> {
+                self.$field.get_user(user_id).await
+            }
+            async fn list_all_orgs(
+                &self,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::OrganizationRecord>> {
+                self.$field.list_all_orgs().await
+            }
+            async fn list_user_orgs(
+                &self,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::OrgMembershipSummary>> {
+                self.$field.list_user_orgs(user_id).await
+            }
+            async fn get_org(
+                &self,
+                org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::OrganizationRecord>> {
+                self.$field.get_org(org_id).await
+            }
+            async fn create_org(
+                &self,
+                name: &str,
+                owner_user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<(
+                trackdock_core::OrganizationRecord,
+                trackdock_core::ProjectRecord,
+                trackdock_core::CreatedClient,
+            )> {
+                self.$field.create_org(name, owner_user_id).await
+            }
+            async fn update_org(
+                &self,
+                org_id: uuid::Uuid,
+                name: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::OrganizationRecord>> {
+                self.$field.update_org(org_id, name).await
+            }
+            async fn delete_org(
+                &self,
+                org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_org(org_id).await
+            }
+            async fn get_member_role(
+                &self,
+                org_id: uuid::Uuid,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::OrgRole>> {
+                self.$field.get_member_role(org_id, user_id).await
+            }
+            async fn list_org_members(
+                &self,
+                org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::OrgMemberRecord>> {
+                self.$field.list_org_members(org_id).await
+            }
+            async fn upsert_org_member(
+                &self,
+                org_id: uuid::Uuid,
+                user_id: uuid::Uuid,
+                role: trackdock_core::OrgRole,
+            ) -> trackdock_core::TrackdockResult<()> {
+                self.$field.upsert_org_member(org_id, user_id, role).await
+            }
+            async fn remove_org_member(
+                &self,
+                org_id: uuid::Uuid,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.remove_org_member(org_id, user_id).await
+            }
+            async fn count_org_owners(
+                &self,
+                org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<u64> {
+                self.$field.count_org_owners(org_id).await
+            }
+            async fn list_org_invites(
+                &self,
+                org_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::OrgInviteRecord>> {
+                self.$field.list_org_invites(org_id).await
+            }
+            async fn create_org_invite(
+                &self,
+                org_id: uuid::Uuid,
+                email: &str,
+                role: trackdock_core::OrgRole,
+                invited_by: Option<uuid::Uuid>,
+                expires_at_ms: i64,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::OrgInviteRecord> {
+                self.$field
+                    .create_org_invite(org_id, email, role, invited_by, expires_at_ms)
+                    .await
+            }
+            async fn resolve_org_invite(
+                &self,
+                token: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::OrgInviteRecord>> {
+                self.$field.resolve_org_invite(token).await
+            }
+            async fn mark_org_invite_accepted(
+                &self,
+                invite_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.mark_org_invite_accepted(invite_id).await
+            }
+            async fn delete_org_invite(
+                &self,
+                org_id: uuid::Uuid,
+                invite_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_org_invite(org_id, invite_id).await
+            }
+            async fn export_metadata_snapshot(
+                &self,
+            ) -> trackdock_core::TrackdockResult<serde_json::Value> {
+                self.$field.export_metadata_snapshot().await
+            }
+            async fn import_metadata_snapshot(
+                &self,
+                snapshot: &serde_json::Value,
+            ) -> trackdock_core::TrackdockResult<usize> {
+                self.$field.import_metadata_snapshot(snapshot).await
+            }
+        }
+    };
+}

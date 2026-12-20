@@ -1,0 +1,76 @@
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from trackdock import TrackdockClient
+
+
+class _RecorderHandler(BaseHTTPRequestHandler):
+    received = []
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        self.__class__.received.append(
+            {
+                "path": self.path,
+                "client_id": self.headers.get("trackdock-client-id"),
+                "client_secret": self.headers.get("trackdock-client-secret"),
+                "body": body,
+            }
+        )
+        self.send_response(202)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"accepted":1}')
+
+    def log_message(self, format, *args):
+        return
+
+
+class TrackdockPythonSdkTest(unittest.TestCase):
+    def setUp(self):
+        _RecorderHandler.received = []
+        self.server = HTTPServer(("127.0.0.1", 0), _RecorderHandler)
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_batch_track_revenue_and_ai_generation(self):
+        with TrackdockClient(
+            client_id="td_pub_py123",
+            client_secret="td_sec_py456",
+            api_url=f"http://127.0.0.1:{self.port}",
+            batch_size=10,
+        ) as td:
+            td.identify("user_py_1", email="py@example.test")
+            td.revenue(49.0, "usd", profile_id="user_py_1", properties={"plan": "pro"})
+            td.ai_generation(
+                model="gpt-4o-mini",
+                provider="openai",
+                input_tokens=500,
+                output_tokens=150,
+                cost_usd=0.0012,
+                latency_ms=420,
+                profile_id="user_py_1",
+            )
+
+        self.assertEqual(len(_RecorderHandler.received), 1)
+        req = _RecorderHandler.received[0]
+        self.assertEqual(req["path"], "/track")
+        self.assertEqual(req["client_id"], "td_pub_py123")
+        self.assertEqual(req["client_secret"], "td_sec_py456")
+        self.assertEqual(len(req["body"]), 3)
+        self.assertEqual(req["body"][0]["type"], "identify")
+        self.assertEqual(req["body"][1]["payload"]["currency"], "USD")
+        self.assertEqual(req["body"][2]["payload"]["name"], "$ai_generation")
+        self.assertEqual(req["body"][2]["payload"]["source"], "server")
+
+
+if __name__ == "__main__":
+    unittest.main()

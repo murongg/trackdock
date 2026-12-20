@@ -1,0 +1,72 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/trackdock-core",
+    "crates/trackdock-ingest",
+    "crates/trackdock-worker",
+    "crates/trackdock-meta-orm",
+    "crates/trackdock-store-sqlite",
+    "crates/trackdock-store-pg",
+    "crates/trackdock-store-ch",
+    "crates/trackdock-store-conformance",
+    "crates/trackdock-api",
+    "crates/trackdock-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+repository = "https://github.com/trackdock/trackdock"
+authors = ["Trackdock Contributors"]
+
+[workspace.dependencies]
+# Internal crates
+trackdock-core = { path = "crates/trackdock-core" }
+trackdock-ingest = { path = "crates/trackdock-ingest" }
+trackdock-worker = { path = "crates/trackdock-worker" }
+trackdock-meta-orm = { path = "crates/trackdock-meta-orm" }
+trackdock-store-sqlite = { path = "crates/trackdock-store-sqlite" }
+trackdock-store-pg = { path = "crates/trackdock-store-pg" }
+trackdock-store-ch = { path = "crates/trackdock-store-ch" }
+trackdock-store-conformance = { path = "crates/trackdock-store-conformance" }
+trackdock-api = { path = "crates/trackdock-api" }
+
+# Async & HTTP
+tokio = { version = "1.44", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-core = "0.3"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros"] }
+tower = { version = "0.5", features = ["limit", "timeout"] }
+tower-http = { version = "0.6", features = ["cors", "compression-gzip", "trace", "limit"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Serialization & Core utils
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.16", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Hashing, Storage & Static Embed
+blake3 = "1.8"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+maxminddb = "0.24"
+moka = { version = "0.12", features = ["future"] }
+redis = { version = "0.29", features = ["tokio-comp"] }
+async-nats = "0.40"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
+sea-orm = { version = "1.1", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "with-uuid", "with-json", "macros"] }
+rust-embed = "8.7"
+mime_guess = "2.0"
+
+# Work around Apple ld64 mis-aligned LINKEDIT string pool on release proc-macro dylibs
+# (e.g. sqlx-macros on macOS); only affects build-time proc-macros, never the runtime binary.
+[profile.release.build-override]
+debug = true

@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Repeat, Save } from 'lucide-react';
+import { LineChart } from '@/components/charts/line-chart';
+import { toast } from '@/components/motion/animated-toast-stack';
+import { Button } from '@/components/motion/button/base';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/motion/card';
+import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import { BeSelect } from '@/components/openpanel-layout';
+import { type CustomEventKey } from '@/data/studio-dimensions';
+import {
+  buildDateRange,
+  trackdockApi,
+  type DashboardDto,
+  type RetentionResultDto,
+  type TimeRangeKey,
+} from '@/lib/api';
+import { useT } from '@/lib/app-i18n';
+import { useProjectEvents } from '@/lib/use-project-events';
+import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
+
+interface RetentionPageProps {
+  clientId: string;
+  range: TimeRangeKey;
+  refreshTick: number;
+  dashboards: DashboardDto[];
+  canWrite?: boolean;
+  onSaveToDashboard: (dashboardId: string, spec: CustomChartSpec) => Promise<void>;
+}
+
+export function RetentionPage({
+  clientId,
+  range,
+  refreshTick,
+  dashboards,
+  canWrite = true,
+  onSaveToDashboard,
+}: RetentionPageProps) {
+  const t = useT();
+  const { options: eventOptions } = useProjectEvents(clientId, false);
+  const [startEvent, setStartEvent] = useState<Exclude<CustomEventKey, '$all'>>('screen_view');
+  const [returnEvent, setReturnEvent] = useState<string>('any');
+  const [period, setPeriod] = useState<'day' | 'week' | 'month'>('day');
+  const [periods, setPeriods] = useState<number>(7);
+  const [result, setResult] = useState<RetentionResultDto | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [targetDash, setTargetDash] = useState<string>(dashboards[0]?.id ?? '');
+
+  useEffect(() => {
+    if (!dashboards.some((d) => d.id === targetDash)) {
+      setTargetDash(dashboards[0]?.id ?? '');
+    }
+  }, [dashboards, targetDash]);
+
+  const loadRetention = useCallback(async () => {
+    if (!clientId) return;
+    setLoading(true);
+    try {
+      const effectiveRange: TimeRangeKey = range === '24h' ? '7d' : range;
+      const res = await trackdockApi.queryRetention(clientId, {
+        range: buildDateRange(effectiveRange),
+        start_event: { label: startEvent, event_name: startEvent, filters: [] },
+        return_event:
+          returnEvent === 'any'
+            ? null
+            : { label: returnEvent, event_name: returnEvent, filters: [] },
+        period,
+        periods,
+      });
+      setResult(res);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Retention query failed');
+    } finally {
+      setLoading(false);
+    }
+  }, [clientId, range, startEvent, returnEvent, period, periods]);
+
+  useEffect(() => {
+    void loadRetention();
+  }, [loadRetention, refreshTick]);
+
+  const cohorts = result?.cohorts ?? [];
+  const prefix = period === 'day' ? 'D' : period === 'week' ? 'W' : 'M';
+
+  // Weighted average retention curve across all cohorts
+  const { curveCategories, curveValues } = useMemo(() => {
+    const cats = Array.from({ length: periods }, (_, i) => `${prefix}${i}`);
+    const vals = Array.from({ length: periods }, (_, idx) => {
+      let totalSize = 0;
+      let totalRetained = 0;
+      for (const c of cohorts) {
+        if (idx < c.retained.length) {
+          totalSize += c.cohort_size;
+          totalRetained += c.retained[idx];
+        }
+      }
+      return totalSize > 0 ? Number(((totalRetained / totalSize) * 100).toFixed(1)) : 0;
+    });
+    return { curveCategories: cats, curveValues: vals };
+  }, [cohorts, periods, prefix]);
+
+  const handleSave = async () => {
+    const dashId = targetDash || dashboards[0]?.id;
+    if (!dashId) return;
+    setSaving(true);
+    try {
+      const spec: CustomChartSpec = {
+        id: 'new_retention',
+        title: `${startEvent} → ${returnEvent === 'any' ? 'Any Event' : returnEvent} (${period})`,
+        chartType: 'retention',
+        series: [{ id: 's1', event: startEvent, agg: 'unique_users' }],
+        filters: [],
+        breakdown: 'none',
+        range: range === '24h' ? '7d' : range,
+        bucket: period,
+        cumulative: false,
+        comparePrevious: false,
+        funnelSteps: ['screen_view', 'signup_completed'],
+        funnelWindow: '7d',
+        funnelOrder: 'loose',
+        retentionPeriod: period,
+        retentionReturnEvent: returnEvent === 'any' ? null : returnEvent,
+        retentionPeriods: periods,
+        span: 2,
+      };
+      await onSaveToDashboard(dashId, spec);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Control Strip */}
+      <Card size="compact">
+        <CardContent className="flex flex-wrap items-center justify-between gap-3 py-1 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">{t('retention.cohortStart')}</span>
+              <BeSelect
+                value={startEvent}
+                onValueChange={(v) => setStartEvent(v as Exclude<CustomEventKey, '$all'>)}
+                className="w-44"
+                triggerClassName="font-mono"
+                options={eventOptions}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">{t('retention.returnEvent')}</span>
+              <BeSelect
+                value={returnEvent}
+                onValueChange={setReturnEvent}
+                className="w-44"
+                triggerClassName="font-mono"
+                options={[
+                  { value: 'any', label: t('retention.anyEvent') },
+                  ...eventOptions,
+                ]}
+              />
+            </div>
+            <Tabs
+              value={period}
+              onValueChange={(v) => setPeriod(v as 'day' | 'week' | 'month')}
+              variant="segment"
+            >
+              <TabsList>
+                <TabsTrigger value="day">{t('retention.daily')}</TabsTrigger>
+                <TabsTrigger value="week">{t('retention.weekly')}</TabsTrigger>
+                <TabsTrigger value="month">{t('retention.monthly')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <BeSelect
+              value={String(periods)}
+              onValueChange={(v) => setPeriods(Number(v))}
+              className="w-28"
+              triggerClassName="font-mono"
+              options={[
+                { value: '7', label: t('retention.periods', { count: 7 }) },
+                { value: '14', label: t('retention.periods', { count: 14 }) },
+              ]}
+            />
+          </div>
+
+          {canWrite && dashboards.length > 0 && (
+            <div className="flex items-center gap-2">
+              {dashboards.length > 1 && (
+                <BeSelect
+                  value={targetDash}
+                  onValueChange={setTargetDash}
+                  className="w-40"
+                  options={dashboards.map((d) => ({ value: d.id, label: d.name }))}
+                />
+              )}
+              <Button size="sm" variant="primary" disabled={saving} onClick={handleSave}>
+                <Save className="size-3.5" />
+                {t('retention.pinToDashboard')}
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Weighted Retention Curve */}
+      <Card size="compact">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Repeat className="size-4 text-muted-foreground" />
+            {t('retention.curveTitle')}
+          </CardTitle>
+          <CardDescription>
+            {t('retention.curveDesc', { count: periods })} {loading ? `· ${t('common.syncing')}` : ''}
+          </CardDescription>
+          <CardAction>
+            <span className="font-mono text-xs text-blue-400">
+              {prefix}1: {curveValues[1] ?? 0}%
+            </span>
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          <LineChart
+            series={[
+              {
+                id: 'retention',
+                name: '%',
+                color: '#3b82f6',
+                values: curveValues,
+              },
+            ]}
+            categories={curveCategories}
+            variant="area"
+            curve="monotone"
+            label={t('retention.curveTitle')}
+            formatValue={(v) => `${v}%`}
+          />
+        </CardContent>
+      </Card>
+
+      {/* Cohort Heatmap Matrix */}
+      <Card size="compact">
+        <CardHeader>
+          <CardTitle className="text-sm">{t('retention.matrixTitle')}</CardTitle>
+          <CardDescription>
+            {t('retention.matrixDesc', { event: startEvent })}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {cohorts.length === 0 ? (
+            <div className="py-12 text-center text-xs text-muted-foreground">
+              {t('retention.noCohorts')}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted-foreground">
+                    <th className="py-2 pr-3 text-left font-medium">{t('retention.cohortDate')}</th>
+                    <th className="px-2 py-2 text-right font-medium">{t('common.users')}</th>
+                    {curveCategories.map((col) => (
+                      <th key={col} className="px-1.5 py-2 text-center font-mono font-medium">
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {cohorts.map((c) => {
+                    const dateLabel = new Date(c.cohort_ms).toISOString().slice(0, 10);
+                    return (
+                      <tr key={c.cohort_ms} className="border-b border-border/50">
+                        <td className="py-2 pr-3 font-mono text-[11px]">{dateLabel}</td>
+                        <td className="px-2 py-2 text-right font-mono text-[11px] tabular-nums">
+                          {c.cohort_size}
+                        </td>
+                        {c.retained.map((count, idx) => {
+                          const pct =
+                            c.cohort_size > 0 ? Math.round((count / c.cohort_size) * 100) : 0;
+                          const alpha = idx === 0 ? 0.55 : Math.max(0.06, (pct / 100) * 0.5);
+                          return (
+                            <td key={idx} className="p-1 text-center">
+                              <div
+                                className="rounded px-2 py-1.5 font-mono text-[11px] tabular-nums"
+                                style={{ backgroundColor: `rgba(59, 130, 246, ${alpha})` }}
+                                title={`${count} / ${c.cohort_size} users (${pct}%)`}
+                              >
+                                {pct}%
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

@@ -1,0 +1,351 @@
+use std::sync::Arc;
+
+use axum::http::{header, HeaderMap};
+use trackdock_core::{
+    ClientMode, ClientRecord, MetadataStore, OrgRole, TrackdockError, TrackdockResult,
+};
+use trackdock_ingest::{verify_hmac_sha256_hex, verify_secret};
+use uuid::Uuid;
+
+use crate::{ApiError, AppState};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessScope {
+    Write,
+    Read,
+    Root,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequiredOrgRole {
+    Read,
+    Write,
+    Admin,
+    Owner,
+}
+
+impl RequiredOrgRole {
+    pub fn satisfied_by(self, role: OrgRole) -> bool {
+        match self {
+            Self::Read => true,
+            Self::Write => role.can_write_analytics(),
+            Self::Admin => role.can_manage_org(),
+            Self::Owner => role == OrgRole::Owner,
+        }
+    }
+}
+
+/// Returns true by default (`TRACKDOCK_REQUIRE_AUTH=true`) or once any user account exists.
+/// Anonymous dashboard access is only permitted when an operator explicitly sets
+/// `TRACKDOCK_REQUIRE_AUTH=false` on a fresh instance with zero registered users.
+pub async fn is_auth_enforced(state: &AppState) -> Result<bool, ApiError> {
+    if state.config.require_auth {
+        return Ok(true);
+    }
+    Ok(state.meta.count_users().await? > 0)
+}
+
+pub fn require_bearer_user_id(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
+    extract_bearer_user_id(headers, &signing_secret(state))
+        .ok_or_else(|| TrackdockError::Unauthorized("authentication required".into()).into())
+}
+
+pub async fn require_org_membership(
+    state: &AppState,
+    headers: &HeaderMap,
+    org_id: Uuid,
+    required: RequiredOrgRole,
+) -> Result<(Uuid, OrgRole), ApiError> {
+    let user_id = require_bearer_user_id(state, headers)?;
+    let role = state
+        .meta
+        .get_member_role(org_id, user_id)
+        .await?
+        .ok_or_else(|| {
+            TrackdockError::Unauthorized("you do not belong to this organization".into())
+        })?;
+    if !required.satisfied_by(role) {
+        return Err(TrackdockError::Unauthorized(format!(
+            "organization role '{}' is not permitted for this operation",
+            role.as_str()
+        ))
+        .into());
+    }
+    Ok((user_id, role))
+}
+
+/// Resolves client credentials from `trackdock-client-id` / `openpanel-client-id` headers
+/// (plus optional fallback `cid`) and enforces OpenPanel-compatible `ClientMode`, secret,
+/// and multi-tenant organization membership / RBAC rules.
+pub async fn resolve_client_with_scope(
+    state: &AppState,
+    headers: &HeaderMap,
+    fallback_cid: Option<String>,
+    scope: AccessScope,
+) -> Result<ClientRecord, ApiError> {
+    let required_role = match scope {
+        AccessScope::Write | AccessScope::Read => RequiredOrgRole::Read,
+        AccessScope::Root => RequiredOrgRole::Admin,
+    };
+    resolve_client_with_role(state, headers, fallback_cid, scope, required_role).await
+}
+
+pub async fn resolve_client_with_role(
+    state: &AppState,
+    headers: &HeaderMap,
+    fallback_cid: Option<String>,
+    scope: AccessScope,
+    required_role: RequiredOrgRole,
+) -> Result<ClientRecord, ApiError> {
+    let header_cid = headers
+        .get("trackdock-client-id")
+        .or_else(|| headers.get("openpanel-client-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+
+    let client_id = header_cid.or(fallback_cid).ok_or_else(|| {
+        TrackdockError::Unauthorized(
+            "missing client_id (header trackdock-client-id / openpanel-client-id)".into(),
+        )
+    })?;
+
+    let client = state
+        .meta
+        .resolve_client(&client_id)
+        .await?
+        .ok_or_else(|| TrackdockError::Unauthorized("unknown or revoked client_id".into()))?;
+
+    // Public ingestion (`/track`, replay ingest, crawler ingest) only authenticates via client_id
+    // so browser SDKs never require a user session token, while still enforcing Write/Root mode.
+    if scope == AccessScope::Write {
+        if !matches!(client.mode, ClientMode::Write | ClientMode::Root) {
+            return Err(TrackdockError::Unauthorized(format!(
+                "client mode '{:?}' is not permitted for ingestion",
+                client.mode
+            ))
+            .into());
+        }
+        return Ok(client);
+    }
+
+    // 1. If a valid signed Bearer session token is provided, enforce strict tenant membership
+    //    and role checks against the project's owning organization.
+    //    Authenticated org members are not blocked if the default Root client was revoked and
+    //    only a Read/Write client remains, because their authorization comes from org RBAC.
+    if let Some(user_id) = extract_bearer_user_id(headers, &signing_secret(state)) {
+        let project = state
+            .meta
+            .get_project(client.project_id)
+            .await?
+            .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+        let role = state
+            .meta
+            .get_member_role(project.org_id, user_id)
+            .await?
+            .ok_or_else(|| {
+                TrackdockError::Unauthorized(
+                    "access denied: project belongs to another organization".into(),
+                )
+            })?;
+        if !required_role.satisfied_by(role) {
+            return Err(TrackdockError::Unauthorized(format!(
+                "organization role '{}' is not permitted for this operation",
+                role.as_str()
+            ))
+            .into());
+        }
+        return Ok(client);
+    }
+
+    // For non-Bearer callers (API keys or anonymous local dev), enforce ClientMode strictly.
+    let mode_ok = match scope {
+        AccessScope::Write => matches!(client.mode, ClientMode::Write | ClientMode::Root),
+        AccessScope::Read => matches!(client.mode, ClientMode::Read | ClientMode::Root),
+        AccessScope::Root => matches!(client.mode, ClientMode::Root),
+    };
+    if !mode_ok {
+        return Err(TrackdockError::Unauthorized(format!(
+            "client mode '{:?}' is not permitted for this operation",
+            client.mode
+        ))
+        .into());
+    }
+
+    // 2. Programmatic server-to-server / MCP access: verify `trackdock-client-secret` for
+    //    protected clients (those minted with a non-empty secret_hash).
+    //    Security invariant: a Read-only API key must never satisfy Write/Admin/Owner endpoints.
+    if !client.secret_hash.is_empty() {
+        if required_role != RequiredOrgRole::Read && client.mode != ClientMode::Root {
+            return Err(TrackdockError::Unauthorized(
+                "root client key required for write or admin operations".into(),
+            )
+            .into());
+        }
+        let provided_secret = headers
+            .get("trackdock-client-secret")
+            .or_else(|| headers.get("openpanel-client-secret"))
+            .and_then(|v| v.to_str().ok());
+
+        match provided_secret {
+            Some(sec) if verify_secret(sec, &client.secret_hash) => return Ok(client),
+            _ => {
+                return Err(TrackdockError::Unauthorized(
+                    "missing or invalid trackdock-client-secret for protected client".into(),
+                )
+                .into());
+            }
+        }
+    }
+
+    // 3. Once any user exists (multi-tenant mode active), default secret-less clients cannot
+    //    read or manage projects anonymously — callers must authenticate with a Bearer token
+    //    or a protected client secret.
+    if is_auth_enforced(state).await? {
+        return Err(TrackdockError::Unauthorized(
+            "authentication required: supply Authorization Bearer token or protected client secret"
+                .into(),
+        )
+        .into());
+    }
+
+    Ok(client)
+}
+
+pub async fn resolve_read_project(state: &AppState, headers: &HeaderMap) -> Result<Uuid, ApiError> {
+    let client =
+        resolve_client_with_role(state, headers, None, AccessScope::Read, RequiredOrgRole::Read)
+            .await?;
+    Ok(client.project_id)
+}
+
+pub async fn resolve_write_project(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Uuid, ApiError> {
+    let client = resolve_client_with_role(
+        state,
+        headers,
+        None,
+        AccessScope::Read,
+        RequiredOrgRole::Write,
+    )
+    .await?;
+    Ok(client.project_id)
+}
+
+pub async fn resolve_admin_project(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Uuid, ApiError> {
+    let client = resolve_client_with_role(
+        state,
+        headers,
+        None,
+        AccessScope::Root,
+        RequiredOrgRole::Admin,
+    )
+    .await?;
+    Ok(client.project_id)
+}
+
+/// Resolves the HMAC session signing secret once at startup:
+/// 1. Uses `TRACKDOCK_AUTH_SECRET` if explicitly configured (rejecting empty or placeholder values).
+/// 2. Otherwise generates a persistent 256-bit CSPRNG secret stored in `system_state`.
+pub async fn resolve_or_create_auth_secret(
+    meta: &Arc<dyn MetadataStore>,
+) -> TrackdockResult<String> {
+    if let Ok(raw) = std::env::var("TRACKDOCK_AUTH_SECRET") {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(TrackdockError::InvalidInput(
+                "TRACKDOCK_AUTH_SECRET must not be empty when set".into(),
+            ));
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "change-me-in-production" | "changeme" | "secret" | "password"
+        ) || trimmed.len() < 16
+        {
+            return Err(TrackdockError::InvalidInput(
+                "TRACKDOCK_AUTH_SECRET is too weak; provide a random secret of at least 16 chars"
+                    .into(),
+            ));
+        }
+        return Ok(trimmed.to_string());
+    }
+
+    const KEY: &str = "auth_signing_secret";
+    if let Some(existing) = meta.get_system_state(KEY).await? {
+        if existing.len() >= 32 {
+            return Ok(existing);
+        }
+    }
+    let generated = format!(
+        "{}{}",
+        Uuid::new_v4().simple(),
+        Uuid::new_v4().simple()
+    );
+    meta.set_system_state(KEY, &generated).await?;
+    Ok(generated)
+}
+
+/// Picks the best default client for UI bootstrapping (Root > Read > Write).
+pub fn pick_preferred_client_id(clients: &[ClientRecord]) -> Option<String> {
+    clients
+        .iter()
+        .min_by_key(|c| match c.mode {
+            ClientMode::Root => 0,
+            ClientMode::Read => 1,
+            ClientMode::Write => 2,
+        })
+        .map(|c| c.client_id.clone())
+}
+
+pub fn signing_secret(state: &AppState) -> String {
+    state.auth_secret.clone()
+}
+
+/// Issues a compact HMAC-SHA256 signed bearer token (`<user_id>.<exp_ms>.<sig_hex>`).
+pub fn issue_session_token(user_id: Uuid, ttl_ms: i64, secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let exp = chrono::Utc::now().timestamp_millis() + ttl_ms;
+    let payload = format!("{user_id}.{exp}");
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
+    mac.update(payload.as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    format!("{payload}.{sig}")
+}
+
+pub fn extract_bearer_user_id(headers: &HeaderMap, secret: &str) -> Option<Uuid> {
+    let raw = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())?;
+    let token = raw.strip_prefix("Bearer ")?.trim();
+    verify_session_token(token, secret)
+}
+
+pub fn verify_session_token(token: &str, secret: &str) -> Option<Uuid> {
+    if secret.trim().is_empty() {
+        return None;
+    }
+    let mut parts = token.split('.');
+    let uid_str = parts.next()?;
+    let exp_str = parts.next()?;
+    let sig = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let exp: i64 = exp_str.parse().ok()?;
+    if chrono::Utc::now().timestamp_millis() > exp {
+        return None;
+    }
+    let payload = format!("{uid_str}.{exp_str}");
+    if !verify_hmac_sha256_hex(payload.as_bytes(), sig, secret) {
+        return None;
+    }
+    Uuid::parse_str(uid_str).ok()
+}

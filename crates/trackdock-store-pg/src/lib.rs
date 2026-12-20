@@ -1,0 +1,2181 @@
+mod compiler;
+mod meta;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{DateTime, NaiveDate, Utc};
+use serde_json::Value;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use tracing::{debug, info};
+use trackdock_core::{
+    AiCrawlerHit, AiModelStat, AiObservabilityResult, BreakdownQuery, BreakdownResult,
+    BreakdownRow, CrawlerBotStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
+    EventPage, EventSource, EventStore, FieldRef, FilterRule, FunnelOrder, FunnelQuery,
+    FunnelResult, FunnelStepResult, LiveStatsResult, MaintenanceStats, MetricAgg, MetricsQuery,
+    MetricsResult, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileSummary,
+    ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary, RetentionCohortRow, RetentionQuery,
+    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, StandardColumn,
+    TimeBucket, TimelinePage, TrackdockError, TrackdockResult, TrendPoint, TrendQuery, TrendResult,
+    TrendSeriesResult,
+};
+use trackdock_meta_orm::SeaOrmMetadataStore;
+use uuid::Uuid;
+
+use crate::compiler::{
+    agg_sql_expr, field_text_expr, push_filters, push_single_filter, RESOLVED_PROFILE_EXPR,
+};
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations/postgres");
+
+/// L1 PostgreSQL store implementing both `MetadataStore` and `EventStore`.
+/// Uses native `UUID`, `JSONB`, range-partitioned `events`, and batched multi-row inserts.
+#[derive(Clone)]
+pub struct PgStore {
+    pub(crate) pool: PgPool,
+    pub(crate) meta_orm: SeaOrmMetadataStore,
+}
+
+impl PgStore {
+    pub async fn connect(database_url: &str) -> TrackdockResult<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(16)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect(database_url)
+            .await
+            .map_err(map_sqlx)?;
+
+        MIGRATOR.run(&pool).await.map_err(map_migrate)?;
+        backfill_pg_hourly_rollup_if_empty(&pool).await?;
+        backfill_pg_daily_dim_rollup_if_empty(&pool).await?;
+        ensure_pg_daily_partitions(&pool, Utc::now().timestamp_millis()).await;
+        info!("initialized L1 PostgreSQL store (SeaORM metadata + partitioned events)");
+        let meta_orm = SeaOrmMetadataStore::from_pg_pool(pool.clone());
+        Ok(Self { pool, meta_orm })
+    }
+
+    async fn query_metrics_window(
+        &self,
+        project_id: Uuid,
+        range: &DateRange,
+        filters: &[FilterRule],
+    ) -> TrackdockResult<MetricsResult> {
+        let mut qb = QueryBuilder::<Postgres>::new(format!(
+            "SELECT \
+                COUNT(*) AS total_events, \
+                COUNT(DISTINCT {RESOLVED_PROFILE_EXPR}) AS unique_visitors, \
+                COUNT(DISTINCT NULLIF(session_id, '')) AS total_sessions, \
+                COALESCE(SUM(CASE WHEN name = 'screen_view' THEN 1 ELSE 0 END), 0) AS pageviews, \
+                COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION AS total_revenue \
+             FROM events WHERE project_id = "
+        ));
+        qb.push_bind(project_id);
+        qb.push(" AND created_at >= ");
+        qb.push_bind(range.start_ms);
+        qb.push(" AND created_at < ");
+        qb.push_bind(range.end_ms);
+        push_filters(&mut qb, filters)?;
+
+        let mut sess_qb = QueryBuilder::<Postgres>::new(
+            "SELECT \
+                COUNT(*) AS sess_cnt, \
+                COALESCE(AVG(duration_ms), 0.0)::DOUBLE PRECISION AS avg_dur, \
+                COALESCE(SUM(CASE WHEN event_count <= 1 THEN 1 ELSE 0 END), 0) AS bounced \
+             FROM sessions WHERE project_id = ",
+        );
+        sess_qb.push_bind(project_id);
+        sess_qb.push(" AND started_at >= ");
+        sess_qb.push_bind(range.start_ms);
+        sess_qb.push(" AND started_at < ");
+        sess_qb.push_bind(range.end_ms);
+
+        if !filters.is_empty() {
+            sess_qb.push(
+                " AND session_id IN (SELECT DISTINCT session_id FROM events WHERE project_id = ",
+            );
+            sess_qb.push_bind(project_id);
+            sess_qb.push(" AND created_at >= ");
+            sess_qb.push_bind(range.start_ms);
+            sess_qb.push(" AND created_at < ");
+            sess_qb.push_bind(range.end_ms);
+            sess_qb.push(" AND session_id != ''");
+            push_filters(&mut sess_qb, filters)?;
+            sess_qb.push(")");
+        }
+
+        let (row, srow) = tokio::try_join!(
+            async { qb.build().fetch_one(&self.pool).await.map_err(map_sqlx) },
+            async { sess_qb.build().fetch_one(&self.pool).await.map_err(map_sqlx) }
+        )?;
+
+        let sess_cnt = srow.get::<i64, _>("sess_cnt");
+        let bounced = srow.get::<i64, _>("bounced");
+        let bounce_rate = if sess_cnt > 0 {
+            (bounced as f64 / sess_cnt as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        Ok(MetricsResult {
+            total_events: row.get::<i64, _>("total_events").max(0) as u64,
+            unique_visitors: row.get::<i64, _>("unique_visitors").max(0) as u64,
+            total_sessions: row.get::<i64, _>("total_sessions").max(0) as u64,
+            pageviews: row.get::<i64, _>("pageviews").max(0) as u64,
+            bounce_rate,
+            avg_session_duration_ms: srow.get::<f64, _>("avg_dur"),
+            total_revenue: row.get::<f64, _>("total_revenue"),
+            previous: None,
+        })
+    }
+}
+
+#[async_trait]
+impl EventStore for PgStore {
+    async fn insert_events(&self, batch: &[EnrichedEvent], idempotent: bool) -> TrackdockResult<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        // Chunk to stay comfortably below PostgreSQL's 65,535 bind-parameter limit (25 cols * 250 = 6,250).
+        let now_ms = Utc::now().timestamp_millis();
+        for chunk in batch.chunks(250) {
+            let mut qb = QueryBuilder::<Postgres>::new(
+                "WITH inserted AS (INSERT INTO events ( \
+                    event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
+                    path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
+                    country, region, city, device, browser, os, revenue, currency, properties \
+                 ) ",
+            );
+            qb.push_values(chunk, |mut b, e| {
+                b.push_bind(e.event_id)
+                    .push_bind(e.project_id)
+                    .push_bind(&e.name)
+                    .push_bind(e.source.as_str())
+                    .push_bind(&e.profile_id)
+                    .push_bind(&e.device_id)
+                    .push_bind(&e.session_id)
+                    .push_bind(e.created_at_ms)
+                    .push_bind(&e.path)
+                    .push_bind(&e.origin)
+                    .push_bind(&e.referrer)
+                    .push_bind(&e.channel)
+                    .push_bind(&e.ai_engine)
+                    .push_bind(&e.utm_source)
+                    .push_bind(&e.utm_medium)
+                    .push_bind(&e.utm_campaign)
+                    .push_bind(&e.country)
+                    .push_bind(&e.region)
+                    .push_bind(&e.city)
+                    .push_bind(&e.device)
+                    .push_bind(&e.browser)
+                    .push_bind(&e.os)
+                    .push_bind(e.revenue)
+                    .push_bind(&e.currency)
+                    .push_bind(&e.properties);
+            });
+            if idempotent {
+                qb.push(" ON CONFLICT (created_at, event_id) DO NOTHING");
+            }
+            // Atomically update BOTH `events_hourly_rollup` and `events_daily_dim_rollup`
+            // from ONLY actually-inserted rows so idempotent retries never double-count.
+            qb.push(
+                " RETURNING project_id, \
+                    ((created_at / 3600000) * 3600000)::BIGINT AS hour_ts, \
+                    ((created_at / 86400000) * 86400000)::BIGINT AS day_ts, \
+                    name, path, referrer, channel, ai_engine, country, browser, os, device, \
+                    COALESCE(revenue, 0.0)::DOUBLE PRECISION AS rev), \
+                 up_hourly AS ( \
+                    INSERT INTO events_hourly_rollup (project_id, hour_ts, name, event_count, revenue_sum, updated_at) \
+                    SELECT project_id, hour_ts, name, COUNT(*)::BIGINT, COALESCE(SUM(rev), 0.0)::DOUBLE PRECISION, ",
+            );
+            qb.push_bind(now_ms);
+            qb.push(
+                " FROM inserted GROUP BY project_id, hour_ts, name \
+                  ON CONFLICT (project_id, hour_ts, name) DO UPDATE SET \
+                    event_count = events_hourly_rollup.event_count + EXCLUDED.event_count, \
+                    revenue_sum = events_hourly_rollup.revenue_sum + EXCLUDED.revenue_sum, \
+                    updated_at = EXCLUDED.updated_at \
+                 ) \
+                 INSERT INTO events_daily_dim_rollup (project_id, day_ts, dim_key, dim_val, event_count, revenue_sum, updated_at) \
+                 SELECT i.project_id, i.day_ts, d.dim_key, d.dim_val, COUNT(*)::BIGINT, COALESCE(SUM(i.rev), 0.0)::DOUBLE PRECISION, ",
+            );
+            qb.push_bind(now_ms);
+            qb.push(
+                " FROM inserted i \
+                 CROSS JOIN LATERAL (VALUES \
+                    ('path', i.path), ('referrer', i.referrer), ('channel', i.channel), \
+                    ('ai_engine', i.ai_engine), ('country', i.country), ('browser', i.browser), \
+                    ('os', i.os), ('device', i.device) \
+                 ) AS d(dim_key, dim_val) \
+                 WHERE d.dim_val != '' \
+                 GROUP BY i.project_id, i.day_ts, d.dim_key, d.dim_val \
+                 ON CONFLICT (project_id, day_ts, dim_key, dim_val) DO UPDATE SET \
+                    event_count = events_daily_dim_rollup.event_count + EXCLUDED.event_count, \
+                    revenue_sum = events_daily_dim_rollup.revenue_sum + EXCLUDED.revenue_sum, \
+                    updated_at = EXCLUDED.updated_at",
+            );
+            qb.build().execute(&self.pool).await.map_err(map_sqlx)?;
+        }
+        Ok(())
+    }
+
+    async fn upsert_sessions(&self, batch: &[SessionDelta]) -> TrackdockResult<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await.map_err(map_sqlx)?;
+        for s in batch {
+            sqlx::query(
+                "INSERT INTO sessions ( \
+                    project_id, session_id, profile_id, device_id, started_at, ended_at, duration_ms, \
+                    event_count, pageview_count, entry_path, exit_path, referrer, channel, ai_engine, \
+                    utm_source, utm_medium, utm_campaign, country, device, browser, os, updated_at \
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) \
+                 ON CONFLICT (project_id, session_id) DO UPDATE SET \
+                    profile_id = EXCLUDED.profile_id, \
+                    started_at = LEAST(sessions.started_at, EXCLUDED.started_at), \
+                    ended_at = GREATEST(sessions.ended_at, EXCLUDED.ended_at), \
+                    duration_ms = GREATEST(sessions.ended_at, EXCLUDED.ended_at) - LEAST(sessions.started_at, EXCLUDED.started_at), \
+                    event_count = GREATEST(sessions.event_count, EXCLUDED.event_count), \
+                    pageview_count = GREATEST(sessions.pageview_count, EXCLUDED.pageview_count), \
+                    exit_path = EXCLUDED.exit_path, \
+                    updated_at = EXCLUDED.updated_at",
+            )
+            .bind(s.project_id)
+            .bind(&s.session_id)
+            .bind(&s.profile_id)
+            .bind(&s.device_id)
+            .bind(s.started_at_ms)
+            .bind(s.ended_at_ms)
+            .bind(s.duration_ms as i64)
+            .bind(s.event_count as i32)
+            .bind(s.pageview_count as i32)
+            .bind(&s.entry_path)
+            .bind(&s.exit_path)
+            .bind(&s.referrer)
+            .bind(&s.channel)
+            .bind(&s.ai_engine)
+            .bind(&s.utm_source)
+            .bind(&s.utm_medium)
+            .bind(&s.utm_campaign)
+            .bind(&s.country)
+            .bind(&s.device)
+            .bind(&s.browser)
+            .bind(&s.os)
+            .bind(s.updated_at_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+        }
+        tx.commit().await.map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn apply_profile_mutations(&self, batch: &[ProfileMutation]) -> TrackdockResult<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await.map_err(map_sqlx)?;
+        for m in batch {
+            match m {
+                ProfileMutation::Identify {
+                    project_id,
+                    profile_id,
+                    device_id,
+                    email,
+                    first_name,
+                    last_name,
+                    avatar,
+                    properties,
+                    seen_at_ms,
+                } => {
+                    sqlx::query(
+                        "INSERT INTO profiles ( \
+                            project_id, profile_id, email, first_name, last_name, avatar, properties, \
+                            first_seen, last_seen, updated_at \
+                         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,$8) \
+                         ON CONFLICT (project_id, profile_id) DO UPDATE SET \
+                            email = COALESCE(EXCLUDED.email, profiles.email), \
+                            first_name = COALESCE(EXCLUDED.first_name, profiles.first_name), \
+                            last_name = COALESCE(EXCLUDED.last_name, profiles.last_name), \
+                            avatar = COALESCE(EXCLUDED.avatar, profiles.avatar), \
+                            properties = profiles.properties || EXCLUDED.properties, \
+                            first_seen = LEAST(profiles.first_seen, EXCLUDED.first_seen), \
+                            last_seen = GREATEST(profiles.last_seen, EXCLUDED.last_seen), \
+                            updated_at = EXCLUDED.updated_at",
+                    )
+                    .bind(project_id)
+                    .bind(profile_id)
+                    .bind(email)
+                    .bind(first_name)
+                    .bind(last_name)
+                    .bind(avatar)
+                    .bind(properties)
+                    .bind(*seen_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx)?;
+
+                    if let Some(dev_id) = device_id.as_deref().filter(|s| !s.is_empty()) {
+                        sqlx::query(
+                            "INSERT INTO identity_map (project_id, device_id, profile_id, created_at, updated_at) \
+                             VALUES ($1, $2, $3, $4, $4) \
+                             ON CONFLICT (project_id, device_id) DO UPDATE SET \
+                                profile_id = EXCLUDED.profile_id, updated_at = EXCLUDED.updated_at",
+                        )
+                        .bind(project_id)
+                        .bind(dev_id)
+                        .bind(profile_id)
+                        .bind(*seen_at_ms)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_sqlx)?;
+                    }
+                }
+                ProfileMutation::Increment {
+                    project_id,
+                    profile_id,
+                    metric_key,
+                    delta,
+                    updated_at_ms,
+                } => {
+                    sqlx::query(
+                        "INSERT INTO profile_counters (project_id, profile_id, metric_key, value, updated_at) \
+                         VALUES ($1, $2, $3, $4, $5) \
+                         ON CONFLICT (project_id, profile_id, metric_key) DO UPDATE SET \
+                            value = profile_counters.value + EXCLUDED.value, \
+                            updated_at = EXCLUDED.updated_at",
+                    )
+                    .bind(project_id)
+                    .bind(profile_id)
+                    .bind(metric_key)
+                    .bind(*delta)
+                    .bind(*updated_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx)?;
+                }
+                ProfileMutation::Alias {
+                    project_id,
+                    device_id,
+                    profile_id,
+                    updated_at_ms,
+                } => {
+                    sqlx::query(
+                        "INSERT INTO identity_map (project_id, device_id, profile_id, created_at, updated_at) \
+                         VALUES ($1, $2, $3, $4, $4) \
+                         ON CONFLICT (project_id, device_id) DO UPDATE SET \
+                            profile_id = EXCLUDED.profile_id, updated_at = EXCLUDED.updated_at",
+                    )
+                    .bind(project_id)
+                    .bind(device_id)
+                    .bind(profile_id)
+                    .bind(*updated_at_ms)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx)?;
+                }
+            }
+        }
+        tx.commit().await.map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn insert_crawler_hits(&self, batch: &[AiCrawlerHit]) -> TrackdockResult<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for chunk in batch.chunks(250) {
+            let mut qb = QueryBuilder::<Postgres>::new(
+                "INSERT INTO ai_crawler_hits ( \
+                    hit_id, project_id, bot_name, bot_category, method, path, status_code, \
+                    latency_ms, response_bytes, user_agent, created_at \
+                 ) ",
+            );
+            qb.push_values(chunk, |mut b, h| {
+                b.push_bind(h.hit_id)
+                    .push_bind(h.project_id)
+                    .push_bind(&h.bot_name)
+                    .push_bind(&h.bot_category)
+                    .push_bind(&h.method)
+                    .push_bind(&h.path)
+                    .push_bind(h.status_code as i32)
+                    .push_bind(h.latency_ms as i32)
+                    .push_bind(h.response_bytes as i32)
+                    .push_bind(&h.user_agent)
+                    .push_bind(h.created_at_ms);
+            });
+            qb.push(" ON CONFLICT (hit_id) DO NOTHING");
+            qb.build().execute(&self.pool).await.map_err(map_sqlx)?;
+        }
+        Ok(())
+    }
+
+    async fn insert_replay_segment(&self, seg: &ReplaySegment) -> TrackdockResult<()> {
+        sqlx::query(
+            "INSERT INTO replay_segments ( \
+                segment_id, project_id, session_id, profile_id, seq, started_at, ended_at, \
+                event_count, payload_json, created_at \
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) \
+             ON CONFLICT (segment_id) DO NOTHING",
+        )
+        .bind(seg.segment_id)
+        .bind(seg.project_id)
+        .bind(&seg.session_id)
+        .bind(&seg.profile_id)
+        .bind(seg.seq as i32)
+        .bind(seg.started_at_ms)
+        .bind(seg.ended_at_ms)
+        .bind(seg.event_count as i32)
+        .bind(&seg.payload)
+        .bind(seg.created_at_ms)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn query_metrics(&self, q: &MetricsQuery) -> TrackdockResult<MetricsResult> {
+        q.range.validate()?;
+        if q.compare_previous {
+            let span = q.range.end_ms - q.range.start_ms;
+            let prev_range = DateRange {
+                start_ms: q.range.start_ms - span,
+                end_ms: q.range.start_ms,
+                timezone: q.range.timezone.clone(),
+            };
+            let (mut current, prev) = tokio::try_join!(
+                self.query_metrics_window(q.project_id, &q.range, &q.filters),
+                self.query_metrics_window(q.project_id, &prev_range, &q.filters),
+            )?;
+            current.previous = Some(Box::new(prev));
+            Ok(current)
+        } else {
+            self.query_metrics_window(q.project_id, &q.range, &q.filters)
+                .await
+        }
+    }
+
+    async fn query_live_stats(
+        &self,
+        project_id: Uuid,
+        now_ms: i64,
+    ) -> TrackdockResult<LiveStatsResult> {
+        let online_since = now_ms - 5 * 60_000;
+        let chart_since = now_ms - 30 * 60_000;
+
+        let online_row = sqlx::query(&format!(
+            "SELECT \
+                COUNT(DISTINCT {RESOLVED_PROFILE_EXPR}) AS online_visitors, \
+                COUNT(DISTINCT CASE WHEN ai_engine != '' THEN {RESOLVED_PROFILE_EXPR} END) AS ai_online, \
+                COUNT(DISTINCT NULLIF(session_id, '')) AS active_sessions \
+             FROM events WHERE project_id = $1 AND created_at >= $2 AND created_at <= $3"
+        ))
+        .bind(project_id)
+        .bind(online_since)
+        .bind(now_ms)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        let bucket_rows = sqlx::query(
+            "SELECT ((created_at - $1) / 60000)::BIGINT AS minute_idx, COUNT(*) AS cnt \
+             FROM events WHERE project_id = $2 AND created_at >= $1 AND created_at < $3 \
+             GROUP BY minute_idx",
+        )
+        .bind(chart_since)
+        .bind(project_id)
+        .bind(now_ms)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        let mut per_minute = vec![0u64; 30];
+        for r in bucket_rows {
+            let idx = r.get::<i64, _>("minute_idx");
+            if (0..30).contains(&idx) {
+                per_minute[idx as usize] = r.get::<i64, _>("cnt").max(0) as u64;
+            }
+        }
+
+        Ok(LiveStatsResult {
+            online_visitors: online_row.get::<i64, _>("online_visitors").max(0) as u64,
+            ai_online_visitors: online_row.get::<i64, _>("ai_online").max(0) as u64,
+            active_sessions: online_row.get::<i64, _>("active_sessions").max(0) as u64,
+            per_minute,
+        })
+    }
+
+    async fn query_trends(&self, q: &TrendQuery) -> TrackdockResult<TrendResult> {
+        q.range.validate()?;
+        if q.series.len() > 1 {
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, series) in q.series.iter().cloned().enumerate() {
+                let store = self.clone();
+                let single_q = TrendQuery {
+                    series: vec![series],
+                    ..q.clone()
+                };
+                set.spawn(async move {
+                    store
+                        .query_trends(&single_q)
+                        .await
+                        .map(|r| (idx, r.series))
+                });
+            }
+            let mut ordered = Vec::with_capacity(q.series.len());
+            while let Some(joined) = set.join_next().await {
+                let item = joined
+                    .map_err(|e| TrackdockError::Internal(format!("pg trend task join: {e}")))??;
+                ordered.push(item);
+            }
+            ordered.sort_by_key(|(idx, _)| *idx);
+            return Ok(TrendResult {
+                series: ordered.into_iter().flat_map(|(_, v)| v).collect(),
+            });
+        }
+        let effective_bucket = q.range.effective_bucket(q.bucket);
+        let bucket_ms = match effective_bucket {
+            TimeBucket::Minute => 60_000_i64,
+            TimeBucket::Hour => 3_600_000_i64,
+            TimeBucket::Day => 86_400_000_i64,
+            TimeBucket::Week => 7 * 86_400_000_i64,
+            TimeBucket::Month => 30 * 86_400_000_i64,
+        };
+
+        let breakdown_expr = match &q.breakdown {
+            Some(field) => Some(field_text_expr(field)?),
+            None => None,
+        };
+
+        let first_bucket = (q.range.start_ms / bucket_ms) * bucket_ms;
+        let last_bucket = ((q.range.end_ms - 1).max(q.range.start_ms) / bucket_ms) * bucket_ms;
+        let (first_full_hour, last_full_hour) = full_hour_bounds(q.range.start_ms, q.range.end_ms);
+        let mut series_results = Vec::new();
+        for s in &q.series {
+            let rollup_col = if breakdown_expr.is_none()
+                && s.filters.is_empty()
+                && !matches!(effective_bucket, TimeBucket::Minute)
+            {
+                match (s.agg, &s.agg_field) {
+                    (MetricAgg::Count, _) => Some("event_count"),
+                    (MetricAgg::Sum, None)
+                    | (MetricAgg::Sum, Some(FieldRef::Column(StandardColumn::Revenue))) => {
+                        Some("revenue_sum")
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            let mut grouped: HashMap<String, HashMap<i64, f64>> = HashMap::new();
+            if let Some(col) = rollup_col.filter(|_| first_full_hour < last_full_hour) {
+                let mut map: HashMap<i64, f64> = HashMap::new();
+                let ev_filter = s
+                    .event_name
+                    .as_deref()
+                    .filter(|n| !n.is_empty() && *n != "$all");
+
+                // 1. Complete hours served from O(hours) `events_hourly_rollup`.
+                let mut rqb = QueryBuilder::<Postgres>::new(format!(
+                    "SELECT ((hour_ts / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
+                            COALESCE(SUM({col}), 0.0)::DOUBLE PRECISION AS val \
+                     FROM events_hourly_rollup WHERE project_id = "
+                ));
+                rqb.push_bind(q.project_id);
+                rqb.push(" AND hour_ts >= ");
+                rqb.push_bind(first_full_hour);
+                rqb.push(" AND hour_ts < ");
+                rqb.push_bind(last_full_hour);
+                if let Some(ev_name) = ev_filter {
+                    rqb.push(" AND name = ");
+                    rqb.push_bind(ev_name);
+                }
+                rqb.push(" GROUP BY bucket_ms");
+                for r in rqb.build().fetch_all(&self.pool).await.map_err(map_sqlx)? {
+                    let b_ts: i64 = r.get("bucket_ms");
+                    let val: f64 = r.get("val");
+                    *map.entry(b_ts).or_insert(0.0) += val;
+                }
+
+                // 2. Partial head/tail edges (< 1h each) merged from raw `events` for ms-exactness.
+                let agg_expr = agg_sql_expr(s.agg, s.agg_field.as_ref())?;
+                for (edge_start, edge_end) in [
+                    (q.range.start_ms, first_full_hour),
+                    (last_full_hour, q.range.end_ms),
+                ] {
+                    if edge_start >= edge_end {
+                        continue;
+                    }
+                    let mut eqb = QueryBuilder::<Postgres>::new(format!(
+                        "SELECT ((created_at / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
+                                {agg_expr} AS val FROM events WHERE project_id = "
+                    ));
+                    eqb.push_bind(q.project_id);
+                    eqb.push(" AND created_at >= ");
+                    eqb.push_bind(edge_start);
+                    eqb.push(" AND created_at < ");
+                    eqb.push_bind(edge_end);
+                    if let Some(ev_name) = ev_filter {
+                        eqb.push(" AND name = ");
+                        eqb.push_bind(ev_name);
+                    }
+                    eqb.push(" GROUP BY bucket_ms");
+                    for r in eqb.build().fetch_all(&self.pool).await.map_err(map_sqlx)? {
+                        let b_ts: i64 = r.get("bucket_ms");
+                        let val: f64 = r.get("val");
+                        *map.entry(b_ts).or_insert(0.0) += val;
+                    }
+                }
+                grouped.insert(String::new(), map);
+            } else {
+                let agg_expr = agg_sql_expr(s.agg, s.agg_field.as_ref())?;
+                let mut qb = QueryBuilder::<Postgres>::new(format!(
+                    "SELECT ((created_at / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, "
+                ));
+                if let Some(ref b_expr) = breakdown_expr {
+                    qb.push(format!("COALESCE(NULLIF({b_expr}, ''), '(none)') AS bval, "));
+                } else {
+                    qb.push("'' AS bval, ");
+                }
+                qb.push(format!("{agg_expr} AS val FROM events WHERE project_id = "));
+                qb.push_bind(q.project_id);
+                qb.push(" AND created_at >= ");
+                qb.push_bind(q.range.start_ms);
+                qb.push(" AND created_at < ");
+                qb.push_bind(q.range.end_ms);
+                if let Some(ref ev_name) = s.event_name {
+                    if !ev_name.is_empty() && ev_name != "$all" {
+                        qb.push(" AND name = ");
+                        qb.push_bind(ev_name);
+                    }
+                }
+                push_filters(&mut qb, &s.filters)?;
+                qb.push(" GROUP BY bucket_ms, bval ORDER BY bucket_ms ASC");
+
+                let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+                for r in rows {
+                    let bval: String = r.get("bval");
+                    let b_ts: i64 = r.get("bucket_ms");
+                    let val: f64 = r.get("val");
+                    grouped.entry(bval).or_default().insert(b_ts, val);
+                }
+            }
+
+            if breakdown_expr.is_none() {
+                let map = grouped.remove("").unwrap_or_default();
+                series_results.push(TrendSeriesResult {
+                    id: s.id.clone(),
+                    breakdown_value: None,
+                    points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                });
+            } else {
+                let mut dims: Vec<(String, f64, HashMap<i64, f64>)> = grouped
+                    .into_iter()
+                    .map(|(k, m)| {
+                        let total: f64 = m.values().sum();
+                        (k, total, m)
+                    })
+                    .collect();
+                dims.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                for (bval, _, map) in dims.into_iter().take(q.breakdown_limit.clamp(1, 25) as usize) {
+                    series_results.push(TrendSeriesResult {
+                        id: s.id.clone(),
+                        breakdown_value: Some(bval),
+                        points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                    });
+                }
+            }
+        }
+
+        Ok(TrendResult {
+            series: series_results,
+        })
+    }
+
+    async fn query_funnel(&self, q: &FunnelQuery) -> TrackdockResult<FunnelResult> {
+        q.range.validate()?;
+        if q.steps.len() < 2 {
+            return Err(TrackdockError::InvalidInput(
+                "funnel requires at least 2 steps".into(),
+            ));
+        }
+
+        let mut qb = QueryBuilder::<Postgres>::new("");
+        if matches!(q.order, FunnelOrder::Loose) {
+            let first_step = &q.steps[0];
+            qb.push(format!(
+                "WITH step1_users AS (SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS uid \
+                 FROM events WHERE project_id = "
+            ));
+            qb.push_bind(q.project_id);
+            qb.push(" AND created_at >= ");
+            qb.push_bind(q.range.start_ms);
+            qb.push(" AND created_at < ");
+            qb.push_bind(q.range.end_ms);
+            qb.push(" AND name = ");
+            qb.push_bind(&first_step.event_name);
+            for f in &first_step.filters {
+                qb.push(" AND ");
+                push_single_filter(&mut qb, f)?;
+            }
+            qb.push(") ");
+        }
+        qb.push(format!(
+            "SELECT {RESOLVED_PROFILE_EXPR} AS uid, created_at, "
+        ));
+        for (idx, step) in q.steps.iter().enumerate() {
+            if idx > 0 {
+                qb.push(", ");
+            }
+            qb.push("CASE WHEN name = ");
+            qb.push_bind(&step.event_name);
+            for f in &step.filters {
+                qb.push(" AND ");
+                push_single_filter(&mut qb, f)?;
+            }
+            qb.push(format!(" THEN 1 ELSE 0 END AS m_{idx}"));
+        }
+        qb.push(" FROM events WHERE project_id = ");
+        qb.push_bind(q.project_id);
+        qb.push(" AND created_at >= ");
+        qb.push_bind(q.range.start_ms);
+        qb.push(" AND created_at < ");
+        qb.push_bind(q.range.end_ms);
+        if matches!(q.order, FunnelOrder::Loose) {
+            qb.push(" AND name IN (");
+            let mut sep = qb.separated(", ");
+            for step in &q.steps {
+                sep.push_bind(&step.event_name);
+            }
+            qb.push(format!(
+                ") AND {RESOLVED_PROFILE_EXPR} IN (SELECT uid FROM step1_users)"
+            ));
+        }
+        qb.push(" ORDER BY uid ASC, created_at ASC, event_id ASC");
+
+        let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+        let step_count = q.steps.len();
+        let window_ms = (q.window_seconds as i64).saturating_mul(1000);
+
+        let mut by_user: HashMap<String, Vec<(i64, Vec<bool>)>> = HashMap::new();
+        for r in rows {
+            let uid: String = r.get("uid");
+            let ts: i64 = r.get("created_at");
+            let mut flags = Vec::with_capacity(step_count);
+            for idx in 0..step_count {
+                let col_name = format!("m_{idx}");
+                flags.push(r.get::<i32, _>(col_name.as_str()) != 0);
+            }
+            by_user.entry(uid).or_default().push((ts, flags));
+        }
+
+        let mut reached = vec![0u64; step_count];
+        for events in by_user.values() {
+            let max_step = evaluate_user_funnel(events, step_count, window_ms, q.order);
+            for slot in reached.iter_mut().take(max_step) {
+                *slot += 1;
+            }
+        }
+
+        let first = reached.first().copied().unwrap_or(0);
+        let steps = q
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let users = reached[idx];
+                let conversion_rate = if first > 0 {
+                    (users as f64 / first as f64) * 100.0
+                } else {
+                    0.0
+                };
+                FunnelStepResult {
+                    label: s.label.clone(),
+                    users,
+                    conversion_rate,
+                }
+            })
+            .collect();
+
+        Ok(FunnelResult { steps })
+    }
+
+    async fn query_retention(&self, q: &RetentionQuery) -> TrackdockResult<RetentionResult> {
+        q.range.validate()?;
+        let period_ms = match q.period {
+            TimeBucket::Minute => 60_000_i64,
+            TimeBucket::Hour => 3_600_000_i64,
+            TimeBucket::Day => 86_400_000_i64,
+            TimeBucket::Week => 7 * 86_400_000_i64,
+            TimeBucket::Month => 30 * 86_400_000_i64,
+        };
+        let periods = q.periods.clamp(1, 30) as usize;
+        let scan_end = q.range.end_ms + (periods as i64) * period_ms;
+
+        let mut start_qb = QueryBuilder::<Postgres>::new(format!(
+            "SELECT {RESOLVED_PROFILE_EXPR} AS uid, MIN(created_at) AS first_ts \
+             FROM events WHERE project_id = "
+        ));
+        start_qb.push_bind(q.project_id);
+        start_qb.push(" AND created_at >= ");
+        start_qb.push_bind(q.range.start_ms);
+        start_qb.push(" AND created_at < ");
+        start_qb.push_bind(q.range.end_ms);
+        if !q.start_event.event_name.is_empty() && q.start_event.event_name != "$all" {
+            start_qb.push(" AND name = ");
+            start_qb.push_bind(&q.start_event.event_name);
+        }
+        push_filters(&mut start_qb, &q.start_event.filters)?;
+        start_qb.push(" GROUP BY uid");
+
+        let start_rows = start_qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        if start_rows.is_empty() {
+            return Ok(RetentionResult {
+                cohorts: Vec::new(),
+            });
+        }
+
+        let mut user_cohort: HashMap<String, i64> = HashMap::new();
+        let mut cohorts_map: BTreeMap<i64, HashSet<String>> = BTreeMap::new();
+        for r in start_rows {
+            let uid: String = r.get("uid");
+            let first_ts: i64 = r.get("first_ts");
+            let cohort_ms = (first_ts / period_ms) * period_ms;
+            user_cohort.insert(uid.clone(), cohort_ms);
+            cohorts_map.entry(cohort_ms).or_default().insert(uid);
+        }
+
+        let mut ret_qb = QueryBuilder::<Postgres>::new(format!(
+            "SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS uid, ((created_at / {period_ms}) * {period_ms})::BIGINT AS bucket_ms \
+             FROM events WHERE project_id = "
+        ));
+        ret_qb.push_bind(q.project_id);
+        ret_qb.push(" AND created_at >= ");
+        ret_qb.push_bind(q.range.start_ms);
+        ret_qb.push(" AND created_at < ");
+        ret_qb.push_bind(scan_end);
+        if let Some(ref ret_step) = q.return_event {
+            if !ret_step.event_name.is_empty() && ret_step.event_name != "$all" {
+                ret_qb.push(" AND name = ");
+                ret_qb.push_bind(&ret_step.event_name);
+            }
+            push_filters(&mut ret_qb, &ret_step.filters)?;
+        }
+
+        let ret_rows = ret_qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+        let mut retained_sets: BTreeMap<i64, Vec<HashSet<String>>> = cohorts_map
+            .keys()
+            .map(|&c| (c, vec![HashSet::new(); periods]))
+            .collect();
+        for (c, members) in &cohorts_map {
+            if let Some(buckets) = retained_sets.get_mut(c) {
+                buckets[0] = members.clone();
+            }
+        }
+        for r in ret_rows {
+            let uid: String = r.get("uid");
+            let bucket_ms: i64 = r.get("bucket_ms");
+            if let Some(&cohort_ms) = user_cohort.get(&uid) {
+                let offset = (bucket_ms - cohort_ms) / period_ms;
+                if offset >= 1 && (offset as usize) < periods {
+                    if let Some(buckets) = retained_sets.get_mut(&cohort_ms) {
+                        buckets[offset as usize].insert(uid);
+                    }
+                }
+            }
+        }
+
+        let cohorts = cohorts_map
+            .into_iter()
+            .map(|(cohort_ms, members)| {
+                let cohort_size = members.len() as u64;
+                let retained = retained_sets
+                    .get(&cohort_ms)
+                    .map(|v| v.iter().map(|s| s.len() as u64).collect())
+                    .unwrap_or_default();
+                RetentionCohortRow {
+                    cohort_ms,
+                    cohort_size,
+                    retained,
+                }
+            })
+            .collect();
+
+        Ok(RetentionResult { cohorts })
+    }
+
+    async fn query_breakdown(&self, q: &BreakdownQuery) -> TrackdockResult<BreakdownResult> {
+        q.range.validate()?;
+        let dim_expr = field_text_expr(&q.dimension)?;
+        let limit = q.limit.clamp(1, 200) as usize;
+
+        // Fast-path: unfiltered all-event Count or Sum(Revenue) over standard Overview dimensions
+        // uses O(days * unique_dims) `events_daily_dim_rollup` + exact <24h head/tail edge merge.
+        let is_all_events = q
+            .event_name
+            .as_deref()
+            .map(|n| n.is_empty() || n == "$all")
+            .unwrap_or(true);
+        let rollup_col = if is_all_events && q.filters.is_empty() {
+            match (q.agg, &q.agg_field) {
+                (MetricAgg::Count, _) => Some("event_count"),
+                (MetricAgg::Sum, None)
+                | (MetricAgg::Sum, Some(FieldRef::Column(StandardColumn::Revenue))) => {
+                    Some("revenue_sum")
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (first_full_day, last_full_day) = full_day_bounds(q.range.start_ms, q.range.end_ms);
+        if let (Some(dim_key), Some(col)) = (
+            daily_rollup_dim_key(&q.dimension),
+            rollup_col.filter(|_| first_full_day < last_full_day),
+        ) {
+            let mut totals: HashMap<String, f64> = HashMap::new();
+            let r_rows = sqlx::query(&format!(
+                "SELECT dim_val, COALESCE(SUM({col}), 0.0)::DOUBLE PRECISION AS val \
+                 FROM events_daily_dim_rollup \
+                 WHERE project_id = $1 AND dim_key = $2 AND day_ts >= $3 AND day_ts < $4 \
+                 GROUP BY dim_val"
+            ))
+            .bind(q.project_id)
+            .bind(dim_key)
+            .bind(first_full_day)
+            .bind(last_full_day)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+            for r in r_rows {
+                let k: String = r.get("dim_val");
+                let v: f64 = r.get("val");
+                *totals.entry(k).or_insert(0.0) += v;
+            }
+
+            let agg_expr = agg_sql_expr(q.agg, q.agg_field.as_ref())?;
+            for (edge_start, edge_end) in [
+                (q.range.start_ms, first_full_day),
+                (last_full_day, q.range.end_ms),
+            ] {
+                if edge_start >= edge_end {
+                    continue;
+                }
+                let mut eqb = QueryBuilder::<Postgres>::new(format!(
+                    "SELECT {dim_expr} AS k, {agg_expr} AS val FROM events WHERE project_id = "
+                ));
+                eqb.push_bind(q.project_id);
+                eqb.push(" AND created_at >= ");
+                eqb.push_bind(edge_start);
+                eqb.push(" AND created_at < ");
+                eqb.push_bind(edge_end);
+                eqb.push(format!(" AND COALESCE({dim_expr}, '') != '' GROUP BY k"));
+                for r in eqb.build().fetch_all(&self.pool).await.map_err(map_sqlx)? {
+                    let k: String = r.get("k");
+                    let v: f64 = r.get("val");
+                    *totals.entry(k).or_insert(0.0) += v;
+                }
+            }
+            let mut out: Vec<BreakdownRow> = totals
+                .into_iter()
+                .map(|(key, value)| BreakdownRow { key, value })
+                .collect();
+            out.sort_by(|a, b| b.value.total_cmp(&a.value).then_with(|| a.key.cmp(&b.key)));
+            out.truncate(limit);
+            return Ok(BreakdownResult { rows: out });
+        }
+
+        let agg_expr = agg_sql_expr(q.agg, q.agg_field.as_ref())?;
+        let mut qb = QueryBuilder::<Postgres>::new(format!(
+            "SELECT COALESCE(NULLIF({dim_expr}, ''), '(none)') AS k, {agg_expr} AS val \
+             FROM events WHERE project_id = "
+        ));
+        qb.push_bind(q.project_id);
+        qb.push(" AND created_at >= ");
+        qb.push_bind(q.range.start_ms);
+        qb.push(" AND created_at < ");
+        qb.push_bind(q.range.end_ms);
+        if let Some(ref ev_name) = q.event_name {
+            if !ev_name.is_empty() && ev_name != "$all" {
+                qb.push(" AND name = ");
+                qb.push_bind(ev_name);
+            }
+        }
+        push_filters(&mut qb, &q.filters)?;
+        qb.push(" GROUP BY k ORDER BY val DESC LIMIT ");
+        qb.push_bind(limit as i64);
+
+        let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+        Ok(BreakdownResult {
+            rows: rows
+                .into_iter()
+                .map(|r| BreakdownRow {
+                    key: r.get("k"),
+                    value: r.get("val"),
+                })
+                .collect(),
+        })
+    }
+
+    async fn query_session_breakdown(
+        &self,
+        q: &SessionBreakdownQuery,
+    ) -> TrackdockResult<BreakdownResult> {
+        q.range.validate()?;
+        let col = match q.dimension {
+            SessionDimension::EntryPath => "entry_path",
+            SessionDimension::ExitPath => "exit_path",
+            SessionDimension::Referrer => "referrer",
+            SessionDimension::Channel => "channel",
+            SessionDimension::AiEngine => "ai_engine",
+            SessionDimension::Country => "country",
+            SessionDimension::Device => "device",
+            SessionDimension::Browser => "browser",
+            SessionDimension::Os => "os",
+        };
+        let limit = q.limit.clamp(1, 200) as i64;
+        let sql = format!(
+            "SELECT COALESCE(NULLIF({col}, ''), '(none)') AS k, COUNT(*)::DOUBLE PRECISION AS val \
+             FROM sessions WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
+             GROUP BY k ORDER BY val DESC LIMIT $4"
+        );
+        let rows = sqlx::query(&sql)
+            .bind(q.project_id)
+            .bind(q.range.start_ms)
+            .bind(q.range.end_ms)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+
+        Ok(BreakdownResult {
+            rows: rows
+                .into_iter()
+                .map(|r| BreakdownRow {
+                    key: r.get("k"),
+                    value: r.get("val"),
+                })
+                .collect(),
+        })
+    }
+
+    async fn query_events(&self, q: &EventListQuery) -> TrackdockResult<EventPage> {
+        q.range.validate()?;
+        let limit = q.limit.clamp(1, 200) as i64;
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
+                    path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
+                    country, region, city, device, browser, os, revenue, currency, properties \
+             FROM events WHERE project_id = ",
+        );
+        qb.push_bind(q.project_id);
+        qb.push(" AND created_at >= ");
+        qb.push_bind(q.range.start_ms);
+        qb.push(" AND created_at < ");
+        qb.push_bind(q.range.end_ms);
+        if let Some(ref ev) = q.event_name {
+            if !ev.is_empty() && ev != "$all" {
+                qb.push(" AND name = ");
+                qb.push_bind(ev);
+            }
+        }
+        if let Some(ref pid) = q.profile_id {
+            if !pid.is_empty() {
+                qb.push(" AND (profile_id = ");
+                qb.push_bind(pid);
+                qb.push(" OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = ");
+                qb.push_bind(q.project_id);
+                qb.push(" AND profile_id = ");
+                qb.push_bind(pid);
+                qb.push("))");
+            }
+        }
+        if let Some((cursor_ts, cursor_id)) = q.cursor {
+            qb.push(" AND (created_at < ");
+            qb.push_bind(cursor_ts);
+            qb.push(" OR (created_at = ");
+            qb.push_bind(cursor_ts);
+            qb.push(" AND event_id < ");
+            qb.push_bind(cursor_id);
+            qb.push("))");
+        }
+        push_filters(&mut qb, &q.filters)?;
+        qb.push(" ORDER BY created_at DESC, event_id DESC LIMIT ");
+        qb.push_bind(limit + 1);
+
+        let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+        let has_more = rows.len() as i64 > limit;
+        let events: Vec<EnrichedEvent> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(parse_event_row)
+            .collect();
+        let next_cursor = if has_more {
+            events.last().map(|e| (e.created_at_ms, e.event_id))
+        } else {
+            None
+        };
+        Ok(EventPage {
+            events,
+            next_cursor,
+        })
+    }
+
+    async fn query_profiles(&self, q: &ProfileListQuery) -> TrackdockResult<ProfileListPage> {
+        let limit = q.limit.clamp(1, 200) as i64;
+        let offset = q.offset as i64;
+        let search_pat = q
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{s}%"));
+
+        let total: i64 = if let Some(ref pat) = search_pat {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM profiles WHERE project_id = $1 \
+                 AND (profile_id ILIKE $2 OR COALESCE(email, '') ILIKE $2 OR COALESCE(first_name, '') ILIKE $2 OR COALESCE(last_name, '') ILIKE $2)",
+            )
+            .bind(q.project_id)
+            .bind(pat)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx)?
+        } else {
+            sqlx::query_scalar("SELECT COUNT(*) FROM profiles WHERE project_id = $1")
+                .bind(q.project_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(map_sqlx)?
+        };
+
+        let rows = if let Some(ref pat) = search_pat {
+            sqlx::query(
+                "SELECT profile_id, email, first_name, last_name, avatar, properties, first_seen, last_seen \
+                 FROM profiles WHERE project_id = $1 \
+                 AND (profile_id ILIKE $2 OR COALESCE(email, '') ILIKE $2 OR COALESCE(first_name, '') ILIKE $2 OR COALESCE(last_name, '') ILIKE $2) \
+                 ORDER BY last_seen DESC LIMIT $3 OFFSET $4",
+            )
+            .bind(q.project_id)
+            .bind(pat)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?
+        } else {
+            sqlx::query(
+                "SELECT profile_id, email, first_name, last_name, avatar, properties, first_seen, last_seen \
+                 FROM profiles WHERE project_id = $1 ORDER BY last_seen DESC LIMIT $2 OFFSET $3",
+            )
+            .bind(q.project_id)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?
+        };
+
+        let mut profiles = Vec::with_capacity(rows.len());
+        for r in rows {
+            let pid_str: String = r.get("profile_id");
+            let stats_row = sqlx::query(
+                "SELECT COUNT(*) AS cnt, COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION AS rev \
+                 FROM events WHERE project_id = $1 \
+                 AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
+            )
+            .bind(q.project_id)
+            .bind(&pid_str)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+
+            let counter_rows = sqlx::query(
+                "SELECT metric_key, value FROM profile_counters WHERE project_id = $1 AND profile_id = $2 ORDER BY metric_key ASC",
+            )
+            .bind(q.project_id)
+            .bind(&pid_str)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+
+            profiles.push(ProfileSummary {
+                profile_id: pid_str,
+                email: r.get("email"),
+                first_name: r.get("first_name"),
+                last_name: r.get("last_name"),
+                avatar: r.get("avatar"),
+                properties: r.get("properties"),
+                first_seen_ms: r.get("first_seen"),
+                last_seen_ms: r.get("last_seen"),
+                event_count: stats_row.get::<i64, _>("cnt").max(0) as u64,
+                total_revenue: stats_row.get("rev"),
+                counters: counter_rows
+                    .into_iter()
+                    .map(|cr| (cr.get("metric_key"), cr.get("value")))
+                    .collect(),
+            });
+        }
+
+        Ok(ProfileListPage {
+            profiles,
+            total: total.max(0) as u64,
+        })
+    }
+
+    async fn query_profile_timeline(
+        &self,
+        q: &ProfileTimelineQuery,
+    ) -> TrackdockResult<TimelinePage> {
+        let limit = q.limit.clamp(1, 200) as i64;
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
+                    path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
+                    country, region, city, device, browser, os, revenue, currency, properties \
+             FROM events WHERE project_id = ",
+        );
+        qb.push_bind(q.project_id);
+        if q.include_anonymous_history {
+            qb.push(" AND (profile_id = ");
+            qb.push_bind(&q.profile_id);
+            qb.push(" OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = ");
+            qb.push_bind(q.project_id);
+            qb.push(" AND profile_id = ");
+            qb.push_bind(&q.profile_id);
+            qb.push("))");
+        } else {
+            qb.push(" AND profile_id = ");
+            qb.push_bind(&q.profile_id);
+        }
+        if let Some((cursor_ts, cursor_id)) = q.cursor {
+            qb.push(" AND (created_at < ");
+            qb.push_bind(cursor_ts);
+            qb.push(" OR (created_at = ");
+            qb.push_bind(cursor_ts);
+            qb.push(" AND event_id < ");
+            qb.push_bind(cursor_id);
+            qb.push("))");
+        }
+        qb.push(" ORDER BY created_at DESC, event_id DESC LIMIT ");
+        qb.push_bind(limit + 1);
+
+        let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+
+        let has_more = rows.len() as i64 > limit;
+        let events: Vec<EnrichedEvent> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(parse_event_row)
+            .collect();
+        let next_cursor = if has_more {
+            events.last().map(|e| (e.created_at_ms, e.event_id))
+        } else {
+            None
+        };
+        let counter_rows = sqlx::query(
+            "SELECT metric_key, value FROM profile_counters WHERE project_id = $1 AND profile_id = $2 ORDER BY metric_key ASC",
+        )
+        .bind(q.project_id)
+        .bind(&q.profile_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        let counters = counter_rows
+            .into_iter()
+            .map(|r| (r.get("metric_key"), r.get("value")))
+            .collect();
+
+        Ok(TimelinePage {
+            events,
+            counters,
+            next_cursor,
+        })
+    }
+
+    async fn lookup_last_attribution(
+        &self,
+        project_id: Uuid,
+        profile_id: &str,
+    ) -> TrackdockResult<Option<trackdock_core::AttributionContext>> {
+        let row = sqlx::query(
+            "SELECT referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
+                    country, device, browser, os \
+             FROM events \
+             WHERE project_id = $1 \
+               AND source != 'webhook' \
+               AND ( \
+                 profile_id = $2 OR device_id IN ( \
+                   SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2 \
+                 ) \
+               ) \
+             ORDER BY \
+               CASE WHEN ai_engine != '' OR utm_source != '' OR referrer != '' OR (channel != '' AND channel != 'direct') THEN 0 ELSE 1 END ASC, \
+               created_at DESC \
+             LIMIT 1",
+        )
+        .bind(project_id)
+        .bind(profile_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        Ok(row.map(|r| trackdock_core::AttributionContext {
+            referrer: r.get("referrer"),
+            channel: r.get("channel"),
+            ai_engine: r.get("ai_engine"),
+            utm_source: r.get("utm_source"),
+            utm_medium: r.get("utm_medium"),
+            utm_campaign: r.get("utm_campaign"),
+            country: r.get("country"),
+            device: r.get("device"),
+            browser: r.get("browser"),
+            os: r.get("os"),
+        }))
+    }
+
+    async fn query_crawler_hits(
+        &self,
+        project_id: Uuid,
+        range: &DateRange,
+        cursor: Option<(i64, Uuid)>,
+        limit: u32,
+    ) -> TrackdockResult<(Vec<AiCrawlerHit>, Option<(i64, Uuid)>)> {
+        range.validate()?;
+        let limit = limit.clamp(1, 500) as i64;
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT hit_id, project_id, bot_name, bot_category, method, path, \
+                    status_code, latency_ms, response_bytes, user_agent, created_at \
+             FROM ai_crawler_hits WHERE project_id = ",
+        );
+        qb.push_bind(project_id);
+        qb.push(" AND created_at >= ");
+        qb.push_bind(range.start_ms);
+        qb.push(" AND created_at < ");
+        qb.push_bind(range.end_ms);
+        if let Some((cursor_ts, cursor_id)) = cursor {
+            qb.push(" AND (created_at < ");
+            qb.push_bind(cursor_ts);
+            qb.push(" OR (created_at = ");
+            qb.push_bind(cursor_ts);
+            qb.push(" AND hit_id < ");
+            qb.push_bind(cursor_id);
+            qb.push("))");
+        }
+        qb.push(" ORDER BY created_at DESC, hit_id DESC LIMIT ");
+        qb.push_bind(limit + 1);
+
+        let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+        let has_more = rows.len() as i64 > limit;
+        let hits: Vec<AiCrawlerHit> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|r| AiCrawlerHit {
+                hit_id: r.get("hit_id"),
+                project_id: r.get("project_id"),
+                bot_name: r.get("bot_name"),
+                bot_category: r.get("bot_category"),
+                method: r.get("method"),
+                path: r.get("path"),
+                status_code: r.get::<i32, _>("status_code").clamp(0, u16::MAX as i32) as u16,
+                latency_ms: r.get::<i32, _>("latency_ms").max(0) as u32,
+                response_bytes: r.get::<i32, _>("response_bytes").max(0) as u32,
+                user_agent: r.get("user_agent"),
+                created_at_ms: r.get("created_at"),
+            })
+            .collect();
+        let next_cursor = if has_more {
+            hits.last().map(|h| (h.created_at_ms, h.hit_id))
+        } else {
+            None
+        };
+        Ok((hits, next_cursor))
+    }
+
+    async fn query_crawler_summary(
+        &self,
+        project_id: Uuid,
+        range: &DateRange,
+    ) -> TrackdockResult<CrawlerSummaryResult> {
+        range.validate()?;
+        let bot_rows = sqlx::query(
+            "SELECT bot_name, bot_category, COUNT(*) AS hits, \
+                    COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0) AS errs \
+             FROM ai_crawler_hits WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+             GROUP BY bot_name, bot_category ORDER BY hits DESC",
+        )
+        .bind(project_id)
+        .bind(range.start_ms)
+        .bind(range.end_ms)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        let mut total_hits = 0u64;
+        let mut error_hits = 0u64;
+        let mut by_bot = Vec::with_capacity(bot_rows.len());
+        for r in bot_rows {
+            let hits = r.get::<i64, _>("hits").max(0) as u64;
+            let errs = r.get::<i64, _>("errs").max(0) as u64;
+            total_hits += hits;
+            error_hits += errs;
+            by_bot.push(CrawlerBotStat {
+                bot_name: r.get("bot_name"),
+                bot_category: r.get("bot_category"),
+                hits,
+                error_hits: errs,
+            });
+        }
+
+        let path_rows = sqlx::query(
+            "SELECT path, COUNT(*) AS hits FROM ai_crawler_hits \
+             WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+             GROUP BY path ORDER BY hits DESC LIMIT 20",
+        )
+        .bind(project_id)
+        .bind(range.start_ms)
+        .bind(range.end_ms)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        Ok(CrawlerSummaryResult {
+            total_hits,
+            error_hits,
+            by_bot,
+            top_paths: path_rows
+                .into_iter()
+                .map(|r| (r.get("path"), r.get::<i64, _>("hits").max(0) as u64))
+                .collect(),
+        })
+    }
+
+    async fn list_replay_sessions(
+        &self,
+        project_id: Uuid,
+        range: &DateRange,
+        limit: u32,
+    ) -> TrackdockResult<Vec<ReplaySessionSummary>> {
+        range.validate()?;
+        let rows = sqlx::query(
+            "SELECT session_id, MAX(profile_id) AS profile_id, \
+                    MIN(started_at) AS started_at, MAX(ended_at) AS ended_at, \
+                    COUNT(*) AS segment_count, COALESCE(SUM(event_count), 0) AS event_count \
+             FROM replay_segments WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
+             GROUP BY session_id ORDER BY MAX(ended_at) DESC LIMIT $4",
+        )
+        .bind(project_id)
+        .bind(range.start_ms)
+        .bind(range.end_ms)
+        .bind(limit.clamp(1, 100) as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let started: i64 = r.get("started_at");
+                let ended: i64 = r.get("ended_at");
+                ReplaySessionSummary {
+                    session_id: r.get("session_id"),
+                    profile_id: r.get("profile_id"),
+                    started_at_ms: started,
+                    ended_at_ms: ended,
+                    duration_ms: ended.saturating_sub(started).max(0) as u64,
+                    segment_count: r.get::<i64, _>("segment_count").max(0) as u64,
+                    event_count: r.get::<i64, _>("event_count").max(0) as u64,
+                }
+            })
+            .collect())
+    }
+
+    async fn query_replay_segments(
+        &self,
+        project_id: Uuid,
+        session_id: &str,
+    ) -> TrackdockResult<Vec<ReplaySegment>> {
+        let rows = sqlx::query(
+            "SELECT segment_id, project_id, session_id, profile_id, seq, started_at, ended_at, event_count, payload_json, created_at \
+             FROM replay_segments WHERE project_id = $1 AND session_id = $2 ORDER BY seq ASC, started_at ASC",
+        )
+        .bind(project_id)
+        .bind(session_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| ReplaySegment {
+                segment_id: r.get("segment_id"),
+                project_id: r.get("project_id"),
+                session_id: r.get("session_id"),
+                profile_id: r.get("profile_id"),
+                seq: r.get::<i32, _>("seq").max(0) as u32,
+                started_at_ms: r.get("started_at"),
+                ended_at_ms: r.get("ended_at"),
+                event_count: r.get::<i32, _>("event_count").max(0) as u32,
+                payload: r.get("payload_json"),
+                created_at_ms: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    async fn query_ai_observability(
+        &self,
+        project_id: Uuid,
+        range: &DateRange,
+    ) -> TrackdockResult<AiObservabilityResult> {
+        range.validate()?;
+        let rows = sqlx::query(
+            "SELECT properties FROM events \
+             WHERE project_id = $1 AND name = '$ai_generation' AND created_at >= $2 AND created_at < $3",
+        )
+        .bind(project_id)
+        .bind(range.start_ms)
+        .bind(range.end_ms)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        struct Acc {
+            provider: String,
+            calls: u64,
+            in_tok: u64,
+            out_tok: u64,
+            cost: f64,
+            latencies: Vec<f64>,
+            errors: u64,
+        }
+        let mut by_model_map: HashMap<String, Acc> = HashMap::new();
+        let mut total_calls = 0u64;
+        let mut total_in = 0u64;
+        let mut total_out = 0u64;
+        let mut total_cost = 0.0f64;
+        let mut total_lat_sum = 0.0f64;
+
+        for r in rows {
+            let props: Value = r.get("properties");
+            let model = props
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            let provider = props
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            let in_tok = props
+                .get("input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let out_tok = props
+                .get("output_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let cost = props
+                .get("cost_usd")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let lat = props
+                .get("latency_ms")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let is_err = props
+                .get("status")
+                .and_then(Value::as_str)
+                .map(|s| s == "error")
+                .unwrap_or(false);
+
+            total_calls += 1;
+            total_in += in_tok;
+            total_out += out_tok;
+            total_cost += cost;
+            total_lat_sum += lat;
+
+            let entry = by_model_map.entry(model).or_insert_with(|| Acc {
+                provider,
+                calls: 0,
+                in_tok: 0,
+                out_tok: 0,
+                cost: 0.0,
+                latencies: Vec::new(),
+                errors: 0,
+            });
+            entry.calls += 1;
+            entry.in_tok += in_tok;
+            entry.out_tok += out_tok;
+            entry.cost += cost;
+            entry.latencies.push(lat);
+            if is_err {
+                entry.errors += 1;
+            }
+        }
+
+        let mut by_model: Vec<AiModelStat> = by_model_map
+            .into_iter()
+            .map(|(model, mut acc)| {
+                acc.latencies
+                    .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let avg_lat = if acc.calls > 0 {
+                    acc.latencies.iter().sum::<f64>() / acc.calls as f64
+                } else {
+                    0.0
+                };
+                let p95_idx = ((acc.latencies.len() as f64 * 0.95).ceil() as usize)
+                    .saturating_sub(1)
+                    .min(acc.latencies.len().saturating_sub(1));
+                let p95 = acc.latencies.get(p95_idx).copied().unwrap_or(0.0);
+                let err_rate = if acc.calls > 0 {
+                    (acc.errors as f64 / acc.calls as f64) * 100.0
+                } else {
+                    0.0
+                };
+                AiModelStat {
+                    model,
+                    provider: acc.provider,
+                    calls: acc.calls,
+                    input_tokens: acc.in_tok,
+                    output_tokens: acc.out_tok,
+                    total_cost_usd: acc.cost,
+                    avg_latency_ms: avg_lat,
+                    p95_latency_ms: p95,
+                    error_rate: err_rate,
+                }
+            })
+            .collect();
+        by_model.sort_by(|a, b| b.calls.cmp(&a.calls));
+
+        Ok(AiObservabilityResult {
+            total_calls,
+            total_input_tokens: total_in,
+            total_output_tokens: total_out,
+            total_cost_usd: total_cost,
+            avg_latency_ms: if total_calls > 0 {
+                total_lat_sum / total_calls as f64
+            } else {
+                0.0
+            },
+            by_model,
+        })
+    }
+
+    async fn delete_profile_data(
+        &self,
+        project_id: Uuid,
+        profile_id: &str,
+    ) -> TrackdockResult<u64> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx)?;
+        let affected_rollups = sqlx::query(
+            "SELECT ((created_at / 3600000) * 3600000)::BIGINT AS hour_ts, name, \
+                    COUNT(*)::BIGINT AS cnt, COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION AS rev \
+             FROM events WHERE project_id = $1 \
+             AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2)) \
+             GROUP BY hour_ts, name",
+        )
+        .bind(project_id)
+        .bind(profile_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(map_sqlx)?;
+
+        let ev_res = sqlx::query(
+            "DELETE FROM events WHERE project_id = $1 \
+             AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
+        )
+        .bind(project_id)
+        .bind(profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx)?;
+
+        let now_ms = Utc::now().timestamp_millis();
+        let mut affected_days: HashSet<i64> = HashSet::new();
+        for r in affected_rollups {
+            let hour_ts: i64 = r.get("hour_ts");
+            affected_days.insert((hour_ts / 86_400_000) * 86_400_000);
+            let name: String = r.get("name");
+            let cnt: i64 = r.get("cnt");
+            let rev: f64 = r.get("rev");
+            sqlx::query(
+                "UPDATE events_hourly_rollup \
+                 SET event_count = event_count - $4, revenue_sum = revenue_sum - $5, updated_at = $6 \
+                 WHERE project_id = $1 AND hour_ts = $2 AND name = $3",
+            )
+            .bind(project_id)
+            .bind(hour_ts)
+            .bind(&name)
+            .bind(cnt)
+            .bind(rev)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+            sqlx::query(
+                "DELETE FROM events_hourly_rollup \
+                 WHERE project_id = $1 AND hour_ts = $2 AND name = $3 AND event_count <= 0",
+            )
+            .bind(project_id)
+            .bind(hour_ts)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+        }
+        // Rebuild `events_daily_dim_rollup` only for the specific days touched by GDPR deletion.
+        for day_ts in affected_days {
+            sqlx::query(
+                "DELETE FROM events_daily_dim_rollup WHERE project_id = $1 AND day_ts = $2",
+            )
+            .bind(project_id)
+            .bind(day_ts)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+            let day_end = day_ts + 86_400_000;
+            sqlx::query(
+                "INSERT INTO events_daily_dim_rollup \
+                    (project_id, day_ts, dim_key, dim_val, event_count, revenue_sum, updated_at) \
+                 SELECT e.project_id, $2, d.dim_key, d.dim_val, COUNT(*)::BIGINT, \
+                        COALESCE(SUM(e.revenue), 0.0)::DOUBLE PRECISION, $3 \
+                 FROM events e \
+                 CROSS JOIN LATERAL (VALUES \
+                    ('path', e.path), ('referrer', e.referrer), ('channel', e.channel), \
+                    ('ai_engine', e.ai_engine), ('country', e.country), ('browser', e.browser), \
+                    ('os', e.os), ('device', e.device) \
+                 ) AS d(dim_key, dim_val) \
+                 WHERE e.project_id = $1 AND e.created_at >= $2 AND e.created_at < $4 AND d.dim_val != '' \
+                 GROUP BY e.project_id, d.dim_key, d.dim_val",
+            )
+            .bind(project_id)
+            .bind(day_ts)
+            .bind(now_ms)
+            .bind(day_end)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+        }
+
+        let _ = sqlx::query(
+            "DELETE FROM replay_segments WHERE project_id = $1 AND ( \
+                profile_id = $2 \
+                OR profile_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2) \
+                OR session_id IN ( \
+                    SELECT session_id FROM sessions WHERE project_id = $1 AND ( \
+                        profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2) \
+                    ) \
+                ) \
+             )",
+        )
+        .bind(project_id)
+        .bind(profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx)?;
+
+        let _ = sqlx::query(
+            "DELETE FROM sessions WHERE project_id = $1 \
+             AND (profile_id = $2 OR device_id IN (SELECT device_id FROM identity_map WHERE project_id = $1 AND profile_id = $2))",
+        )
+        .bind(project_id)
+        .bind(profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx)?;
+
+        let _ = sqlx::query(
+            "DELETE FROM profile_counters WHERE project_id = $1 AND profile_id = $2",
+        )
+        .bind(project_id)
+        .bind(profile_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx)?;
+
+        let _ = sqlx::query("DELETE FROM profiles WHERE project_id = $1 AND profile_id = $2")
+            .bind(project_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+
+        let _ = sqlx::query("DELETE FROM identity_map WHERE project_id = $1 AND profile_id = $2")
+            .bind(project_id)
+            .bind(profile_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+
+        tx.commit().await.map_err(map_sqlx)?;
+        Ok(ev_res.rows_affected())
+    }
+
+    async fn delete_project_data(&self, project_id: Uuid) -> TrackdockResult<u64> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx)?;
+        let ev_res = sqlx::query("DELETE FROM events WHERE project_id = $1")
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+        for table in [
+            "events_hourly_rollup",
+            "events_daily_dim_rollup",
+            "sessions",
+            "profiles",
+            "profile_counters",
+            "identity_map",
+            "ai_crawler_hits",
+            "replay_segments",
+        ] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE project_id = $1"))
+                .bind(project_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx)?;
+        }
+        tx.commit().await.map_err(map_sqlx)?;
+        Ok(ev_res.rows_affected())
+    }
+
+    async fn run_maintenance(&self, retention_days: u32) -> TrackdockResult<MaintenanceStats> {
+        let now_ms = Utc::now().timestamp_millis();
+        // Ensure upcoming daily child partitions exist before traffic arrives.
+        ensure_pg_daily_partitions(&self.pool, now_ms).await;
+
+        let cutoff = now_ms - (retention_days as i64) * 86_400_000;
+        // Prefer O(1) metadata `DROP TABLE` for expired `events_YYYYMMDD` child partitions
+        // to avoid PostgreSQL VACUUM bloat on large historical ranges.
+        let dropped_partitions = drop_expired_pg_daily_partitions(&self.pool, cutoff).await;
+
+        // Clean any remaining straggler rows (e.g. from `events_default`).
+        let res = sqlx::query("DELETE FROM events WHERE created_at < $1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        let _ = sqlx::query("DELETE FROM sessions WHERE ended_at < $1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM ai_crawler_hits WHERE created_at < $1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM events_hourly_rollup WHERE hour_ts < $1")
+            .bind((cutoff / 3_600_000) * 3_600_000)
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM events_daily_dim_rollup WHERE day_ts < $1")
+            .bind((cutoff / 86_400_000) * 86_400_000)
+            .execute(&self.pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM replay_segments WHERE started_at < $1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await;
+        Ok(MaintenanceStats {
+            deleted_events: res.rows_affected(),
+            dropped_partitions,
+        })
+    }
+
+    fn engine_name(&self) -> &'static str {
+        "postgres"
+    }
+}
+
+fn zero_fill_buckets(
+    by_bucket: &HashMap<i64, f64>,
+    first_bucket: i64,
+    last_bucket: i64,
+    bucket_ms: i64,
+) -> Vec<TrendPoint> {
+    let mut points = Vec::new();
+    let mut cursor = first_bucket;
+    while cursor <= last_bucket && points.len() < 2_000 {
+        points.push(TrendPoint {
+            bucket_ms: cursor,
+            value: *by_bucket.get(&cursor).unwrap_or(&0.0),
+        });
+        cursor += bucket_ms;
+    }
+    points
+}
+
+fn evaluate_user_funnel(
+    events: &[(i64, Vec<bool>)],
+    step_count: usize,
+    window_ms: i64,
+    order: FunnelOrder,
+) -> usize {
+    let mut best = 0usize;
+    for (start_idx, (t0, flags0)) in events.iter().enumerate() {
+        if !flags0[0] {
+            continue;
+        }
+        let mut next_step = 1usize;
+        for (ts, flags) in &events[start_idx + 1..] {
+            if window_ms > 0 && ts - t0 > window_ms {
+                break;
+            }
+            if flags[next_step] {
+                next_step += 1;
+                if next_step == step_count {
+                    return step_count;
+                }
+            } else if matches!(order, FunnelOrder::Strict) {
+                break;
+            }
+        }
+        if next_step > best {
+            best = next_step;
+        }
+    }
+    best
+}
+
+fn parse_event_row(r: sqlx::postgres::PgRow) -> EnrichedEvent {
+    let source_str: String = r.get("source");
+    let source = match source_str.as_str() {
+        "mobile" => EventSource::Mobile,
+        "server" => EventSource::Server,
+        "webhook" => EventSource::Webhook,
+        _ => EventSource::Web,
+    };
+    EnrichedEvent {
+        event_id: r.get("event_id"),
+        project_id: r.get("project_id"),
+        name: r.get("name"),
+        source,
+        profile_id: r.get("profile_id"),
+        device_id: r.get("device_id"),
+        session_id: r.get("session_id"),
+        created_at_ms: r.get("created_at"),
+        path: r.get("path"),
+        origin: r.get("origin"),
+        referrer: r.get("referrer"),
+        channel: r.get("channel"),
+        ai_engine: r.get("ai_engine"),
+        utm_source: r.get("utm_source"),
+        utm_medium: r.get("utm_medium"),
+        utm_campaign: r.get("utm_campaign"),
+        country: r.get("country"),
+        region: r.get("region"),
+        city: r.get("city"),
+        device: r.get("device"),
+        browser: r.get("browser"),
+        os: r.get("os"),
+        revenue: r.get("revenue"),
+        currency: r.get("currency"),
+        properties: r.get("properties"),
+    }
+}
+
+fn full_hour_bounds(start_ms: i64, end_ms: i64) -> (i64, i64) {
+    const HOUR_MS: i64 = 3_600_000;
+    let first_full = if start_ms >= 0 {
+        ((start_ms + HOUR_MS - 1) / HOUR_MS) * HOUR_MS
+    } else {
+        (start_ms / HOUR_MS) * HOUR_MS
+    };
+    let last_full = (end_ms / HOUR_MS) * HOUR_MS;
+    (first_full, last_full)
+}
+
+async fn backfill_pg_hourly_rollup_if_empty(pool: &PgPool) -> TrackdockResult<()> {
+    let has_rollup: Option<i32> = sqlx::query_scalar("SELECT 1 FROM events_hourly_rollup LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx)?;
+    if has_rollup.is_some() {
+        return Ok(());
+    }
+    let has_events: Option<i32> = sqlx::query_scalar("SELECT 1 FROM events LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx)?;
+    if has_events.is_none() {
+        return Ok(());
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    sqlx::query(
+        "INSERT INTO events_hourly_rollup (project_id, hour_ts, name, event_count, revenue_sum, updated_at) \
+         SELECT project_id, ((created_at / 3600000) * 3600000)::BIGINT AS hour_ts, name, \
+                COUNT(*)::BIGINT, COALESCE(SUM(revenue), 0.0)::DOUBLE PRECISION, $1 \
+         FROM events GROUP BY project_id, hour_ts, name \
+         ON CONFLICT (project_id, hour_ts, name) DO NOTHING",
+    )
+    .bind(now_ms)
+    .execute(pool)
+    .await
+    .map_err(map_sqlx)?;
+    Ok(())
+}
+
+fn full_day_bounds(start_ms: i64, end_ms: i64) -> (i64, i64) {
+    const DAY_MS: i64 = 86_400_000;
+    let first_full = if start_ms >= 0 {
+        ((start_ms + DAY_MS - 1) / DAY_MS) * DAY_MS
+    } else {
+        (start_ms / DAY_MS) * DAY_MS
+    };
+    let last_full = (end_ms / DAY_MS) * DAY_MS;
+    (first_full, last_full)
+}
+
+fn daily_rollup_dim_key(field: &FieldRef) -> Option<&'static str> {
+    match field {
+        FieldRef::Column(StandardColumn::Path) => Some("path"),
+        FieldRef::Column(StandardColumn::Referrer) => Some("referrer"),
+        FieldRef::Column(StandardColumn::Channel) => Some("channel"),
+        FieldRef::Column(StandardColumn::AiEngine) => Some("ai_engine"),
+        FieldRef::Column(StandardColumn::Country) => Some("country"),
+        FieldRef::Column(StandardColumn::Browser) => Some("browser"),
+        FieldRef::Column(StandardColumn::Os) => Some("os"),
+        FieldRef::Column(StandardColumn::Device) => Some("device"),
+        _ => None,
+    }
+}
+
+fn daily_partition_spec(day_start_ms: i64) -> Option<(String, i64, i64)> {
+    const DAY_MS: i64 = 86_400_000;
+    let aligned = (day_start_ms / DAY_MS) * DAY_MS;
+    let dt = DateTime::<Utc>::from_timestamp_millis(aligned)?;
+    let name = format!("events_{}", dt.format("%Y%m%d"));
+    Some((name, aligned, aligned + DAY_MS))
+}
+
+/// Parses an `events_YYYYMMDD` child partition name into its UTC day end timestamp (exclusive).
+fn parse_partition_day_end_ms(relname: &str) -> Option<i64> {
+    let suffix = relname.strip_prefix("events_")?;
+    if suffix.len() != 8 || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let date = NaiveDate::parse_from_str(suffix, "%Y%m%d").ok()?;
+    let start = date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis();
+    Some(start + 86_400_000)
+}
+
+/// Pre-provisions daily PostgreSQL child partitions (`events_YYYYMMDD`) for `[today-1d .. today+7d]`.
+/// Safely skips any day whose rows already live in `events_default` on upgraded databases.
+async fn ensure_pg_daily_partitions(pool: &PgPool, now_ms: i64) {
+    const DAY_MS: i64 = 86_400_000;
+    let today = (now_ms / DAY_MS) * DAY_MS;
+    for offset in -1_i64..=7_i64 {
+        let Some((name, start, end)) = daily_partition_spec(today + offset * DAY_MS) else {
+            continue;
+        };
+        let ddl = format!(
+            "CREATE TABLE IF NOT EXISTS {name} PARTITION OF events FOR VALUES FROM ({start}) TO ({end})"
+        );
+        if let Err(err) = sqlx::query(&ddl).execute(pool).await {
+            debug!(partition = %name, %err, "skipped daily partition creation (likely already covered by events_default)");
+        }
+    }
+}
+
+/// Drops expired `events_YYYYMMDD` child partitions strictly older than `cutoff_ms` via O(1) `DROP TABLE`.
+async fn drop_expired_pg_daily_partitions(pool: &PgPool, cutoff_ms: i64) -> u64 {
+    let Ok(rows) = sqlx::query(
+        "SELECT c.relname::TEXT AS relname \
+         FROM pg_inherits i \
+         JOIN pg_class p ON p.oid = i.inhparent \
+         JOIN pg_class c ON c.oid = i.inhrelid \
+         WHERE p.relname = 'events'",
+    )
+    .fetch_all(pool)
+    .await
+    else {
+        return 0;
+    };
+
+    let mut dropped = 0u64;
+    for r in rows {
+        let relname: String = r.get("relname");
+        let Some(day_end_ms) = parse_partition_day_end_ms(&relname) else {
+            continue;
+        };
+        if day_end_ms <= cutoff_ms {
+            // `parse_partition_day_end_ms` strictly guarantees `relname` matches `^events_[0-9]{8}$`.
+            let ddl = format!("DROP TABLE IF EXISTS {relname}");
+            if sqlx::query(&ddl).execute(pool).await.is_ok() {
+                dropped += 1;
+            }
+        }
+    }
+    dropped
+}
+
+async fn backfill_pg_daily_dim_rollup_if_empty(pool: &PgPool) -> TrackdockResult<()> {
+    let has_rollup: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM events_daily_dim_rollup LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .map_err(map_sqlx)?;
+    if has_rollup.is_some() {
+        return Ok(());
+    }
+    let has_events: Option<i32> = sqlx::query_scalar("SELECT 1 FROM events LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .map_err(map_sqlx)?;
+    if has_events.is_none() {
+        return Ok(());
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    sqlx::query(
+        "INSERT INTO events_daily_dim_rollup \
+            (project_id, day_ts, dim_key, dim_val, event_count, revenue_sum, updated_at) \
+         SELECT e.project_id, ((e.created_at / 86400000) * 86400000)::BIGINT AS day_ts, \
+                d.dim_key, d.dim_val, COUNT(*)::BIGINT, COALESCE(SUM(e.revenue), 0.0)::DOUBLE PRECISION, $1 \
+         FROM events e \
+         CROSS JOIN LATERAL (VALUES \
+            ('path', e.path), ('referrer', e.referrer), ('channel', e.channel), \
+            ('ai_engine', e.ai_engine), ('country', e.country), ('browser', e.browser), \
+            ('os', e.os), ('device', e.device) \
+         ) AS d(dim_key, dim_val) \
+         WHERE d.dim_val != '' \
+         GROUP BY e.project_id, day_ts, d.dim_key, d.dim_val \
+         ON CONFLICT (project_id, day_ts, dim_key, dim_val) DO NOTHING",
+    )
+    .bind(now_ms)
+    .execute(pool)
+    .await
+    .map_err(map_sqlx)?;
+    Ok(())
+}
+
+pub(crate) fn map_sqlx(err: sqlx::Error) -> TrackdockError {
+    TrackdockError::Storage(err.to_string())
+}
+
+fn map_migrate(err: sqlx::migrate::MigrateError) -> TrackdockError {
+    TrackdockError::Storage(format!("postgres migration error: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_and_validates_daily_partition_names_safely() {
+        let day_ms = 1_736_899_200_000_i64; // 2025-01-15T00:00:00Z
+        let (name, start, end) = daily_partition_spec(day_ms + 12_345).unwrap();
+        assert_eq!(name, "events_20250115");
+        assert_eq!(start, day_ms);
+        assert_eq!(end, day_ms + 86_400_000);
+
+        assert_eq!(parse_partition_day_end_ms("events_20250115"), Some(end));
+        assert_eq!(parse_partition_day_end_ms("events_default"), None);
+        assert_eq!(parse_partition_day_end_ms("events_20250115; DROP TABLE events"), None);
+        assert_eq!(parse_partition_day_end_ms("events_20259999"), None);
+    }
+}

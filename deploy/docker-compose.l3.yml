@@ -63,7 +63,7 @@ services:
       DATABASE_URL: "postgres://trackdock:${POSTGRES_PASSWORD}@postgres:5432/trackdock"
       EVENT_STORE_URL: "clickhouse://trackdock:${CLICKHOUSE_PASSWORD}@clickhouse:8123/trackdock"
       QUEUE_URL: "nats://nats:4222"
-      TRACKDOCK_JWT_SECRET: "${TRACKDOCK_JWT_SECRET:-}"
+      TRACKDOCK_AUTH_SECRET:
       TRACKDOCK_REQUIRE_AUTH: "${TRACKDOCK_REQUIRE_AUTH:-true}"
       ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
       ALLOW_INVITATION: "${ALLOW_INVITATION:-true}"

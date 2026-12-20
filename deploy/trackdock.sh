@@ -54,7 +54,7 @@ Commands:
   update           Upgrade Trackdock app version on the current tier (pull new image or --build)
                    with automatic pre-upgrade backup and schema migration verification.
   import <src>     Import historical data from OpenPanel, Plausible CE, or Umami into the running stack.
-  backup           Create a point-in-time backup (SQLite VACUUM INTO for L0; pg_dump for L1-L4).
+  backup           Create a point-in-time backup (SQLite VACUUM INTO for L0; pg_dump for L1+, plus ClickHouse for L2+).
   status           Show running containers and live /healthz topology.
   logs [service]   Tail logs for trackdock (or a specific service such as postgres/clickhouse).
   down             Stop containers while preserving all persistent data volumes.
@@ -63,7 +63,7 @@ Options:
   --image <ref>    Override TRACKDOCK_IMAGE (e.g. ghcr.io/trackdock/trackdock:v0.2.0)
   --build          Build the Trackdock Docker image locally from ../Dockerfile
   --port <port>    Host HTTP port (default: 3000)
-  --days <N>       Historical days to backfill during migrate-store (default: 365)
+  --days <N>       Historical days to backfill during migrate-store (default: 3650)
   --dry-run        Print the exact upgrade/migration steps without executing them
   -y, --yes        Skip interactive confirmation prompts
   -h, --help       Show this help message
@@ -75,7 +75,7 @@ Examples:
   # 2. Preview L0 -> L1 (PostgreSQL) migration plan without making changes
   ./deploy/trackdock.sh upgrade l1 --dry-run
 
-  # 3. Upgrade L0 -> L1 (migrates SQLite metadata + 365d events into PostgreSQL)
+  # 3. Upgrade L0 -> L1 (migrates SQLite metadata + 3650d events into PostgreSQL)
   ./deploy/trackdock.sh upgrade l1
 
   # 4. Upgrade L1 -> L2 (adds ClickHouse 25.10 and backfills historical events)
@@ -185,10 +185,10 @@ ensure_env_file() {
 
   if [[ ! -f "$ENV_FILE" ]]; then
     info "Generating ${ENV_FILE} with random credentials (chmod 600)..."
-    local pg_pw ch_pw jwt_sec
+    local pg_pw ch_pw auth_sec
     pg_pw="$(gen_secret 24)"
     ch_pw="$(gen_secret 24)"
-    jwt_sec="$(gen_secret 32)"
+    auth_sec="$(gen_secret 32)"
     umask 077
     cat > "$ENV_FILE" <<EOF
 # Managed by deploy/trackdock.sh — keep this file secret and do not commit it.
@@ -198,7 +198,7 @@ TRACKDOCK_PORT=${init_port:-3000}
 TRACKDOCK_REQUIRE_AUTH=true
 ALLOW_REGISTRATION=true
 ALLOW_INVITATION=true
-TRACKDOCK_JWT_SECRET=${jwt_sec}
+TRACKDOCK_AUTH_SECRET=${auth_sec}
 POSTGRES_PASSWORD=${pg_pw}
 CLICKHOUSE_PASSWORD=${ch_pw}
 EOF
@@ -211,7 +211,6 @@ EOF
     env_get TRACKDOCK_PORT >/dev/null || env_set TRACKDOCK_PORT "${init_port:-3000}"
     env_get POSTGRES_PASSWORD >/dev/null || env_set POSTGRES_PASSWORD "$(gen_secret 24)"
     env_get CLICKHOUSE_PASSWORD >/dev/null || env_set CLICKHOUSE_PASSWORD "$(gen_secret 24)"
-    env_get TRACKDOCK_JWT_SECRET >/dev/null || env_set TRACKDOCK_JWT_SECRET "$(gen_secret 32)"
     if [[ -n "$init_image" ]]; then
       env_set TRACKDOCK_IMAGE "$init_image"
     fi
@@ -269,6 +268,7 @@ perform_backup() {
   local label="${2:-manual}"
   local ts
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  umask 077
   mkdir -p "$BACKUP_DIR"
 
   if [[ "$tier" == "l0" ]]; then
@@ -283,17 +283,31 @@ perform_backup() {
       ok "SQLite backup saved to ${host_bak}"
     else
       warn "L0 trackdock container is not running; running one-shot backup container..."
-      dc l0 run --rm --entrypoint sh trackdock -c "mkdir -p /data/backups && if [ -f /data/trackdock.db ]; then trackdock backup '${container_bak}'; else echo 'No /data/trackdock.db yet'; fi"
-      ok "One-shot backup completed (stored inside trackdock_data volume at ${container_bak})"
+      dc l0 run --rm -T --entrypoint sh trackdock -c "test -f /data/trackdock.db && mkdir -p /data/backups && trackdock backup '$container_bak' >&2 && cat '$container_bak'" > "$host_bak"
+      [[ -s "$host_bak" ]] || die "SQLite snapshot is empty."
+      ok "SQLite backup saved to $host_bak"
     fi
   else
     local host_bak="${BACKUP_DIR}/${label}-${tier}-${ts}.sql.gz"
     info "Creating PostgreSQL metadata/events backup (${host_bak})..."
     if dc "$tier" ps --status running --services | grep -qx "postgres"; then
       dc "$tier" exec -T postgres pg_dump -U trackdock -d trackdock | gzip -c > "$host_bak"
-      ok "PostgreSQL backup saved to ${host_bak}"
+      gzip -t "$host_bak"
+      ok "PostgreSQL backup saved to $host_bak"
     else
-      warn "PostgreSQL container is not running; skipping pg_dump."
+      die "PostgreSQL is unavailable. Backup aborted."
+    fi
+    if [[ "$tier" != "l1" ]]; then
+      command -v unzip >/dev/null || die "unzip is required to verify ClickHouse backups."
+      dc "$tier" ps --status running --services | grep -qx clickhouse || die "ClickHouse is unavailable. Backup aborted."
+      local archive="$label-$tier-$ts.zip"
+      local query="BACKUP DATABASE trackdock TO Disk('backups', '$archive')"
+      dc "$tier" exec -T clickhouse sh -c \
+        'exec clickhouse-client --user trackdock --password "$CLICKHOUSE_PASSWORD" --query "$1"' sh "$query"
+      dc "$tier" cp "clickhouse:/var/lib/clickhouse/backups/$archive" "$BACKUP_DIR/$archive"
+      chmod 600 "$BACKUP_DIR/$archive"
+      unzip -tq "$BACKUP_DIR/$archive" || die "ClickHouse backup failed integrity verification."
+      ok "ClickHouse backup saved to $BACKUP_DIR/$archive"
     fi
   fi
 }
@@ -361,7 +375,7 @@ cmd_upgrade() {
   local target_rank
   target_rank="$(tier_rank "$target")"
 
-  local days="365"
+  local days="3650"
   local do_build="false"
   local custom_image=""
   local dry_run="false"
@@ -379,9 +393,10 @@ cmd_upgrade() {
     esac
   done
 
+  [[ "$days" =~ ^[1-9][0-9]{0,3}$ ]] && (( days <= 3650 )) || die "--days must be between 1 and 3650."
   require_prereqs
   [[ -f "$ENV_FILE" ]] || die "${ENV_FILE} not found. Run './deploy/trackdock.sh install <tier>' first."
-  ensure_env_file "l0" "$custom_image" ""
+  if [[ "$dry_run" != true ]]; then ensure_env_file "l0" "$custom_image" ""; fi
 
   local current
   current="$(env_get TRACKDOCK_TIER || echo l0)"
@@ -393,8 +408,8 @@ cmd_upgrade() {
   fi
 
   local pg_pw ch_pw port pg_url ch_url sqlite_url
-  pg_pw="$(env_get POSTGRES_PASSWORD)"
-  ch_pw="$(env_get CLICKHOUSE_PASSWORD)"
+  pg_pw="$(env_get POSTGRES_PASSWORD || true)"
+  ch_pw="$(env_get CLICKHOUSE_PASSWORD || true)"
   port="$(env_get TRACKDOCK_PORT || echo 3000)"
   sqlite_url="sqlite:///data/trackdock.db"
   pg_url="postgres://trackdock:${pg_pw}@postgres:5432/trackdock"

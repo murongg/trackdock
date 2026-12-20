@@ -145,7 +145,7 @@ jobs:
           TRACKDOCK_PORT=3000
           POSTGRES_PASSWORD=ci_synthetic_pg_pw_123456
           CLICKHOUSE_PASSWORD=ci_synthetic_ch_pw_123456
-          TRACKDOCK_JWT_SECRET=ci_synthetic_jwt_secret_1234567890
+          TRACKDOCK_AUTH_SECRET=ci_synthetic_auth_secret_1234567890
           EOF
 
           for tier in l0 l1 l2 l3 l4; do

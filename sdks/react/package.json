@@ -6,6 +6,25 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/murongg/trackdock.git",
+    "directory": "sdks/react"
+  },
+  "homepage": "https://github.com/murongg/trackdock#readme",
+  "bugs": {
+    "url": "https://github.com/murongg/trackdock/issues"
+  },
+  "keywords": ["trackdock", "analytics", "react", "product-analytics"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/sdk.test.mjs"

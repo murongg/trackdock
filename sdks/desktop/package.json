@@ -6,6 +6,28 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/murongg/trackdock.git",
+    "directory": "sdks/desktop"
+  },
+  "homepage": "https://github.com/murongg/trackdock#readme",
+  "bugs": {
+    "url": "https://github.com/murongg/trackdock/issues"
+  },
+  "keywords": ["trackdock", "analytics", "electron", "tauri", "desktop-analytics"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/sdk.test.mjs"

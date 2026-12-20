@@ -127,11 +127,10 @@ export const reportAiBot = createAiCrawlerReporter({
         {
           id: 'react',
           label: 'React',
-          installCmd: 'pnpm add ./trackdock-web-0.1.0.tgz ./trackdock-react-0.1.0.tgz',
+          installCmd: 'pnpm add @trackdock/web @trackdock/react',
           filename: 'src/main.tsx',
           language: 'tsx',
-          code: `// Build both tarballs per the Trackdock README and copy them to the app root.
-import { createRoot } from 'react-dom/client';
+          code: `import { createRoot } from 'react-dom/client';
 import { createTrackdock, TrackdockProvider, useTrackdock } from '@trackdock/react';
 
 const td = createTrackdock({
@@ -152,11 +151,10 @@ createRoot(document.getElementById('root')!).render(
         {
           id: 'vue',
           label: 'Vue 3',
-          installCmd: 'pnpm add ./trackdock-web-0.1.0.tgz ./trackdock-vue-0.1.0.tgz',
+          installCmd: 'pnpm add @trackdock/web @trackdock/vue',
           filename: 'src/main.ts',
           language: 'typescript',
-          code: `// Build both tarballs per the Trackdock README and copy them to the app root.
-import { createApp, h } from 'vue';
+          code: `import { createApp, h } from 'vue';
 import { createTrackdock, TrackdockPlugin, useTrackdock } from '@trackdock/vue';
 
 const td = createTrackdock({
@@ -179,11 +177,10 @@ app.mount('#app');`,
         {
           id: 'solid',
           label: 'SolidJS',
-          installCmd: 'pnpm add ./trackdock-web-0.1.0.tgz ./trackdock-solid-0.1.0.tgz',
+          installCmd: 'pnpm add @trackdock/web @trackdock/solid',
           filename: 'src/index.tsx',
           language: 'tsx',
-          code: `// Build both tarballs per the Trackdock README and copy them to the app root.
-import { render } from 'solid-js/web';
+          code: `import { render } from 'solid-js/web';
 import { createTrackdock, TrackdockProvider, useTrackdock } from '@trackdock/solid';
 
 const td = createTrackdock({
@@ -528,14 +525,14 @@ with TrackdockClient(
           id: 'go',
           label: 'Go',
           badge: 'Zero Deps',
-          installCmd: 'go get github.com/trackdock/trackdock-go',
+          installCmd: 'go get github.com/murongg/trackdock/sdks/go',
           filename: 'analytics.go',
           language: 'go',
           code: `package main
 
 import (
 	"context"
-	"github.com/trackdock/trackdock-go"
+	trackdock "github.com/murongg/trackdock/sdks/go"
 )
 
 func main() {

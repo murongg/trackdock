@@ -125,14 +125,21 @@ Open **Project Settings → SDK** for installation commands and snippets with yo
 
 ### React, Vue and Solid
 
-Build the Web SDK and one adapter from this checkout. Replace `react` with `vue` or `solid` as needed.
+Install `@trackdock/web` alongside your framework adapter:
 
 ```sh
-for sdk in web react; do
-  (cd "sdks/$sdk" && pnpm install --frozen-lockfile && pnpm build && pnpm pack) || exit 1
-done
-# In an app next to the Trackdock checkout, run the following command
-pnpm add ../trackdock/sdks/web/trackdock-web-0.1.0.tgz ../trackdock/sdks/react/trackdock-react-0.1.0.tgz
+pnpm add @trackdock/web @trackdock/react   # or @trackdock/vue / @trackdock/solid
+```
+
+Other published SDKs:
+
+```sh
+pnpm add @trackdock/nextjs                 # Next.js App Router + GEO middleware
+pnpm add @trackdock/node                   # Node.js / Edge server SDK
+pnpm add @trackdock/react-native           # React Native / Expo
+pnpm add @trackdock/desktop                # Electron / Tauri desktop apps
+pip install trackdock                      # Python (PyPI)
+go get github.com/murongg/trackdock/sdks/go # Go module
 ```
 
 Import `createTrackdock`, `useTrackdock` and the provider or plugin from the adapter. Initialize one client in the browser entry point. In SSR apps, avoid sharing user state across requests. The caller owns the client and should call `td.destroy()` when permanently unmounting the app.

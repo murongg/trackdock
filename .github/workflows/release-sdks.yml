@@ -1,0 +1,197 @@
+name: Release SDKs
+
+on:
+  push:
+    tags:
+      - "sdk-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Which SDK ecosystems to publish"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - npm
+          - pypi
+          - go
+      dry_run:
+        description: "Build, test and pack without publishing"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-sdks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-npm:
+    name: Publish TypeScript SDKs (npm)
+    if: ${{ github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'npm' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Upgrade npm CLI for OIDC Trusted Publishing support
+        run: npm install -g npm@latest
+
+      - name: Build, test and verify versions
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          EXPECTED_VER="${TAG_NAME#sdk-v}"
+          # Build web first so framework adapters (react/vue/solid) resolve link:../web cleanly.
+          for sdk in web react vue solid nextjs node react-native desktop; do
+            echo "=== Building & testing sdks/${sdk} ==="
+            (
+              cd "sdks/${sdk}"
+              if [ -f pnpm-lock.yaml ]; then
+                pnpm install --frozen-lockfile --ignore-scripts
+              else
+                pnpm install --no-frozen-lockfile --ignore-scripts
+              fi
+              pnpm build
+              pnpm test
+              PKG_VER="$(node -p "require('./package.json').version")"
+              if [ -n "$EXPECTED_VER" ] && [ "$PKG_VER" != "$EXPECTED_VER" ]; then
+                echo "Version mismatch in sdks/${sdk}: package.json=${PKG_VER}, tag=${EXPECTED_VER}" >&2
+                exit 1
+              fi
+            )
+          done
+
+      - name: Publish packages to npm (or dry-run)
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ -n "$NPM_TOKEN" ]; then
+            echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > ~/.npmrc
+            echo "Authenticated via NPM_TOKEN secret"
+          elif [ "$DRY_RUN" != "true" ]; then
+            echo "NPM_TOKEN not set; using npm OIDC Trusted Publishing"
+          fi
+
+          for sdk in web react vue solid nextjs node react-native desktop; do
+            (
+              cd "sdks/${sdk}"
+              NAME="$(node -p "require('./package.json').name")"
+              VER="$(node -p "require('./package.json').version")"
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "=== [dry-run] ${NAME}@${VER} ==="
+                npm publish --dry-run --access public
+                continue
+              fi
+              if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
+                echo "Skipping already-published ${NAME}@${VER}"
+                continue
+              fi
+              echo "=== Publishing ${NAME}@${VER} ==="
+              npm publish --provenance --access public
+            )
+          done
+
+  publish-pypi:
+    name: Publish Python SDK (PyPI)
+    if: ${{ github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'pypi' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/trackdock
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test, build and validate Python distributions
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          cd sdks/python
+          python3 -m unittest discover -s tests -v
+          EXPECTED_VER="${TAG_NAME#sdk-v}"
+          PKG_VER="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          if [ -n "$EXPECTED_VER" ] && [ "$PKG_VER" != "$EXPECTED_VER" ]; then
+            echo "Version mismatch in sdks/python: pyproject.toml=${PKG_VER}, tag=${EXPECTED_VER}" >&2
+            exit 1
+          fi
+          python3 -m pip install --upgrade build twine
+          python3 -m build
+          twine check dist/*
+
+      - name: Publish to PyPI via Trusted Publishing (OIDC)
+        if: ${{ inputs.dry_run != true }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdks/python/dist/
+          skip-existing: true
+
+  tag-go-module:
+    name: Test & Tag Go SDK (sdks/go)
+    if: ${{ github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'go' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: false
+
+      - name: Vet and test Go SDK
+        run: |
+          cd sdks/go
+          go vet ./...
+          go test -race -v ./...
+
+      - name: Push Go submodule tag (sdks/go/vX.Y.Z)
+        env:
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          VER="${TAG_NAME#sdk-v}"
+          if [ -z "$VER" ]; then
+            VER="$(node -p "require('./sdks/web/package.json').version")"
+          fi
+          GO_TAG="sdks/go/v${VER}"
+          if git rev-parse -q --verify "refs/tags/${GO_TAG}" >/dev/null; then
+            echo "Go module tag ${GO_TAG} already exists; skipping."
+            exit 0
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "[dry-run] Would create and push tag ${GO_TAG}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${GO_TAG}" -m "Release Go SDK ${GO_TAG}"
+          git push origin "${GO_TAG}"

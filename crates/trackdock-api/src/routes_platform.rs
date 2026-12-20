@@ -28,7 +28,7 @@ use crate::auth::{
     resolve_client_with_scope, resolve_read_project, resolve_write_project, signing_secret,
     AccessScope, RequiredOrgRole,
 };
-use crate::mcp::handle_mcp_jsonrpc;
+use crate::mcp::{decode_mcp_token, handle_mcp_jsonrpc_with_ctx, McpContext};
 use crate::{enforce_cors_origin, ApiError, AppState};
 
 // ---------------------------------------------------------------------------
@@ -1641,13 +1641,120 @@ pub async fn accept_org_invite(
 // Streamable HTTP MCP Server (`POST /v1/mcp`)
 // ---------------------------------------------------------------------------
 
+#[derive(Deserialize, Default)]
+pub struct McpQuery {
+    pub token: Option<String>,
+}
+
+fn infer_base_url(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let proto = if state.config.trust_proxy {
+        headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|p| matches!(*p, "http" | "https"))
+            .unwrap_or("http")
+    } else {
+        "http"
+    };
+    Some(format!("{proto}://{host}"))
+}
+
+async fn resolve_mcp_context(
+    state: &AppState,
+    headers: &HeaderMap,
+    query: &McpQuery,
+) -> Result<McpContext, ApiError> {
+    let base_url = infer_base_url(state, headers);
+
+    // 1. OpenPanel-compatible MCP token via `?token=<base64(client_id:client_secret)>`
+    //    or `Authorization: Bearer <base64(client_id:client_secret)>`.
+    let raw_mcp_token = query.token.as_deref().or_else(|| {
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+    });
+
+    if let Some((cid, sec)) = raw_mcp_token.and_then(decode_mcp_token) {
+        let client = state
+            .meta
+            .resolve_client(&cid)
+            .await?
+            .ok_or_else(|| TrackdockError::Unauthorized("unknown or revoked MCP client_id".into()))?;
+        if !matches!(client.mode, ClientMode::Read | ClientMode::Root) {
+            return Err(TrackdockError::Unauthorized(
+                "MCP requires a read or root API client".into(),
+            )
+            .into());
+        }
+        if client.secret_hash.is_empty() || !verify_secret(&sec, &client.secret_hash) {
+            return Err(TrackdockError::Unauthorized("invalid MCP client secret".into()).into());
+        }
+        let project = state
+            .meta
+            .get_project(client.project_id)
+            .await?
+            .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+        let is_root = client.mode == ClientMode::Root;
+        return Ok(McpContext {
+            default_project_id: client.project_id,
+            org_id: Some(project.org_id),
+            can_write: is_root,
+            can_list_org_projects: is_root,
+            base_url,
+        });
+    }
+
+    // 2. Trackdock / OpenPanel standard headers (`trackdock-client-id` + `trackdock-client-secret`)
+    //    or Web UI authenticated Bearer session token + `trackdock-client-id`.
+    let client = resolve_client_with_scope(state, headers, None, AccessScope::Read).await?;
+    let project = state
+        .meta
+        .get_project(client.project_id)
+        .await?
+        .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+
+    let (can_write, can_list_org_projects) =
+        if let Some(user_id) = extract_bearer_user_id(headers, &signing_secret(state)) {
+            let role = state
+                .meta
+                .get_member_role(project.org_id, user_id)
+                .await?
+                .ok_or_else(|| {
+                    TrackdockError::Unauthorized("you do not belong to this organization".into())
+                })?;
+            (role.can_write_analytics(), true)
+        } else {
+            // Protected/unprotected API key path: only Root keys get write + org-wide project listing.
+            let is_root = client.mode == ClientMode::Root;
+            (is_root, is_root)
+        };
+
+    Ok(McpContext {
+        default_project_id: client.project_id,
+        org_id: Some(project.org_id),
+        can_write,
+        can_list_org_projects,
+        base_url,
+    })
+}
+
 pub async fn mcp_http(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<McpQuery>,
     Json(req): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let project_id = resolve_read_project(&state, &headers).await?;
-    let resp = handle_mcp_jsonrpc(&state.events, &state.meta, project_id, &req).await;
+    let ctx = resolve_mcp_context(&state, &headers, &query).await?;
+    let resp = handle_mcp_jsonrpc_with_ctx(&state.events, &state.meta, &ctx, &req).await;
     Ok(Json(resp))
 }
 

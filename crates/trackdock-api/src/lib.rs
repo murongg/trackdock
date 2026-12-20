@@ -199,8 +199,9 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/alerts/{alert_id}/test",
             post(routes_platform::test_alert),
         )
-        // Streamable HTTP MCP Server & Live SSE
+        // Streamable HTTP MCP Server (`/v1/mcp` + OpenPanel-compatible `/mcp` alias) & Live SSE
         .route("/v1/mcp", post(routes_platform::mcp_http))
+        .route("/mcp", post(routes_platform::mcp_http))
         .route("/v1/live/stream", get(live_stream));
 
     // Register primary /track plus any configured anti-ad-blocker aliases (/e, /ingest, ...).

@@ -1920,3 +1920,398 @@ async fn desktop_app_events_resolve_source_session_os_and_strip_app_scheme_refer
     assert_eq!(ev["referrer"], "");
     assert!(!ev["session_id"].as_str().unwrap_or("").is_empty(), "desktop events must track sessions");
 }
+
+fn encode_base64_synth(input: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[tokio::test]
+async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
+    let (app, default_cid, _default_pid) = setup_app().await;
+
+    // 1. Seed synthetic analytics data (web pageviews, AI referral, signup, revenue)
+    let events = vec![
+        json!({
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "profileId": "synth_user_1",
+                "deviceId": "synth_dev_1",
+                "path": "/pricing",
+                "referrer": "https://chatgpt.com/",
+                "properties": { "plan": "pro" }
+            }
+        }),
+        json!({
+            "type": "track",
+            "payload": {
+                "name": "signup_completed",
+                "profileId": "synth_user_1",
+                "deviceId": "synth_dev_1",
+                "path": "/signup",
+                "referrer": "https://chatgpt.com/"
+            }
+        }),
+        json!({
+            "type": "track",
+            "payload": {
+                "name": "$revenue",
+                "profileId": "synth_user_1",
+                "deviceId": "synth_dev_1",
+                "path": "/checkout",
+                "referrer": "https://chatgpt.com/",
+                "revenue": 149.0,
+                "currency": "USD",
+                "properties": { "plan": "pro" }
+            }
+        }),
+    ];
+    for ev in events {
+        let (st, _) = send_json(&app, Method::POST, "/track", &default_cid, "application/json", Some(ev)).await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // 2. Create a second project in the same org to verify Read vs Root project scoping
+    let (st, proj2) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &default_cid,
+        "application/json",
+        Some(json!({ "name": "Synthetic Second App", "project_type": "app", "domain": "com.synth.app" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "proj2={proj2}");
+    let proj2_slug = proj2["project"]["slug"].as_str().unwrap().to_string();
+
+    // 3. Mint a dedicated `read` client and a dedicated `root` client on the default project
+    let (st, read_cli) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &default_cid,
+        "application/json",
+        Some(json!({ "name": "Synth MCP Read", "mode": "read" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "read_cli={read_cli}");
+    let read_token = encode_base64_synth(&format!(
+        "{}:{}",
+        read_cli["client"]["client_id"].as_str().unwrap(),
+        read_cli["client_secret"].as_str().unwrap()
+    ));
+
+    let (st, root_cli) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &default_cid,
+        "application/json",
+        Some(json!({ "name": "Synth MCP Root", "mode": "root" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "root_cli={root_cli}");
+    let root_token = encode_base64_synth(&format!(
+        "{}:{}",
+        root_cli["client"]["client_id"].as_str().unwrap(),
+        root_cli["client_secret"].as_str().unwrap()
+    ));
+
+    // Helper for calling `/mcp` with OpenPanel-style Bearer token or `?token=` query param
+    let call_mcp = |uri: String, bearer: Option<String>, body: Value| {
+        let app = app.clone();
+        async move {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::HOST, "analytics.synth.test");
+            if let Some(b) = bearer {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {b}"));
+            }
+            let req = builder.body(Body::from(body.to_string())).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, json)
+        }
+    };
+
+    // 4. Read client via `?token=` on `/mcp` alias: gets 30 read tools, blocked from write & other projects
+    let (st, list_read) = call_mcp(
+        format!("/mcp?token={read_token}"),
+        None,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "list_read={list_read}");
+    let read_tools = list_read["result"]["tools"].as_array().unwrap();
+    assert_eq!(read_tools.len(), 30, "read client should expose exactly 30 read tools");
+    assert!(!read_tools.iter().any(|t| t["name"] == "create_dashboard"));
+
+    // Read client attempting write tool directly -> denied
+    let (st, denied_write) = call_mcp(
+        "/mcp".into(),
+        Some(read_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "create_dashboard", "arguments": { "name": "Blocked" } }
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(denied_write["result"]["isError"], true);
+
+    // Read client list_projects only sees its own project (count == 1)
+    let (_, lp_read) = call_mcp(
+        "/mcp".into(),
+        Some(read_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "list_projects", "arguments": {} }
+        }),
+    )
+    .await;
+    let lp_read_data: Value = serde_json::from_str(lp_read["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(lp_read_data["count"], 1);
+
+    // 5. Root client via `Authorization: Bearer <base64>` on `/mcp`: gets 40 tools + org projects
+    let (st, init_resp) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({ "jsonrpc": "2.0", "id": 10, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
+    assert!(init_resp["result"]["capabilities"]["resources"].is_object());
+    assert!(init_resp["result"]["capabilities"]["prompts"].is_object());
+
+    let (st, list_root) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/list" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 40);
+
+    // Root client sees both projects and can query second project by project_slug
+    let (_, lp_root) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": { "name": "list_projects", "arguments": {} }
+        }),
+    )
+    .await;
+    let lp_root_data: Value = serde_json::from_str(lp_root["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(lp_root_data["count"], 2);
+
+    let (_, proj2_urls) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": { "name": "get_dashboard_urls", "arguments": { "project_slug": proj2_slug } }
+        }),
+    )
+    .await;
+    assert_ne!(proj2_urls["result"]["isError"], true, "proj2_urls={proj2_urls}");
+    let proj2_urls_data: Value = serde_json::from_str(proj2_urls["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(proj2_urls_data["urls"]["overview"].as_str().unwrap().starts_with("http://analytics.synth.test/"));
+
+    // 6. Ergonomic analytics tools (revenue summary, AI referrals, top pages, flat-param funnel)
+    let (_, rev_resp) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": { "name": "query_revenue_summary", "arguments": { "hours": 24 } }
+        }),
+    )
+    .await;
+    let rev_data: Value = serde_json::from_str(rev_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!((rev_data["total_revenue"].as_f64().unwrap() - 149.0).abs() < 0.01);
+    assert_eq!(rev_data["paying_customers"], 1);
+
+    let (_, ai_resp) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": { "name": "query_ai_referrals", "arguments": { "hours": 24 } }
+        }),
+    )
+    .await;
+    let ai_data: Value = serde_json::from_str(ai_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ai_data["ai_visitors"], 1);
+
+    let (_, funnel_resp) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 16,
+            "method": "tools/call",
+            "params": {
+                "name": "query_funnel",
+                "arguments": { "steps": ["screen_view", "signup_completed", "$revenue"], "hours": 24 }
+            }
+        }),
+    )
+    .await;
+    let funnel_data: Value = serde_json::from_str(funnel_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(funnel_data["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(funnel_data["steps"][2]["users"], 1);
+
+    // 7. Full Dashboard + Report + get_report_data + Alert SSRF guard lifecycle via MCP
+    let (_, dash_resp) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 17,
+            "method": "tools/call",
+            "params": { "name": "create_dashboard", "arguments": { "name": "MCP AI Board", "description": "Created via MCP" } }
+        }),
+    )
+    .await;
+    let dash_data: Value = serde_json::from_str(dash_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let dash_id = dash_data["dashboard"]["id"].as_str().unwrap().to_string();
+
+    let (_, chart_resp) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 18,
+            "method": "tools/call",
+            "params": {
+                "name": "create_report",
+                "arguments": {
+                    "dashboard_id": dash_id,
+                    "name": "AI Channel Split",
+                    "chart_type": "bar",
+                    "group": "AI Growth",
+                    "breakdown": "ai_engine",
+                    "events": ["$all"],
+                    "agg": "count"
+                }
+            }
+        }),
+    )
+    .await;
+    let chart_data: Value = serde_json::from_str(chart_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let chart_id = chart_data["report"]["id"].as_str().unwrap().to_string();
+    assert_eq!(chart_data["report"]["query_spec"]["group"], "AI Growth");
+
+    let (_, run_report) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 19,
+            "method": "tools/call",
+            "params": { "name": "get_report_data", "arguments": { "chart_id": chart_id, "hours": 24 } }
+        }),
+    )
+    .await;
+    assert_ne!(run_report["result"]["isError"], true, "run_report={run_report}");
+    let run_report_data: Value = serde_json::from_str(run_report["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(!run_report_data["data"]["rows"].as_array().unwrap().is_empty());
+
+    // SSRF guard on create_alert blocks loopback webhook URL
+    let (_, ssrf_alert) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "create_alert",
+                "arguments": {
+                    "name": "Bad SSRF Alert",
+                    "kind": "event_realtime",
+                    "condition_spec": { "event_name": "$revenue" },
+                    "channels_spec": [{ "type": "webhook", "url": "http://127.0.0.1:8080/hook" }]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ssrf_alert["result"]["isError"], true);
+
+    // 8. MCP Resources & Prompts
+    let (_, res_list) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({ "jsonrpc": "2.0", "id": 21, "method": "resources/list" }),
+    )
+    .await;
+    assert_eq!(res_list["result"]["resources"].as_array().unwrap().len(), 3);
+
+    let (_, res_read) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "resources/read",
+            "params": { "uri": "trackdock://project/dashboards" }
+        }),
+    )
+    .await;
+    let res_text = res_read["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(res_text.contains("MCP AI Board"));
+
+    let (_, prompts_list) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({ "jsonrpc": "2.0", "id": 23, "method": "prompts/list" }),
+    )
+    .await;
+    assert_eq!(prompts_list["result"]["prompts"].as_array().unwrap().len(), 5);
+
+    let (_, prompt_get) = call_mcp(
+        "/mcp".into(),
+        Some(root_token.clone()),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "prompts/get",
+            "params": { "name": "ai_geo_report", "arguments": { "hours": "168" } }
+        }),
+    )
+    .await;
+    assert!(prompt_get["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("query_crawler_summary"));
+}

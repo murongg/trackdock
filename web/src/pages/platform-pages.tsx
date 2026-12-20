@@ -202,10 +202,10 @@ export function AlertsPage({
                 value={newKind}
                 onValueChange={(v) => setNewKind(v as typeof newKind)}
                 options={[
-                  { value: 'event_realtime', label: 'Event Realtime' },
-                  { value: 'metric_threshold', label: 'Metric Threshold' },
-                  { value: 'funnel_drop', label: 'Funnel Drop' },
-                  { value: 'digest', label: 'Scheduled Digest' },
+                  { value: 'event_realtime', label: t('alerts.kind.event_realtime') },
+                  { value: 'metric_threshold', label: t('alerts.kind.metric_threshold') },
+                  { value: 'funnel_drop', label: t('alerts.kind.funnel_drop') },
+                  { value: 'digest', label: t('alerts.kind.digest') },
                 ]}
               />
               {newKind !== 'digest' ? (
@@ -217,7 +217,7 @@ export function AlertsPage({
                 />
               ) : (
                 <div className="flex items-center px-2 font-mono text-[11px] text-muted-foreground">
-                  Summary window
+                  {t('alerts.summaryWindow')}
                 </div>
               )}
               {(newKind === 'event_realtime' && newEventName === '$revenue') || newKind !== 'event_realtime' ? (
@@ -226,17 +226,17 @@ export function AlertsPage({
                   onChange={setNewMinRev}
                   placeholder={
                     newKind === 'event_realtime'
-                      ? 'Min $'
+                      ? t('alerts.placeholder.minRevenue')
                       : newKind === 'metric_threshold'
-                        ? 'Threshold'
+                        ? t('alerts.placeholder.threshold')
                         : newKind === 'funnel_drop'
-                          ? 'Min %'
-                          : 'Hours'
+                          ? t('alerts.placeholder.minPct')
+                          : t('alerts.placeholder.hours')
                   }
                 />
               ) : (
                 <div className="flex items-center px-2 font-mono text-[11px] text-muted-foreground">
-                  Any match
+                  {t('alerts.anyMatch')}
                 </div>
               )}
               <Input
@@ -424,11 +424,21 @@ export function SettingsPage({
   const [shares, setShares] = useState<ShareLinkDto[]>([]);
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyMode, setNewKeyMode] = useState<'write' | 'read' | 'root'>('write');
-  const [mintedSecret, setMintedSecret] = useState<{ client_id: string; secret: string } | null>(null);
+  const [mintedSecret, setMintedSecret] = useState<{
+    client_id: string;
+    secret: string;
+    mode: 'write' | 'read' | 'root';
+    mcp_token?: string;
+  } | null>(null);
   const [sharePass, setSharePass] = useState('');
 
-  // MCP live test & Local Auth
-  const [mcpTool, setMcpTool] = useState<'query_metrics' | 'query_live_stats' | 'query_crawler_summary' | 'query_ai_observability'>('query_metrics');
+  // MCP live discovery & playground + Local Auth
+  const [mcpTools, setMcpTools] = useState<Array<{ name: string; description: string; hasHours: boolean; readOnly: boolean }>>([]);
+  const [mcpResourceCount, setMcpResourceCount] = useState(3);
+  const [mcpPromptCount, setMcpPromptCount] = useState(5);
+  const [mcpTool, setMcpTool] = useState<string>('query_metrics');
+  const [mcpArgsText, setMcpArgsText] = useState<string>('{"hours": 168}');
+  const [mcpConfigTab, setMcpConfigTab] = useState<'http' | 'claude-code' | 'stdio'>('http');
   const [mcpOutput, setMcpOutput] = useState('');
   const [mcpRunning, setMcpRunning] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
@@ -462,23 +472,75 @@ export function SettingsPage({
     void loadSettingsData();
   }, [loadSettingsData]);
 
+  useEffect(() => {
+    if (!clientId || tab !== 'engine') return;
+    let cancelled = false;
+    void Promise.all([
+      trackdockApi.callMcp(clientId, 'tools/list', {}),
+      trackdockApi.callMcp(clientId, 'resources/list', {}),
+      trackdockApi.callMcp(clientId, 'prompts/list', {}),
+    ])
+      .then(([toolsRes, resRes, promptsRes]) => {
+        if (cancelled) return;
+        const rawTools = ((toolsRes as { result?: { tools?: Array<Record<string, unknown>> } })?.result?.tools ?? []);
+        const parsed = rawTools.map((item) => {
+          const schema = (item.inputSchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
+          const ann = (item.annotations as { readOnlyHint?: boolean } | undefined) ?? {};
+          return {
+            name: String(item.name ?? ''),
+            description: String(item.description ?? ''),
+            hasHours: 'hours' in schema,
+            readOnly: ann.readOnlyHint !== false,
+          };
+        });
+        if (parsed.length > 0) setMcpTools(parsed);
+        const resCount = ((resRes as { result?: { resources?: unknown[] } })?.result?.resources ?? []).length;
+        const promptCount = ((promptsRes as { result?: { prompts?: unknown[] } })?.result?.prompts ?? []).length;
+        if (resCount > 0) setMcpResourceCount(resCount);
+        if (promptCount > 0) setMcpPromptCount(promptCount);
+      })
+      .catch(() => {
+        // Keep static fallback options if MCP discovery is temporarily unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, tab]);
+
   const activeClientId = clientId || 'td_pub_xxx';
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+  const mcpTokenDisplay = mintedSecret?.mcp_token ?? '<YOUR_TRACKDOCK_MCP_TOKEN>';
 
-  const mcpSnippet = JSON.stringify(
+  const mcpHttpSnippet = JSON.stringify(
     {
       mcpServers: {
-        trackdock_stdio: {
+        trackdock: {
+          type: 'streamable-http',
+          url: `${origin}/mcp`,
+          headers: {
+            Authorization: `Bearer ${mcpTokenDisplay}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  const mcpClaudeCodeSnippet = `# OpenPanel-compatible Streamable HTTP (Read or Root MCP token)
+claude mcp add --transport http trackdock ${origin}/mcp \\
+  --header "Authorization: Bearer ${mcpTokenDisplay}"
+
+# Or pass the token as a query parameter when custom headers are unavailable:
+# ${origin}/mcp?token=${mcpTokenDisplay}`;
+
+  const mcpStdioSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        trackdock: {
           command: 'trackdock',
           args: ['mcp'],
           env: { TRACKDOCK_DATA_DIR: './data' },
-        },
-        trackdock_http: {
-          url: `${origin}/v1/mcp`,
-          headers: {
-            'trackdock-client-id': activeClientId,
-            'trackdock-client-secret': '<your-read-or-root-client-secret>',
-          },
         },
       },
     },
@@ -665,21 +727,18 @@ export function SettingsPage({
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-sm">
               <KeyRound className="size-4 text-muted-foreground" />
-              Clients &amp; API Keys (Read / Write / Root)
+              {t('settings.clients.title')}
             </CardTitle>
-            <CardDescription>
-              <code>write</code> keys are safe for browser SDKs; <code>read</code> &amp; <code>root</code> keys enforce salted <code>trackdock-client-secret</code> verification
-            </CardDescription>
+            <CardDescription>{t('settings.clients.desc')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             {activeProj?.project_type === 'backend' && (
               <Alert variant="info">
                 <AlertIcon />
                 <AlertContent>
-                  <AlertTitle className="text-xs">Backend / API Project Key Guidance</AlertTitle>
+                  <AlertTitle className="text-xs">{t('settings.clients.backendHintTitle')}</AlertTitle>
                   <AlertDescription className="text-xs">
-                    Mint a dedicated <code>write</code> or <code>root</code> client below and pass both{' '}
-                    <code>trackdock-client-id</code> and <code>trackdock-client-secret</code> from your Node.js, Python, Go, or Rust backend.
+                    {t('settings.clients.backendHintDesc')}
                   </AlertDescription>
                 </AlertContent>
               </Alert>
@@ -691,19 +750,19 @@ export function SettingsPage({
                   onChange={setNewKeyName}
                   placeholder={
                     activeProj?.project_type === 'backend'
-                      ? 'Client label (e.g. Production Backend Service)'
+                      ? t('settings.clients.placeholderBackend')
                       : activeProj?.project_type === 'app'
-                        ? 'Client label (e.g. Mobile / Desktop App)'
-                        : 'Client label (e.g. Production Web SDK)'
+                        ? t('settings.clients.placeholderApp')
+                        : t('settings.clients.placeholderWeb')
                   }
                 />
                 <BeSelect
                   value={newKeyMode}
                   onValueChange={(v) => setNewKeyMode(v as 'write' | 'read' | 'root')}
                   options={[
-                    { value: 'write', label: 'write (Browser)' },
-                    { value: 'read', label: 'read (Insights)' },
-                    { value: 'root', label: 'root (Admin)' },
+                    { value: 'write', label: t('settings.clients.modeWrite') },
+                    { value: 'read', label: t('settings.clients.modeRead') },
+                    { value: 'root', label: t('settings.clients.modeRoot') },
                   ]}
                 />
                 <Button
@@ -713,7 +772,16 @@ export function SettingsPage({
                   onClick={async () => {
                     try {
                       const res = await trackdockApi.createClient(clientId, newKeyName.trim(), newKeyMode);
-                      setMintedSecret({ client_id: res.client.client_id, secret: res.client_secret });
+                      const mcpToken =
+                        res.client.mode !== 'write' && typeof btoa === 'function'
+                          ? btoa(`${res.client.client_id}:${res.client_secret}`)
+                          : undefined;
+                      setMintedSecret({
+                        client_id: res.client.client_id,
+                        secret: res.client_secret,
+                        mode: res.client.mode,
+                        mcp_token: mcpToken,
+                      });
                       setNewKeyName('');
                       toast.success(`Created ${newKeyMode} client "${res.client.name}"`);
                       await loadSettingsData();
@@ -723,7 +791,7 @@ export function SettingsPage({
                   }}
                 >
                   <Plus className="size-3.5" />
-                  Create Client
+                  {t('settings.clients.createBtn')}
                 </Button>
               </div>
             )}
@@ -732,7 +800,7 @@ export function SettingsPage({
               <Alert variant="info">
                 <AlertIcon />
                 <AlertContent>
-                  <AlertTitle>Copy this client secret now — it will not be shown again</AlertTitle>
+                  <AlertTitle>{t('settings.clients.secretWarning')}</AlertTitle>
                   <AlertDescription>
                     <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
                       <span>client_id={mintedSecret.client_id}</span>
@@ -740,6 +808,12 @@ export function SettingsPage({
                       <span className="ml-2">secret={mintedSecret.secret}</span>
                       <CopyButton value={mintedSecret.secret} />
                     </div>
+                    {mintedSecret.mcp_token && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                        <span>mcp_token={mintedSecret.mcp_token}</span>
+                        <CopyButton value={mintedSecret.mcp_token} />
+                      </div>
+                    )}
                   </AlertDescription>
                 </AlertContent>
               </Alert>
@@ -768,7 +842,11 @@ export function SettingsPage({
                   </div>
                   {canManageOrg && c.client_id !== clientId && (
                     <DeleteButton
-                      labels={{ delete: 'Revoke', confirm: 'Revoke key', deleted: 'Revoked' }}
+                      labels={{
+                        delete: t('settings.clients.revoke'),
+                        confirm: t('settings.clients.confirmRevoke'),
+                        deleted: t('settings.clients.revoked'),
+                      }}
                       onDelete={async () => {
                         try {
                           await trackdockApi.revokeClient(clientId, c.id);
@@ -791,10 +869,8 @@ export function SettingsPage({
         <div className="space-y-5">
           <Card size="compact">
             <CardHeader>
-              <CardTitle className="text-sm">SDK &amp; Integration Hub (Web · App · Backend / API)</CardTitle>
-              <CardDescription>
-                Drop-in <code>/td.js</code> script tag, Next.js, React/Vite, React Native, Electron, Tauri, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust &amp; HTTP API
-              </CardDescription>
+              <CardTitle className="text-sm">{t('settings.sdk.title')}</CardTitle>
+              <CardDescription>{t('settings.sdk.desc')}</CardDescription>
             </CardHeader>
             <CardContent>
               <SdkIntegrationPanel
@@ -808,21 +884,21 @@ export function SettingsPage({
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <Webhook className="size-4 text-muted-foreground" />
-                Payment Revenue Webhooks (Stripe &amp; Polar)
+                {t('settings.webhooks.title')}
               </CardTitle>
-              <CardDescription>Point Stripe or Polar webhooks here to ingest attributed $revenue automatically</CardDescription>
+              <CardDescription>{t('settings.webhooks.desc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
                 <div>
-                  <div className="font-semibold">Stripe Webhook Endpoint</div>
+                  <div className="font-semibold">{t('settings.webhooks.stripe')}</div>
                   <div className="font-mono text-[11px] text-muted-foreground">{stripeWebhookUrl}</div>
                 </div>
                 <CopyButton value={stripeWebhookUrl} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
                 <div>
-                  <div className="font-semibold">Polar Webhook Endpoint</div>
+                  <div className="font-semibold">{t('settings.webhooks.polar')}</div>
                   <div className="font-mono text-[11px] text-muted-foreground">{polarWebhookUrl}</div>
                 </div>
                 <CopyButton value={polarWebhookUrl} />
@@ -837,15 +913,15 @@ export function SettingsPage({
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-sm">
               <Link2 className="size-4 text-muted-foreground" />
-              Public Read-Only Share Links ({shares.length})
+              {t('settings.shares.title', { count: shares.length })}
             </CardTitle>
-            <CardDescription>Share live dashboards externally with optional password protection</CardDescription>
+            <CardDescription>{t('settings.shares.desc')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             {canWrite && (
               <div className="flex flex-wrap items-center gap-2">
                 <div className="w-64">
-                  <Input value={sharePass} onChange={setSharePass} placeholder="Optional password..." />
+                  <Input value={sharePass} onChange={setSharePass} placeholder={t('settings.shares.passwordPlaceholder')} />
                 </div>
                 <Button
                   size="sm"
@@ -862,7 +938,7 @@ export function SettingsPage({
                   }}
                 >
                   <Plus className="size-3.5" />
-                  Create Project Share Link
+                  {t('settings.shares.createBtn')}
                 </Button>
               </div>
             )}
@@ -870,7 +946,7 @@ export function SettingsPage({
             <div className="space-y-2">
               {shares.length === 0 ? (
                 <div className="py-8 text-center text-xs text-muted-foreground">
-                  No public share links yet.
+                  {t('settings.shares.empty')}
                 </div>
               ) : (
                 shares.map((s) => {
@@ -886,7 +962,7 @@ export function SettingsPage({
                         </a>
                         {s.has_password && (
                           <AnimatedBadge status="warning" size="sm" showIcon={false}>
-                            Password
+                            {t('settings.shares.passwordBadge')}
                           </AnimatedBadge>
                         )}
                       </div>
@@ -921,37 +997,37 @@ export function SettingsPage({
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <Cpu className="size-4 text-muted-foreground" />
-                Progressive Architecture ({liveEngine})
+                {t('settings.stack.title', { engine: liveEngine })}
               </CardTitle>
-              <CardDescription>Zero-code orthogonal upgrades via environment variables</CardDescription>
+              <CardDescription>{t('settings.stack.desc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid gap-3 md:grid-cols-5">
-                {STACK_TIERS.map((t) => {
+                {STACK_TIERS.map((tierItem) => {
                   const active =
-                    topology.events === t.key ||
-                    topology.meta === t.key ||
-                    topology.realtime === t.key ||
-                    topology.cache === t.key;
+                    topology.events === tierItem.key ||
+                    topology.meta === tierItem.key ||
+                    topology.realtime === tierItem.key ||
+                    topology.cache === tierItem.key;
                   return (
                     <div
-                      key={t.tier}
+                      key={tierItem.tier}
                       className={`flex flex-col justify-between rounded-lg border p-3 ${
                         active ? 'border-blue-500/60 bg-blue-500/10' : 'border-border bg-muted/25'
                       }`}
                     >
                       <div>
                         <div className="flex items-center justify-between">
-                          <span className="font-mono text-xs font-bold">{t.tier}</span>
+                          <span className="font-mono text-xs font-bold">{tierItem.tier}</span>
                           <AnimatedBadge status={active ? 'success' : 'neutral'} size="sm" showIcon={false}>
-                            {active ? 'Active' : t.ram}
+                            {active ? t('common.active') : tierItem.ram}
                           </AnimatedBadge>
                         </div>
-                        <div className="mt-1.5 text-xs font-semibold">{t.title}</div>
-                        <p className="mt-1 text-[11px] text-muted-foreground">{t.desc}</p>
+                        <div className="mt-1.5 text-xs font-semibold">{tierItem.title}</div>
+                        <p className="mt-1 text-[11px] text-muted-foreground">{tierItem.desc}</p>
                       </div>
                       <code className="mt-2.5 block truncate rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                        {t.env}
+                        {tierItem.env}
                       </code>
                     </div>
                   );
@@ -963,26 +1039,58 @@ export function SettingsPage({
 
           <Card size="compact">
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-sm">
+              <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
                 <Terminal className="size-4 text-muted-foreground" />
-                Built-in MCP Server (<code>trackdock mcp</code> &amp; <code>POST /v1/mcp</code>)
+                {t('settings.mcp.title')}
+                <AnimatedBadge status="info" size="sm" showIcon={false}>
+                  {mcpTools.length || 40} tools
+                </AnimatedBadge>
+                <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                  {mcpResourceCount} resources
+                </AnimatedBadge>
+                <AnimatedBadge status="neutral" size="sm" showIcon={false}>
+                  {mcpPromptCount} prompts
+                </AnimatedBadge>
               </CardTitle>
-              <CardDescription>10 live analytics &amp; GEO tools for Cursor, Claude Code, and Codex</CardDescription>
+              <CardDescription>{t('settings.mcp.desc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <BeSelect
                   value={mcpTool}
-                  onValueChange={(v) => setMcpTool(v as typeof mcpTool)}
-                  className="w-56"
+                  onValueChange={(v) => {
+                    setMcpTool(v);
+                    const found = mcpTools.find((item) => item.name === v);
+                    setMcpArgsText(found?.hasHours ? '{"hours": 168}' : '{}');
+                  }}
+                  className="w-64"
                   triggerClassName="font-mono"
-                  options={[
-                    { value: 'query_metrics', label: 'query_metrics' },
-                    { value: 'query_live_stats', label: 'query_live_stats' },
-                    { value: 'query_crawler_summary', label: 'query_crawler_summary' },
-                    { value: 'query_ai_observability', label: 'query_ai_observability' },
-                  ]}
+                  options={
+                    mcpTools.length > 0
+                      ? mcpTools.map((item) => ({
+                          value: item.name,
+                          label: item.readOnly ? item.name : `${item.name} [write]`,
+                        }))
+                      : [
+                          { value: 'query_metrics', label: 'query_metrics' },
+                          { value: 'query_live_stats', label: 'query_live_stats' },
+                          { value: 'get_dashboard_urls', label: 'get_dashboard_urls' },
+                          { value: 'query_revenue_summary', label: 'query_revenue_summary' },
+                          { value: 'query_ai_referrals', label: 'query_ai_referrals' },
+                          { value: 'query_crawler_summary', label: 'query_crawler_summary' },
+                          { value: 'query_ai_observability', label: 'query_ai_observability' },
+                          { value: 'list_dashboards', label: 'list_dashboards' },
+                        ]
+                  }
                 />
+                <div className="min-w-[200px] flex-1">
+                  <Input
+                    value={mcpArgsText}
+                    onChange={setMcpArgsText}
+                    placeholder='{"hours": 168}'
+                    className="font-mono"
+                  />
+                </div>
                 <Button
                   size="sm"
                   variant="primary"
@@ -990,9 +1098,13 @@ export function SettingsPage({
                   onClick={async () => {
                     setMcpRunning(true);
                     try {
+                      let parsedArgs: Record<string, unknown> = {};
+                      if (mcpArgsText.trim()) {
+                        parsedArgs = JSON.parse(mcpArgsText) as Record<string, unknown>;
+                      }
                       const resp = await trackdockApi.callMcp(clientId, 'tools/call', {
                         name: mcpTool,
-                        arguments: { hours: 168 },
+                        arguments: parsedArgs,
                       });
                       setMcpOutput(JSON.stringify(resp, null, 2));
                       toast.success(`Executed MCP tool "${mcpTool}"`);
@@ -1004,11 +1116,31 @@ export function SettingsPage({
                   }}
                 >
                   <Play className="size-3.5" />
-                  Run Tool Live
+                  {t('settings.mcp.runTool')}
                 </Button>
               </div>
+              {mcpTools.find((item) => item.name === mcpTool)?.description && (
+                <p className="text-[11px] text-muted-foreground">
+                  {mcpTools.find((item) => item.name === mcpTool)?.description}
+                </p>
+              )}
               {mcpOutput && <CodeBlock code={mcpOutput} language="json" filename="mcp-output.json" />}
-              <CodeBlock code={mcpSnippet} language="json" filename="mcp.json" />
+              <Tabs value={mcpConfigTab} onValueChange={(v) => setMcpConfigTab(v as typeof mcpConfigTab)} variant="underline">
+                <TabsList>
+                  <TabsTrigger value="http">Streamable HTTP</TabsTrigger>
+                  <TabsTrigger value="claude-code">Claude Code CLI</TabsTrigger>
+                  <TabsTrigger value="stdio">Local Stdio</TabsTrigger>
+                </TabsList>
+              </Tabs>
+              {mcpConfigTab === 'http' && (
+                <CodeBlock code={mcpHttpSnippet} language="json" filename="claude_desktop_config.json" />
+              )}
+              {mcpConfigTab === 'claude-code' && (
+                <CodeBlock code={mcpClaudeCodeSnippet} language="bash" filename="claude-mcp.sh" />
+              )}
+              {mcpConfigTab === 'stdio' && (
+                <CodeBlock code={mcpStdioSnippet} language="json" filename="mcp-stdio.json" />
+              )}
             </CardContent>
           </Card>
 
@@ -1016,14 +1148,18 @@ export function SettingsPage({
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-sm">
                 <ShieldCheck className="size-4 text-muted-foreground" />
-                Account &amp; Multi-Tenant Authentication
+                {t('settings.auth.title')}
               </CardTitle>
               <CardDescription>
                 {authStatus?.authenticated && authStatus.user
-                  ? `Signed in as ${authStatus.user.name} (${authStatus.user.email}) · ${orgs.length} organization(s)`
+                  ? t('settings.auth.signedInDesc', {
+                      name: authStatus.user.name,
+                      email: authStatus.user.email,
+                      count: orgs.length,
+                    })
                   : authStatus?.has_owner
-                    ? 'Multi-tenant authentication is enabled — sign in to manage workspaces'
-                    : 'No account yet — register the first Owner account to enable multi-tenancy'}
+                    ? t('settings.auth.enabledDesc')
+                    : t('settings.auth.noOwnerDesc')}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
@@ -1039,7 +1175,7 @@ export function SettingsPage({
                   </div>
                   <Button size="sm" variant="outline" onClick={onSignOut}>
                     <LogOut className="size-3.5" />
-                    Sign Out
+                    {t('common.signOut')}
                   </Button>
                 </div>
               ) : (
@@ -1047,9 +1183,18 @@ export function SettingsPage({
                   <div className="grid gap-2 sm:grid-cols-3">
                     <Input value={authEmail} onChange={setAuthEmail} placeholder="owner@example.test" />
                     {!authStatus?.has_owner && (
-                      <Input value={authName} onChange={setAuthName} placeholder="Display name" />
+                      <Input
+                        value={authName}
+                        onChange={setAuthName}
+                        placeholder={t('settings.auth.displayNamePlaceholder')}
+                      />
                     )}
-                    <Input value={authPassword} onChange={setAuthPassword} type="password" placeholder="Password (min 8 chars)" />
+                    <Input
+                      value={authPassword}
+                      onChange={setAuthPassword}
+                      type="password"
+                      placeholder={t('auth.password')}
+                    />
                   </div>
                   <Button
                     size="sm"
@@ -1069,7 +1214,7 @@ export function SettingsPage({
                       }
                     }}
                   >
-                    {authStatus?.has_owner ? 'Sign In' : 'Register Owner'}
+                    {authStatus?.has_owner ? t('common.signIn') : t('settings.auth.registerOwner')}
                   </Button>
                 </>
               )}

@@ -340,32 +340,56 @@ export function AlertsPage({
               {t('alerts.noHistory')}
             </div>
           ) : (
-            deliveries.map((d) => (
-              <div
-                key={d.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-3 py-2 font-mono text-[11px]"
-              >
-                <span className="truncate">{d.message}</span>
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-muted-foreground">
-                    {new Date(d.created_at_ms).toISOString().slice(11, 19)} UTC
-                  </span>
-                  <AnimatedBadge
-                    status={
-                      d.status === 'failed'
-                        ? 'danger'
-                        : d.status === 'test'
-                          ? 'info'
-                          : 'success'
-                    }
-                    size="sm"
-                    showIcon={false}
+            (() => {
+              const ruleNameById = new Map(alerts.map((r) => [r.id, r.name]));
+              return deliveries.map((d) => {
+                const ruleName = ruleNameById.get(d.alert_id);
+                const summary = d.message?.trim() || (ruleName ? `${ruleName} (${d.event_name})` : d.event_name);
+                return (
+                  <div
+                    key={d.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/15 px-3 py-2 text-xs"
                   >
-                    {d.status}
-                  </AnimatedBadge>
-                </div>
-              </div>
-            ))
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      {ruleName && (
+                        <span className="shrink-0 font-medium text-foreground">
+                          {ruleName}
+                        </span>
+                      )}
+                      {d.event_name && (
+                        <span className="shrink-0 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          {d.event_name}
+                        </span>
+                      )}
+                      <span
+                        className="truncate font-mono text-[11px] text-foreground/85"
+                        title={summary}
+                      >
+                        {summary}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {new Date(d.created_at_ms).toISOString().slice(11, 19)} UTC
+                      </span>
+                      <AnimatedBadge
+                        status={
+                          d.status === 'failed'
+                            ? 'danger'
+                            : d.status === 'test'
+                              ? 'info'
+                              : 'success'
+                        }
+                        size="sm"
+                        showIcon={false}
+                      >
+                        {d.status}
+                      </AnimatedBadge>
+                    </div>
+                  </div>
+                );
+              });
+            })()
           )}
         </CardContent>
       </Card>

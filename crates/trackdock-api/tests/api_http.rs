@@ -636,9 +636,14 @@ async fn openpanel_parity_projects_clients_shares_alerts_webhooks_replay_ai_and_
     let (status, alerts_list) = send_json(&app, Method::GET, "/v1/alerts", &cid, "", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!alerts_list.to_string().contains("hooks.example.test"));
+    let deliveries = alerts_list["deliveries"].as_array().unwrap();
     assert!(
-        !alerts_list["deliveries"].as_array().unwrap().is_empty(),
+        !deliveries.is_empty(),
         "expected realtime alert delivery, got {alerts_list}"
+    );
+    assert!(
+        !deliveries[0]["message"].as_str().unwrap_or("").is_empty(),
+        "delivery message should remain human-readable after URL redaction: {deliveries:?}"
     );
 
     let (status, test_del) = send_json(

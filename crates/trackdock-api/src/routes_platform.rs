@@ -690,14 +690,43 @@ pub async fn list_alerts(
         );
     }
     let mut deliveries = state.meta.list_alert_deliveries(project_id, 30).await?;
-    // Historical transport errors may contain credentials embedded in the target URL.
+    // Redact any embedded webhook URLs (which may contain path tokens or query secrets)
+    // while keeping the human-readable rule/metric summary intact for the audit UI.
     for delivery in &mut deliveries {
-        delivery.message.clear();
+        delivery.message = redact_urls_in_message(&delivery.message);
     }
     Ok(Json(json!({
         "alerts": alerts,
         "deliveries": deliveries,
     })))
+}
+
+fn redact_urls_in_message(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut rest = msg;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let next_pos = match (lower.find("https://"), lower.find("http://")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(pos) = next_pos else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        out.push_str("[redacted-url]");
+        let after = &rest[pos..];
+        let end = after
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | ',' | ';')
+            })
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out
 }
 
 #[derive(Deserialize)]
@@ -869,10 +898,11 @@ pub async fn test_alert(
     } else {
         raw_status
     };
-    let rec = state
+    let mut rec = state
         .meta
         .record_alert_delivery(alert_id, project_id, "$test_alert", &status, &msg)
         .await?;
+    rec.message = redact_urls_in_message(&rec.message);
     Ok(Json(rec))
 }
 
@@ -1810,7 +1840,20 @@ pub async fn mcp_http(
 
 #[cfg(test)]
 mod tests {
-    use super::align_public_share_end_ms;
+    use super::{align_public_share_end_ms, redact_urls_in_message};
+
+    #[test]
+    fn redacts_embedded_urls_while_preserving_alert_summary() {
+        let raw = "Event '$revenue' matched rule 'VIP' (webhook: error sending request for url (https://user:pass@hooks.example.test/services/T123/secret?tok=abc))";
+        let sanitized = redact_urls_in_message(raw);
+        assert!(!sanitized.contains("hooks.example.test"));
+        assert!(!sanitized.contains("secret"));
+        assert!(sanitized.contains("Event '$revenue' matched rule 'VIP'"));
+        assert!(sanitized.contains("[redacted-url]"));
+
+        let clean = "Metric alert 'High Traffic': total_events is 120.00 (gt 50.00) over last 60m";
+        assert_eq!(redact_urls_in_message(clean), clean);
+    }
 
     #[test]
     fn aligns_public_share_end_ms_to_cache_friendly_boundaries() {

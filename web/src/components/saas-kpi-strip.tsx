@@ -120,13 +120,13 @@ export function SaasKpiStrip({
               else if (tile.chartable !== false) onSelect(tile.key);
             }}
             className={cn(
-              'group relative flex flex-col justify-between rounded-2xl border p-4 text-left transition-all duration-200',
+              'group relative flex flex-col justify-between rounded-2xl border bg-card p-4 text-left transition-all duration-200',
               interactive ? 'cursor-pointer' : 'cursor-default',
               selected
-                ? 'border-transparent bg-card shadow-sm'
+                ? 'border-transparent shadow-sm'
                 : interactive
-                  ? 'border-border/75 bg-card/85 hover:border-border-strong hover:bg-card'
-                  : 'border-border/65 bg-card/75',
+                  ? 'border-border/80 hover:border-border-strong'
+                  : 'border-border/80',
             )}
           >
             {selected && (

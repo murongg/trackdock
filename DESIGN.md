@@ -27,7 +27,7 @@ All UI surfaces and borders must reference semantic CSS custom properties rather
 | :--- | :--- | :--- | :--- |
 | `--background` | `#f9f9fb` | `#09090b` | Page canvas |
 | `--foreground` | `#09090b` | `#f4f4f5` | Primary text |
-| `--card` | `#ffffff` | `#111114` | Widget & panel surface |
+| `--card` | `#ffffff` | `#09090b` | Widget & panel surface (unified flat black in dark mode) |
 | `--popover` | `#ffffff` | `#141418` | Menus, selects, tooltips |
 | `--primary` | `#18181b` | `#f4f4f5` | Primary CTA fill |
 | `--primary-foreground` | `#fafafa` | `#09090b` | Primary CTA label |
@@ -131,7 +131,7 @@ Projects declare a `project_type` so the UI speaks the native vocabulary of the 
 ## 7. Data Visualization & Brand Icon Rules
 
 ### 7.1 Chart Palette
-Keep charts restrained and legible on both `#ffffff` and `#111114` card backgrounds:
+Keep charts restrained and legible on both `#ffffff` and `#09090b` card backgrounds:
 - Primary series: Cobalt Blue (`#3b82f6`)
 - Comparison / secondary series: Emerald (`#10b981`), Slate/Indigo (`#6366f1`), Amber (`#f59e0b`), Rose (`#f43f5e`), Cyan (`#06b6d4`)
 - Gridlines & axes: `var(--border)` / `var(--muted-foreground)` at low opacity; never heavy solid lines.
@@ -142,7 +142,7 @@ Keep charts restrained and legible on both `#ffffff` and `#111114` card backgrou
 - Landmasses use subtle neutral fills (`--muted` / `--border-strong`), while active visitors render as emerald pulse beacons with interactive country hover counts.
 
 ### 7.3 Dark-Mode Brand & Favicon Contrast (`web/src/components/analytics-icons.tsx`)
-- Monochrome dark brand marks (e.g., OpenAI/ChatGPT, X, GitHub, Apple, Vercel, Notion, Linear) become invisible on `#111114` dark cards if rendered raw.
+- Monochrome dark brand marks (e.g., OpenAI/ChatGPT, X, GitHub, Apple, Vercel, Notion, Linear) become invisible on `#09090b` dark cards if rendered raw.
 - Use `OpenAiGlyph` (`currentColor`) for ChatGPT/OpenAI icons and maintain `DARK_INVERT_FAVICON_HOSTS` so known black-on-transparent favicons automatically apply `dark:invert dark:brightness-110`.
 - Always provide a clean geometric fallback badge when a favicon fails to load (`onError`).
 

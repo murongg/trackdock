@@ -47,7 +47,7 @@ export function RevenuePage({
 }: RevenuePageProps) {
   const t = useT();
   const [activeMetric, setActiveMetric] = useState<'revenue' | 'paying_users' | 'arpu' | 'aov'>('revenue');
-  const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('bars');
+  const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('line');
   const [dimTab, setDimTab] = useState<'props.plan' | 'country' | 'ai_engine'>('props.plan');
   const [metrics, setMetrics] = useState<MetricsResultDto | null>(null);
   const [revTrend, setRevTrend] = useState<TrendResultDto | null>(null);
@@ -398,19 +398,6 @@ export function RevenuePage({
               <div className="inline-flex rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setDetailChartMode('bars')}
-                  className={cn(
-                    'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
-                    detailChartMode === 'bars'
-                      ? 'bg-foreground text-background'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  <BarChart3 className="size-3" />
-                  {t('overview.chart.bars')}
-                </button>
-                <button
-                  type="button"
                   onClick={() => setDetailChartMode('line')}
                   className={cn(
                     'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
@@ -421,6 +408,19 @@ export function RevenuePage({
                 >
                   <TrendingUp className="size-3" />
                   {t('overview.chart.line')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailChartMode('bars')}
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
+                    detailChartMode === 'bars'
+                      ? 'bg-foreground text-background'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <BarChart3 className="size-3" />
+                  {t('overview.chart.bars')}
                 </button>
               </div>
             </div>

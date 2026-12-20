@@ -12,7 +12,7 @@ export type CardSize = "default" | "compact";
 const CardSizeContext = createContext<CardSize>("default");
 
 const VARIANT_CLASS: Record<CardVariant, string> = {
-  outlined: "border-border bg-background",
+  outlined: "border-border bg-card",
   muted: "border-transparent bg-muted",
 };
 

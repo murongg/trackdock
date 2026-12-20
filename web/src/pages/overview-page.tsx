@@ -170,7 +170,7 @@ export function OverviewPage({
   const t = useT();
   const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>('visitors');
-  const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('bars');
+  const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('line');
   const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
   const [comparePeriod, setComparePeriod] = useState(false);
   const [filters, setFilters] = useState<ActiveFilter[]>([]);
@@ -1106,6 +1106,19 @@ export function OverviewPage({
                 <div className="inline-flex rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
                   <button
                     type="button"
+                    onClick={() => setDetailChartMode('line')}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
+                      effectiveChartMode === 'line'
+                        ? 'bg-foreground text-background'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <TrendingUp className="size-3" />
+                    {t('overview.chart.line')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setComparePeriod(false);
                       setShowRevenueOverlay(false);
@@ -1120,19 +1133,6 @@ export function OverviewPage({
                   >
                     <BarChart3 className="size-3" />
                     {t('overview.chart.bars')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDetailChartMode('line')}
-                    className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors',
-                      effectiveChartMode === 'line'
-                        ? 'bg-foreground text-background'
-                        : 'text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    <TrendingUp className="size-3" />
-                    {t('overview.chart.line')}
                   </button>
                 </div>
 

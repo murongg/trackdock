@@ -472,7 +472,7 @@ export function SessionsPage({
 
       {/* Expandable Filters Bar */}
       {showFilters && (
-        <div className="grid gap-2 rounded-lg border border-border bg-card/60 p-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid gap-2 rounded-xl border border-border/80 bg-card p-3 sm:grid-cols-2 lg:grid-cols-5">
           <BeSelect
             value={bounceFilter}
             onValueChange={(v) => setBounceFilter(v as 'all' | 'yes' | 'no')}

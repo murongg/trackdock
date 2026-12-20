@@ -1277,7 +1277,7 @@ export function DashboardsPage({
                   return (
                     <div
                       key={section.key}
-                      className="rounded-lg border border-border/75 bg-card/40"
+                      className="rounded-2xl border border-border/80 bg-card"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2.5">
                         <div className="flex min-w-0 items-center gap-2">

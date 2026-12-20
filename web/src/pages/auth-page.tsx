@@ -2,7 +2,20 @@ import { useEffect, useState } from 'react';
 import { Icon } from '@iconify/react';
 import googleIcon from '@iconify-icons/logos/google-icon';
 import githubSimpleIcon from '@iconify-icons/simple-icons/github';
-import { Building2, KeyRound, Lock, Mail, Radar, ShieldCheck, UserPlus } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Blocks,
+  Building2,
+  KeyRound,
+  Layers,
+  Lock,
+  Mail,
+  Radar,
+  ShieldCheck,
+  Sparkles,
+  User,
+  UserPlus,
+} from 'lucide-react';
 import {
   Alert,
   AlertContent,
@@ -12,15 +25,8 @@ import {
 } from '@/components/motion/alert';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { Button } from '@/components/motion/button/base';
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/motion/card';
 import { Input } from '@/components/motion/input';
-import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import { ThemeToggle } from '@/components/motion/theme-toggle';
 import { LanguageSwitcher } from '@/components/language-switcher';
 import {
   setStoredAuthToken,
@@ -29,6 +35,7 @@ import {
   type PublicInvitePreviewDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { cn } from '@/lib/utils';
 
 interface AuthPageProps {
   authStatus: AuthStatusDto | null;
@@ -37,6 +44,17 @@ interface AuthPageProps {
   onDismiss?: () => void;
   onAuthenticated: (joinedOrgId?: string) => Promise<void>;
 }
+
+const PREVIEW_EQ_BARS = [
+  24, 34, 46, 38, 52, 60, 48, 66, 58, 72, 64, 78, 70, 84, 74, 68, 82, 90, 76, 86, 80, 92, 88, 100,
+];
+
+const PREVIEW_CHANNELS = [
+  { label: 'ChatGPT', pct: 34, color: '#10b981' },
+  { label: 'Claude', pct: 24, color: '#818cf8' },
+  { label: 'Perplexity', pct: 19, color: '#06b6d4' },
+  { label: 'Google', pct: 23, color: '#3b82f6' },
+];
 
 export function AuthPage({
   authStatus,
@@ -58,6 +76,7 @@ export function AuthPage({
       setMode('register');
     }
   }, [isFirstSetup]);
+
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -195,259 +214,480 @@ export function AuthPage({
 
   const alreadySignedIn = Boolean(authStatus?.authenticated && authStatus?.user);
 
+  const headingTitle =
+    alreadySignedIn && inviteToken && invitePreview
+      ? t('auth.acceptTitle')
+      : mode === 'register'
+        ? isFirstSetup
+          ? t('auth.claimOwner')
+          : t('auth.createAccount')
+        : t('auth.signIn');
+
+  const headingDesc =
+    alreadySignedIn && inviteToken && invitePreview
+      ? `${t('auth.signedInAs')} ${authStatus?.user?.email ?? ''}`
+      : invitePreview
+        ? t('auth.subtitle.invite', { orgName: invitePreview.org_name })
+        : mode === 'register'
+          ? inviteToken
+            ? t('auth.desc.inviteRegister')
+            : isFirstSetup
+              ? t('auth.desc.firstSetup')
+              : t('auth.desc.register')
+          : t('auth.desc.login');
+
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center bg-background p-4 text-foreground">
-      <div className="fixed top-4 right-4 z-10">
-        <LanguageSwitcher compact={false} align="end" />
-      </div>
-      <div className="w-full max-w-md space-y-5">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <div className="flex size-10 items-center justify-center rounded-xl bg-foreground text-background">
-            <Radar className="size-5" />
+    <div className="grid min-h-screen bg-background text-foreground lg:grid-cols-[1.18fr_1fr]">
+      {/* Left Brand & Live Telemetry Showcase Stage */}
+      <aside className="relative hidden flex-col justify-between overflow-hidden border-r border-border/80 bg-card p-10 xl:p-14 lg:flex">
+        {/* Subtle atmospheric dot texture + restrained emerald/blue radial glow */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 opacity-[0.32] dark:opacity-[0.22]"
+          style={{
+            backgroundImage: 'radial-gradient(currentColor 0.8px, transparent 0.8px)',
+            backgroundSize: '22px 22px',
+            maskImage: 'radial-gradient(ellipse 85% 75% at 35% 45%, black 35%, transparent 100%)',
+          }}
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-32 -left-24 size-[460px] rounded-full bg-emerald-500/[0.08] blur-[110px]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-24 -bottom-32 size-[420px] rounded-full bg-blue-500/[0.08] blur-[110px]"
+        />
+
+        {/* Top Brand Wordmark */}
+        <div className="relative z-10 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-foreground text-background shadow-sm">
+              <Radar className="size-4.5" />
+            </div>
+            <span className="text-base font-semibold tracking-tight">Trackdock</span>
           </div>
-          <h1 className="text-lg font-semibold tracking-tight">Trackdock</h1>
-          <p className="text-xs text-muted-foreground">
-            {invitePreview
-              ? t('auth.subtitle.invite', { orgName: invitePreview.org_name })
-              : isFirstSetup
-                ? t('auth.subtitle.setup')
-                : t('auth.subtitle.login')}
-          </p>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-3 py-1 text-[11px] font-medium text-muted-foreground backdrop-blur-sm">
+            <Sparkles className="size-3 text-emerald-400" />
+            {t('auth.hero.badge')}
+          </span>
         </div>
 
-        {invitePreview && (
-          <Alert variant={invitePreview.expired || invitePreview.accepted ? 'warning' : 'info'}>
-            <AlertIcon />
-            <AlertContent>
-              <AlertTitle className="flex items-center gap-2 text-xs">
-                <Building2 className="size-3.5" />
-                {invitePreview.org_name}
-                <AnimatedBadge status="info" size="sm" showIcon={false}>
-                  {invitePreview.role}
-                </AnimatedBadge>
-              </AlertTitle>
-              <AlertDescription className="text-xs">
-                {invitePreview.accepted
-                  ? t('auth.inviteAccepted')
-                  : invitePreview.expired
-                    ? t('auth.inviteExpired')
-                    : t('auth.invitedEmail', { email: invitePreview.email })}
-              </AlertDescription>
-            </AlertContent>
-          </Alert>
-        )}
+        {/* Center Hero Copy + Telemetry Preview Deck */}
+        <div className="relative z-10 my-auto max-w-xl space-y-8 py-8">
+          <div className="space-y-3.5">
+            <h1 className="text-3xl leading-[1.18] font-semibold tracking-tight text-foreground xl:text-[38px]">
+              {t('auth.hero.headline')}
+            </h1>
+            <p className="max-w-lg text-sm leading-relaxed text-muted-foreground xl:text-[15px]">
+              {t('auth.hero.subheadline')}
+            </p>
+          </div>
 
-        {error && (
-          <Alert variant="destructive">
-            <AlertIcon />
-            <AlertContent>
-              <AlertTitle className="text-xs">{t('auth.errorTitle')}</AlertTitle>
-              <AlertDescription className="text-xs">{error}</AlertDescription>
-            </AlertContent>
-          </Alert>
-        )}
+          {/* Signature Rounded Telemetry Preview Deck */}
+          <div className="rounded-2xl border border-border/80 bg-background/85 p-5 shadow-[0_24px_80px_-32px_rgba(0,0,0,0.65)] backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2 pb-4">
+              <div className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
+                <span className="relative flex size-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex size-2 rounded-full bg-emerald-400" />
+                </span>
+                <span>{t('auth.hero.previewLive')}</span>
+              </div>
+              <span className="rounded-full border border-border/80 bg-muted/30 px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                ClickHouse · SSE · GEO
+              </span>
+            </div>
 
-        <Card size="compact">
-          {alreadySignedIn && inviteToken && invitePreview ? (
-            <>
-              <CardHeader>
-                <CardTitle className="text-sm">{t('auth.acceptTitle')}</CardTitle>
-                <CardDescription>
-                  {t('auth.signedInAs')} <span className="font-mono">{authStatus?.user?.email}</span>
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {!invitePreview.expired && !invitePreview.accepted && (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    className="w-full"
-                    disabled={submitting}
-                    onClick={handleAcceptWhileSignedIn}
-                  >
-                    <UserPlus className="size-3.5" />
-                    {submitting
-                      ? t('auth.joining')
-                      : t('auth.joinAs', { orgName: invitePreview.org_name, role: invitePreview.role })}
-                  </Button>
-                )}
-                {onDismiss && (
-                  <Button size="sm" variant="ghost" className="w-full" onClick={onDismiss}>
-                    {t('auth.backToWorkspace')}
-                  </Button>
-                )}
-              </CardContent>
-            </>
-          ) : (
-            <>
-              <CardHeader className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <CardTitle className="text-sm">
-                      {mode === 'register'
-                        ? isFirstSetup
-                          ? t('auth.claimOwner')
-                          : t('auth.createAccount')
-                        : t('auth.signIn')}
-                    </CardTitle>
-                    <CardDescription className="text-xs">
-                      {mode === 'register'
-                        ? inviteToken
-                          ? t('auth.desc.inviteRegister')
-                          : isFirstSetup
-                            ? t('auth.desc.firstSetup')
-                            : t('auth.desc.register')
-                        : t('auth.desc.login')}
-                    </CardDescription>
-                  </div>
+            {/* 3 Mini Metric Tiles */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl border border-border/80 bg-card p-3">
+                <div className="text-[11px] text-muted-foreground">{t('auth.hero.previewOnline')}</div>
+                <div className="mt-1.5 flex items-baseline justify-between gap-1">
+                  <span className="font-mono text-lg font-semibold tracking-tight tabular-nums">128</span>
+                  <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-emerald-400">
+                    <ArrowUpRight className="size-2.5" />
+                    24%
+                  </span>
                 </div>
-                {!isFirstSetup && (allowReg || Boolean(inviteToken)) && (
-                  <Tabs
-                    value={mode}
-                    onValueChange={(v) => {
-                      setMode(v as 'login' | 'register');
-                      setError('');
-                    }}
-                    variant="segment"
-                  >
-                    <TabsList className="w-full">
-                      <TabsTrigger value="login" className="flex-1">
-                        {t('auth.signIn')}
-                      </TabsTrigger>
-                      <TabsTrigger value="register" className="flex-1">
-                        {t('auth.createAccount')}
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                )}
-              </CardHeader>
+              </div>
+              <div className="rounded-xl border border-border/80 bg-card p-3">
+                <div className="text-[11px] text-muted-foreground">{t('auth.hero.previewGeo')}</div>
+                <div className="mt-1.5 flex items-baseline justify-between gap-1">
+                  <span className="font-mono text-lg font-semibold tracking-tight tabular-nums">28.4%</span>
+                  <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-indigo-400">
+                    <ArrowUpRight className="size-2.5" />
+                    9.2%
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-xl border border-border/80 bg-card p-3">
+                <div className="text-[11px] text-muted-foreground">{t('auth.hero.previewRevenue')}</div>
+                <div className="mt-1.5 flex items-baseline justify-between gap-1">
+                  <span className="font-mono text-lg font-semibold tracking-tight tabular-nums">$52.5K</span>
+                  <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-emerald-400">
+                    <ArrowUpRight className="size-2.5" />
+                    18%
+                  </span>
+                </div>
+              </div>
+            </div>
 
-              <CardContent>
-                {oauthProviders.length > 0 && (
-                  <div className="mb-4 space-y-2">
+            {/* Symmetrical 24-Capsule Equalizer */}
+            <div className="mt-4 flex h-11 items-center gap-1.5" aria-hidden="true">
+              {PREVIEW_EQ_BARS.map((pct, i) => {
+                const isLast = i === PREVIEW_EQ_BARS.length - 1;
+                return (
+                  <div key={i} className="flex h-full flex-1 items-center justify-center">
+                    <span
+                      className={cn(
+                        'w-full max-w-[9px] rounded-full',
+                        isLast
+                          ? 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.5)]'
+                          : 'bg-zinc-400/45 dark:bg-zinc-600/75',
+                      )}
+                      style={{ height: `${pct}%` }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Segmented AI & Search Attribution Bar */}
+            <div className="mt-4 space-y-2 border-t border-border/70 pt-3.5">
+              <div className="flex h-1.5 w-full gap-1 overflow-hidden rounded-full">
+                {PREVIEW_CHANNELS.map((c) => (
+                  <span
+                    key={c.label}
+                    className="h-full rounded-full"
+                    style={{ width: `${c.pct}%`, backgroundColor: c.color }}
+                  />
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+                {PREVIEW_CHANNELS.map((c) => (
+                  <span key={c.label} className="inline-flex items-center gap-1.5">
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{ backgroundColor: c.color }}
+                    />
+                    <span>{c.label}</span>
+                    <span className="text-foreground/80 tabular-nums">{c.pct}%</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom 3 Capability Pillars */}
+        <div className="relative z-10 grid grid-cols-3 gap-5 border-t border-border/70 pt-6">
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <Layers className="size-3.5 text-emerald-400" />
+              <span>{t('auth.hero.pillar1Title')}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {t('auth.hero.pillar1Desc')}
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <Blocks className="size-3.5 text-blue-400" />
+              <span>{t('auth.hero.pillar2Title')}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {t('auth.hero.pillar2Desc')}
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <ShieldCheck className="size-3.5 text-indigo-400" />
+              <span>{t('auth.hero.pillar3Title')}</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {t('auth.hero.pillar3Desc')}
+            </p>
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Spacious Auth Form Canvas */}
+      <main className="flex min-h-screen flex-col justify-between p-6 sm:p-10 xl:p-14">
+        {/* Top Utility Header */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 lg:invisible">
+            <div className="flex size-8 items-center justify-center rounded-xl bg-foreground text-background">
+              <Radar className="size-4" />
+            </div>
+            <span className="text-sm font-semibold tracking-tight">Trackdock</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+            <LanguageSwitcher compact={false} align="end" />
+          </div>
+        </div>
+
+        {/* Centered Auth Container */}
+        <div className="mx-auto my-auto w-full max-w-[420px] space-y-6 py-8">
+          <div className="space-y-2">
+            <h2 className="text-2xl font-semibold tracking-tight text-foreground">
+              {headingTitle}
+            </h2>
+            <p className="text-sm leading-relaxed text-muted-foreground">{headingDesc}</p>
+          </div>
+
+          {/* Mode Pill Switcher */}
+          {!alreadySignedIn && !isFirstSetup && (allowReg || Boolean(inviteToken)) && (
+            <div className="grid grid-cols-2 rounded-full border border-border/80 bg-muted/35 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                }}
+                className={cn(
+                  'cursor-pointer rounded-full py-2 font-medium transition-colors',
+                  mode === 'login'
+                    ? 'bg-card text-foreground shadow-sm ring-1 ring-border/80'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('auth.signIn')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                }}
+                className={cn(
+                  'cursor-pointer rounded-full py-2 font-medium transition-colors',
+                  mode === 'register'
+                    ? 'bg-card text-foreground shadow-sm ring-1 ring-border/80'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('auth.createAccount')}
+              </button>
+            </div>
+          )}
+
+          {invitePreview && (
+            <Alert
+              variant={invitePreview.expired || invitePreview.accepted ? 'warning' : 'info'}
+              className="rounded-2xl"
+            >
+              <AlertIcon />
+              <AlertContent>
+                <AlertTitle className="flex items-center gap-2 text-xs">
+                  <Building2 className="size-3.5" />
+                  {invitePreview.org_name}
+                  <AnimatedBadge status="info" size="sm" showIcon={false}>
+                    {invitePreview.role}
+                  </AnimatedBadge>
+                </AlertTitle>
+                <AlertDescription className="text-xs">
+                  {invitePreview.accepted
+                    ? t('auth.inviteAccepted')
+                    : invitePreview.expired
+                      ? t('auth.inviteExpired')
+                      : t('auth.invitedEmail', { email: invitePreview.email })}
+                </AlertDescription>
+              </AlertContent>
+            </Alert>
+          )}
+
+          {error && (
+            <Alert variant="destructive" className="rounded-2xl">
+              <AlertIcon />
+              <AlertContent>
+                <AlertTitle className="text-xs">{t('auth.errorTitle')}</AlertTitle>
+                <AlertDescription className="text-xs">{error}</AlertDescription>
+              </AlertContent>
+            </Alert>
+          )}
+
+          {alreadySignedIn && inviteToken && invitePreview ? (
+            <div className="space-y-3 rounded-2xl border border-border/80 bg-card p-5">
+              {!invitePreview.expired && !invitePreview.accepted && (
+                <Button
+                  size="md"
+                  variant="primary"
+                  className="w-full rounded-xl"
+                  disabled={submitting}
+                  onClick={handleAcceptWhileSignedIn}
+                >
+                  <UserPlus className="size-4" />
+                  {submitting
+                    ? t('auth.joining')
+                    : t('auth.joinAs', {
+                        orgName: invitePreview.org_name,
+                        role: invitePreview.role,
+                      })}
+                </Button>
+              )}
+              {onDismiss && (
+                <Button
+                  size="md"
+                  variant="ghost"
+                  className="w-full rounded-xl"
+                  onClick={onDismiss}
+                >
+                  {t('auth.backToWorkspace')}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {/* OAuth SSO Providers */}
+              {oauthProviders.length > 0 && (
+                <div className="space-y-3">
+                  <div className="grid gap-2.5">
                     {oauthProviders.map((provider) => (
                       <Button
                         key={provider.id}
                         type="button"
-                        size="sm"
+                        size="md"
                         variant="outline"
-                        className="w-full justify-center gap-2"
+                        className="h-10 w-full justify-center gap-2.5 rounded-xl text-sm"
                         disabled={submitting}
                         onClick={() => handleOAuthStart(provider.id)}
                       >
                         {provider.id === 'google' ? (
-                          <Icon icon={googleIcon} className="size-3.5 shrink-0" />
+                          <Icon icon={googleIcon} className="size-4 shrink-0" />
                         ) : provider.id === 'github' ? (
-                          <Icon icon={githubSimpleIcon} className="size-3.5 shrink-0" />
+                          <Icon icon={githubSimpleIcon} className="size-4 shrink-0" />
                         ) : (
-                          <KeyRound className="size-3.5 shrink-0" />
+                          <KeyRound className="size-4 shrink-0" />
                         )}
                         <span>{t('auth.oauth.continueWith', { provider: provider.name })}</span>
                       </Button>
                     ))}
-                    <div className="relative py-1">
-                      <div className="absolute inset-0 flex items-center">
-                        <span className="w-full border-t border-border/70" />
-                      </div>
-                      <div className="relative flex justify-center text-[11px] uppercase">
-                        <span className="bg-card px-2 text-muted-foreground">
-                          {t('auth.oauth.orEmail')}
-                        </span>
-                      </div>
+                  </div>
+                  <div className="relative py-1">
+                    <div className="absolute inset-0 flex items-center">
+                      <span className="w-full border-t border-border/80" />
                     </div>
+                    <div className="relative flex justify-center text-[11px] uppercase">
+                      <span className="bg-background px-3 text-muted-foreground">
+                        {t('auth.oauth.orEmail')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Email & Password Form */}
+              <form onSubmit={handleSubmit} className="space-y-4">
+                {mode === 'register' && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="auth-name" className="block text-xs font-medium text-foreground/90">
+                      {t('auth.fullName')}
+                    </label>
+                    <Input
+                      id="auth-name"
+                      value={name}
+                      onChange={setName}
+                      leftIcon={<User className="size-4" />}
+                      placeholder="Alex Chen"
+                    />
                   </div>
                 )}
 
-                <form onSubmit={handleSubmit} className="space-y-3 text-xs">
-                  {mode === 'register' && (
-                    <div>
-                      <label htmlFor="auth-name" className="mb-1 block text-muted-foreground">{t('auth.fullName')}</label>
-                      <Input id="auth-name"
-                        value={name}
-                        onChange={setName}
-                        placeholder="Alex Chen"
-                      />
-                    </div>
-                  )}
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-email" className="block text-xs font-medium text-foreground/90">
+                    {t('auth.email')}
+                  </label>
+                  <Input
+                    id="auth-email"
+                    value={email}
+                    onChange={setEmail}
+                    leftIcon={<Mail className="size-4" />}
+                    placeholder="you@company.test"
+                  />
+                </div>
 
-                  <div>
-                    <label htmlFor="auth-email" className="mb-1 block text-muted-foreground">{t('auth.email')}</label>
-                    <Input id="auth-email"
-                      value={email}
-                      onChange={setEmail}
-                      leftIcon={<Mail className="size-3.5" />}
-                      placeholder="you@company.test"
+                <div className="space-y-1.5">
+                  <label htmlFor="auth-password" className="block text-xs font-medium text-foreground/90">
+                    {t('auth.password')}
+                  </label>
+                  <Input
+                    id="auth-password"
+                    value={password}
+                    onChange={setPassword}
+                    type="password"
+                    leftIcon={<Lock className="size-4" />}
+                    placeholder="••••••••"
+                  />
+                </div>
+
+                {mode === 'register' && !inviteToken && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="auth-orgName" className="block text-xs font-medium text-foreground/90">
+                      {t('auth.orgName')}{' '}
+                      <span className="font-normal text-muted-foreground">
+                        ({t('common.optional')})
+                      </span>
+                    </label>
+                    <Input
+                      id="auth-orgName"
+                      value={orgName}
+                      onChange={setOrgName}
+                      leftIcon={<Building2 className="size-4" />}
+                      placeholder="Acme Analytics"
                     />
                   </div>
+                )}
 
-                  <div>
-                    <label htmlFor="auth-password" className="mb-1 block text-muted-foreground">{t('auth.password')}</label>
-                    <Input id="auth-password"
-                      value={password}
-                      onChange={setPassword}
-                      type="password"
-                      leftIcon={<Lock className="size-3.5" />}
-                      placeholder="••••••••"
-                    />
-                  </div>
+                <Button
+                  type="submit"
+                  size="md"
+                  variant="primary"
+                  className="mt-2 h-11 w-full rounded-xl text-sm font-medium"
+                  disabled={
+                    submitting ||
+                    !email.trim() ||
+                    password.length < 8 ||
+                    (mode === 'register' && !name.trim())
+                  }
+                >
+                  <ShieldCheck className="size-4" />
+                  {submitting
+                    ? t('auth.pleaseWait')
+                    : mode === 'register'
+                      ? inviteToken
+                        ? t('auth.submit.inviteRegister')
+                        : isFirstSetup
+                          ? t('auth.submit.firstSetup')
+                          : t('auth.submit.register')
+                      : inviteToken
+                        ? t('auth.submit.inviteLogin')
+                        : t('auth.signIn')}
+                </Button>
 
-                  {mode === 'register' && !inviteToken && (
-                    <div>
-                      <label htmlFor="auth-orgName" className="mb-1 block text-muted-foreground">
-                        {t('auth.orgName')} <span className="opacity-60">({t('common.optional')})</span>
-                      </label>
-                      <Input id="auth-orgName"
-                        value={orgName}
-                        onChange={setOrgName}
-                        leftIcon={<Building2 className="size-3.5" />}
-                        placeholder="Acme Analytics"
-                      />
-                    </div>
-                  )}
-
+                {canDismiss && onDismiss && (
                   <Button
-                    type="submit"
+                    type="button"
                     size="sm"
-                    variant="primary"
-                    className="mt-2 w-full"
-                    disabled={
-                      submitting ||
-                      !email.trim() ||
-                      password.length < 8 ||
-                      (mode === 'register' && !name.trim())
-                    }
+                    variant="ghost"
+                    className="w-full rounded-xl text-xs"
+                    onClick={onDismiss}
                   >
-                    <ShieldCheck className="size-3.5" />
-                    {submitting
-                      ? t('auth.pleaseWait')
-                      : mode === 'register'
-                        ? inviteToken
-                          ? t('auth.submit.inviteRegister')
-                          : isFirstSetup
-                            ? t('auth.submit.firstSetup')
-                            : t('auth.submit.register')
-                        : inviteToken
-                          ? t('auth.submit.inviteLogin')
-                          : t('auth.signIn')}
+                    {t('auth.continueZeroAuth')}
                   </Button>
-
-                  {canDismiss && onDismiss && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="w-full"
-                      onClick={onDismiss}
-                    >
-                      {t('auth.continueZeroAuth')}
-                    </Button>
-                  )}
-                </form>
-              </CardContent>
-            </>
+                )}
+              </form>
+            </div>
           )}
-        </Card>
-      </div>
+        </div>
+
+        {/* Bottom Grounded Footer */}
+        <footer className="text-center text-xs text-muted-foreground/75">
+          {t('auth.footerNote')}
+        </footer>
+      </main>
     </div>
   );
 }

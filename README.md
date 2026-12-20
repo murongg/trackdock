@@ -146,6 +146,31 @@ Use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to deploy any tier, upgrade f
 ./deploy/trackdock.sh logs
 ```
 
+## Migrating From OpenPanel, Plausible CE, or Umami
+
+Trackdock includes built-in idempotent importers that migrate historical metadata, events, sessions, custom properties, and profiles into any Trackdock tier (`L0` SQLite, `L1` PostgreSQL, or `L2` ClickHouse), while automatically enriching GEO AI-search referrals (`chatgpt`, `perplexity`, `claude`, `gemini`, etc.).
+
+```bash
+# 1. OpenPanel v2.x -> Trackdock (preserves original client_id & scrypt client_secret — zero SDK key rotation!)
+trackdock import openpanel \
+  --pg "postgres://postgres:pw@openpanel-db:5432/openpanel" \
+  --ch "http://default:@openpanel-ch:8123/openpanel" \
+  --days 365
+
+# 2. Plausible CE -> Trackdock (sites, events_v2, sessions_v2, custom meta props)
+trackdock import plausible \
+  --pg "postgres://postgres:pw@plausible-db:5432/plausible_db" \
+  --ch "http://default:@plausible-ch:8123/plausible_events_db" \
+  --days 365
+
+# 3. Umami v2/v3 (PostgreSQL) -> Trackdock (websites, sessions, website_event, event_data)
+trackdock import umami \
+  --pg "postgres://umami:pw@umami-db:5432/umami" \
+  --days 365
+```
+
+> **Zero-downtime OpenPanel cutover**: run `trackdock import openpanel --days 365` → point your OpenPanel SDK `apiUrl` (or `/track` reverse proxy) to Trackdock → re-run `trackdock import openpanel --days 1` to idempotently backfill the cutover window without duplicates. Add `--dry-run` to preview any import first.
+
 ## Documentation & Specifications
 
 - [`AGENTS.md`](./AGENTS.md) — Engineering contract, workspace map, SQL/security invariants & verification commands

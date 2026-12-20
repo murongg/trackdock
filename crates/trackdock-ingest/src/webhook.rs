@@ -14,8 +14,12 @@ pub fn hash_secret(plain: &str) -> String {
     format!("v1:{salt}:{digest}")
 }
 
-/// Constant-time verification against a stored `v1:<salt>:<digest>` hash.
+/// Constant-time verification against either a Trackdock `v1:<salt>:<digest>` hash
+/// or a migrated OpenPanel `openpanel_scrypt:<salt>.<hex_32bytes>` hash.
 pub fn verify_secret(plain: &str, stored: &str) -> bool {
+    if let Some(scrypt_payload) = stored.strip_prefix("openpanel_scrypt:") {
+        return verify_openpanel_scrypt(plain, scrypt_payload);
+    }
     let mut parts = stored.split(':');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some("v1"), Some(salt), Some(expected), None) => {
@@ -24,6 +28,32 @@ pub fn verify_secret(plain: &str, stored: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Verifies migrated OpenPanel v2.x `clients.secret` values (`<salt>.<hex_key>`) derived
+/// via Node.js `crypto.scrypt(secret, salt, 32)` (N=16384/log_n=14, r=8, p=1) so existing
+/// OpenPanel server-side SDKs keep working without rotating secrets after migration.
+fn verify_openpanel_scrypt(plain: &str, payload: &str) -> bool {
+    let Some((salt, expected_hex)) = payload.split_once('.') else {
+        return false;
+    };
+    if salt.is_empty() || expected_hex.contains('.') {
+        return false;
+    }
+    let Ok(expected_bytes) = hex::decode(expected_hex) else {
+        return false;
+    };
+    if expected_bytes.is_empty() || expected_bytes.len() > 64 {
+        return false;
+    }
+    let Ok(params) = scrypt::Params::new(14, 8, 1, expected_bytes.len()) else {
+        return false;
+    };
+    let mut derived = vec![0u8; expected_bytes.len()];
+    if scrypt::scrypt(plain.as_bytes(), salt.as_bytes(), &params, &mut derived).is_err() {
+        return false;
+    }
+    derived.as_slice().ct_eq(expected_bytes.as_slice()).into()
 }
 
 fn derive_salted_hash(salt: &str, plain: &str) -> String {
@@ -463,6 +493,16 @@ mod tests {
         assert!(h.starts_with("v1:"));
         assert!(verify_secret("td_sec_synthetic_12345", &h));
         assert!(!verify_secret("wrong_secret", &h));
+    }
+
+    #[test]
+    fn verifies_migrated_openpanel_scrypt_client_secrets() {
+        // Test vector generated with Node's `crypto.scrypt(secret, salt, 32)` (N=16384, r=8, p=1),
+        // matching OpenPanel v2.x `clients.secret` storage format (`<salt>.<hex>`).
+        let stored = "openpanel_scrypt:0123456789abcdef0123456789abcdef.0ec025b84ba378f8f5c6e9fe8d6acdd000f81f6da6847f1eb9a2a0deb34e3133";
+        assert!(verify_secret("sec_bench_root_1234567890", stored));
+        assert!(!verify_secret("wrong_openpanel_secret", stored));
+        assert!(!verify_secret("sec_bench_root_1234567890", "openpanel_scrypt:invalid_no_dot"));
     }
 
     #[test]

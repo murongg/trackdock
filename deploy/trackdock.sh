@@ -39,6 +39,7 @@ Usage:
   ./deploy/trackdock.sh install [l0|l1|l2|l3|l4] [options]
   ./deploy/trackdock.sh upgrade <l1|l2|l3|l4> [options]
   ./deploy/trackdock.sh update [options]
+  ./deploy/trackdock.sh import <openpanel|plausible|umami> [import-args...]
   ./deploy/trackdock.sh backup
   ./deploy/trackdock.sh status
   ./deploy/trackdock.sh logs [service]
@@ -52,6 +53,7 @@ Commands:
                    migrate-meta / migrate-store -> switch compose tier -> /healthz check.
   update           Upgrade Trackdock app version on the current tier (pull new image or --build)
                    with automatic pre-upgrade backup and schema migration verification.
+  import <src>     Import historical data from OpenPanel, Plausible CE, or Umami into the running stack.
   backup           Create a point-in-time backup (SQLite VACUUM INTO for L0; pg_dump for L1-L4).
   status           Show running containers and live /healthz topology.
   logs [service]   Tail logs for trackdock (or a specific service such as postgres/clickhouse).
@@ -531,6 +533,20 @@ cmd_update() {
   ok "Trackdock updated cleanly on $(upper "$tier")!"
 }
 
+cmd_import() {
+  require_prereqs
+  [[ -f "$ENV_FILE" ]] || die "${ENV_FILE} not found. Run './deploy/trackdock.sh install <tier>' first."
+  [[ $# -gt 0 ]] || die "import requires a source: openpanel, plausible, or umami (e.g. ./deploy/trackdock.sh import openpanel --help)"
+  local tier
+  tier="$(env_get TRACKDOCK_TIER || echo l0)"
+  tier_rank "$tier" >/dev/null
+  if dc "$tier" ps --status running --services | grep -qx "trackdock"; then
+    dc "$tier" exec -T trackdock trackdock import "$@"
+  else
+    dc "$tier" run --rm trackdock import "$@"
+  fi
+}
+
 cmd_backup() {
   require_prereqs
   [[ -f "$ENV_FILE" ]] || die "${ENV_FILE} not found."
@@ -588,6 +604,7 @@ main() {
     install) cmd_install "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
     update)  cmd_update "$@" ;;
+    import)  cmd_import "$@" ;;
     backup)  cmd_backup "$@" ;;
     status)  cmd_status "$@" ;;
     logs)    cmd_logs "$@" ;;

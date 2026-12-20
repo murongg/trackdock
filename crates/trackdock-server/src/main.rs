@@ -1,3 +1,4 @@
+mod importers;
 mod migrate;
 mod seed;
 
@@ -27,6 +28,9 @@ use trackdock_worker::{
     build_safe_webhook_client, evaluate_scheduled_alerts, ShardedIngestDispatcher,
 };
 
+use crate::importers::openpanel::{import_openpanel, OpenPanelImportOptions};
+use crate::importers::plausible::{import_plausible, PlausibleImportOptions};
+use crate::importers::umami::{import_umami, UmamiImportOptions};
 use crate::migrate::{backfill_event_store, migrate_metadata_store, DualEventStore};
 
 #[derive(Parser)]
@@ -79,8 +83,68 @@ enum Command {
         #[arg(long, default_value_t = 365)]
         days: i64,
     },
+    /// Import historical metadata, events, and sessions from OpenPanel, Plausible CE, or Umami
+    Import {
+        #[command(subcommand)]
+        source: ImportSource,
+    },
     /// Run built-in MCP server over stdio (JSON-RPC 2.0)
     Mcp,
+}
+
+#[derive(Subcommand)]
+enum ImportSource {
+    /// Migrate organizations, projects, clients (preserving client_id & scrypt secrets), dashboards, events, sessions & profiles from OpenPanel v2.x
+    Openpanel {
+        /// OpenPanel PostgreSQL connection URL (e.g. postgres://user:pass@host:5432/openpanel)
+        #[arg(long)]
+        pg: String,
+        /// OpenPanel ClickHouse HTTP/clickhouse URL (e.g. http://default:@host:8123/openpanel)
+        #[arg(long)]
+        ch: String,
+        /// Number of historical days to import (default: 365)
+        #[arg(long, default_value_t = 365)]
+        days: i64,
+        /// Optional OpenPanel project ID to import only one project
+        #[arg(long)]
+        project: Option<String>,
+        /// Preview what will be imported without writing any data
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+    /// Migrate sites, events_v2, and sessions_v2 from Plausible CE
+    Plausible {
+        /// Plausible PostgreSQL connection URL
+        #[arg(long)]
+        pg: String,
+        /// Plausible ClickHouse HTTP/clickhouse URL (e.g. http://default:@host:8123/plausible_events_db)
+        #[arg(long)]
+        ch: String,
+        /// Number of historical days to import (default: 365)
+        #[arg(long, default_value_t = 365)]
+        days: i64,
+        /// Optional site domain filter (e.g. example.test)
+        #[arg(long)]
+        domain: Option<String>,
+        /// Preview what will be imported without writing any data
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
+    /// Migrate websites, sessions, website_event, and event_data from Umami v2/v3 (PostgreSQL)
+    Umami {
+        /// Umami PostgreSQL connection URL
+        #[arg(long)]
+        pg: String,
+        /// Number of historical days to import (default: 365)
+        #[arg(long, default_value_t = 365)]
+        days: i64,
+        /// Optional website domain or name filter
+        #[arg(long)]
+        domain: Option<String>,
+        /// Preview what will be imported without writing any data
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+    },
 }
 
 #[tokio::main]
@@ -108,6 +172,7 @@ async fn main() -> Result<()> {
             meta,
             days,
         } => run_migrate_store(&config, &from, &to, meta.as_deref(), days).await,
+        Command::Import { source } => run_import(&config, source).await,
         Command::Mcp => run_mcp_stdio(&config).await,
     }
 }
@@ -401,6 +466,82 @@ async fn run_migrate_store(
         replays = report.replay_segments_copied,
         crawler_hits = report.crawler_hits_copied,
         "event store migration succeeded"
+    );
+    Ok(())
+}
+
+async fn run_import(config: &TrackdockConfig, source: ImportSource) -> Result<()> {
+    let (meta, events) = open_stores(config).await?;
+    let report = match source {
+        ImportSource::Openpanel {
+            pg,
+            ch,
+            days,
+            project,
+            dry_run,
+        } => {
+            import_openpanel(
+                &meta,
+                &events,
+                &OpenPanelImportOptions {
+                    pg_url: pg,
+                    ch_url: ch,
+                    days,
+                    project_filter: project,
+                    dry_run,
+                },
+            )
+            .await?
+        }
+        ImportSource::Plausible {
+            pg,
+            ch,
+            days,
+            domain,
+            dry_run,
+        } => {
+            import_plausible(
+                &meta,
+                &events,
+                &PlausibleImportOptions {
+                    pg_url: pg,
+                    ch_url: ch,
+                    days,
+                    domain_filter: domain,
+                    dry_run,
+                },
+            )
+            .await?
+        }
+        ImportSource::Umami {
+            pg,
+            days,
+            domain,
+            dry_run,
+        } => {
+            import_umami(
+                &meta,
+                &events,
+                &UmamiImportOptions {
+                    pg_url: pg,
+                    days,
+                    domain_filter: domain,
+                    dry_run,
+                },
+            )
+            .await?
+        }
+    };
+    info!(
+        source = report.source,
+        organizations = report.organizations,
+        projects = report.projects,
+        clients = report.clients,
+        dashboards = report.dashboards,
+        events = report.events,
+        sessions = report.sessions,
+        profiles = report.profiles,
+        "external migration finished"
     );
     Ok(())
 }

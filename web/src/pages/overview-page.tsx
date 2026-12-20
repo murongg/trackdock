@@ -10,7 +10,6 @@ import {
   Filter,
   GitCompareArrows,
   Globe,
-  Laptop,
   Layers,
   Link2,
   Radio,
@@ -30,6 +29,7 @@ import {
   SourceRowIcon,
   TechRowIcon,
   type SourceDimensionTab,
+  type TechDimensionTab,
 } from '@/components/analytics-icons';
 import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from '@/components/charts/donut-chart';
 import { HeatCalendar } from '@/components/charts/heat-calendar';
@@ -180,9 +180,11 @@ export function OverviewPage({
   const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
   const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
   const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities'>('countries');
-  const [techTab, setTechTab] = useState<'devices' | 'os' | 'browsers'>('devices');
+  const [techTab, setTechTab] = useState<TechDimensionTab>('devices');
+  const [techSort, setTechSort] = useState<'views' | 'secondary'>('views');
   const [sourceSearch, setSourceSearch] = useState('');
   const [pageSearch, setPageSearch] = useState('');
+  const [techSearch, setTechSearch] = useState('');
   const [shareUrl, setShareUrl] = useState('');
 
   const [live, setLive] = useState<LiveStatsDto>({
@@ -199,7 +201,8 @@ export function OverviewPage({
   const [pageViews, setPageViews] = useState<BreakdownRowDto[]>([]);
   const [pageUsers, setPageUsers] = useState<BreakdownRowDto[]>([]);
   const [geos, setGeos] = useState<BreakdownRowDto[]>([]);
-  const [tech, setTech] = useState<BreakdownRowDto[]>([]);
+  const [techViews, setTechViews] = useState<BreakdownRowDto[]>([]);
+  const [techSessions, setTechSessions] = useState<BreakdownRowDto[]>([]);
   const [channels, setChannels] = useState<BreakdownRowDto[]>([]);
   const [businessEvents, setBusinessEvents] = useState<BreakdownRowDto[]>([]);
   const [loading, setLoading] = useState(false);
@@ -216,8 +219,10 @@ export function OverviewPage({
     setShowAddFilter(false);
     setSourceSearch('');
     setPageSearch('');
+    setTechSearch('');
     setActiveMetric('visitors');
     setPageTab('top');
+    setTechTab('devices');
   }, [clientId]);
 
   const filterRules = useMemo<FilterRuleDto[]>(
@@ -265,14 +270,23 @@ export function OverviewPage({
           ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
           : filterRules;
       const geoDim = geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city';
-      const techDimField =
+      const techDimKey =
         techTab === 'devices'
-          ? { kind: 'column' as const, name: 'device' }
+          ? 'device'
           : techTab === 'os'
-            ? { kind: 'column' as const, name: 'os' }
-            : projectType === 'app'
-              ? { kind: 'prop' as const, name: 'app_version' }
-              : { kind: 'column' as const, name: 'browser' };
+            ? 'os'
+            : techTab === 'browser_version'
+              ? 'props.browser_version'
+              : techTab === 'os_version'
+                ? 'props.os_version'
+                : techTab === 'brands'
+                  ? 'props.device_brand'
+                  : techTab === 'models'
+                    ? 'props.device_model'
+                    : projectType === 'app'
+                      ? 'props.app_version'
+                      : 'browser';
+      const techDimField = toFieldRef(techDimKey);
 
       const metricsRes = await trackdockApi.queryMetrics(
         clientId,
@@ -363,7 +377,8 @@ export function OverviewPage({
         pageViewsRes,
         pageUsersRes,
         geoRes,
-        techRes,
+        techViewsRes,
+        techSessRes,
         channelRes,
         eventsRes,
       ] = await Promise.all([
@@ -431,9 +446,18 @@ export function OverviewPage({
           : trackdockApi.queryBreakdown(clientId, {
               range: dateRange,
               dimension: techDimField,
-              agg: 'unique_users',
+              agg: 'count',
               filters: filterRules,
-              limit: 10,
+              limit: 25,
+            }),
+        projectType === 'backend'
+          ? Promise.resolve({ rows: [] as BreakdownRowDto[] })
+          : trackdockApi.queryBreakdown(clientId, {
+              range: dateRange,
+              dimension: techDimField,
+              agg: 'unique_sessions',
+              filters: filterRules,
+              limit: 25,
             }),
         trackdockApi.queryBreakdown(clientId, {
           range: dateRange,
@@ -464,7 +488,8 @@ export function OverviewPage({
       setPageViews(pageViewsRes.rows);
       setPageUsers(pageUsersRes.rows);
       setGeos(geoRes.rows);
-      setTech(techRes.rows);
+      setTechViews(techViewsRes.rows);
+      setTechSessions(techSessRes.rows);
       setChannels(channelRes.rows);
       setBusinessEvents(eventsRes.rows);
     } catch (err) {
@@ -735,6 +760,43 @@ export function OverviewPage({
       pageSort === 'secondary' ? b.secondary - a.secondary : b.views - a.views,
     );
   }, [pageViews, pageUsers, pageTab, pageSearch, pageSort]);
+
+  const techFilterDimension =
+    techTab === 'devices'
+      ? 'device'
+      : techTab === 'os'
+        ? 'os'
+        : techTab === 'browser_version'
+          ? 'props.browser_version'
+          : techTab === 'os_version'
+            ? 'props.os_version'
+            : techTab === 'brands'
+              ? 'props.device_brand'
+              : techTab === 'models'
+                ? 'props.device_model'
+                : projectType === 'app'
+                  ? 'props.app_version'
+                  : 'browser';
+
+  const filteredTech = useMemo<DualRankRow[]>(() => {
+    const sessMap = new Map(techSessions.map((r) => [r.key, Math.round(r.value)]));
+    let rows: DualRankRow[] = techViews
+      .filter((r) => !isEmptyDimensionValue(r.key))
+      .map((r) => ({
+        key: r.key,
+        filterKey: r.key,
+        label: r.key,
+        views: Math.round(r.value),
+        secondary: sessMap.get(r.key) ?? 0,
+      }));
+    const q = techSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((r) => r.label.toLowerCase().includes(q));
+    }
+    return rows.sort((a, b) =>
+      techSort === 'secondary' ? b.secondary - a.secondary : b.views - a.views,
+    );
+  }, [techViews, techSessions, techSearch, techSort]);
 
   // Build 12-week activity matrix from real trend buckets (leading cells stay 0 rather than repeating data)
   const heatValues = useMemo(() => {
@@ -1281,57 +1343,64 @@ export function OverviewPage({
           />
         </OpWidget>
 
-        {/* Row 2: Top Devices (hidden for Backend API projects) + Top Events */}
+        {/* Row 2: Top Devices (OpenPanel 7-tab breakdown + Search + Views/Sessions) + Top Events */}
         {projectType !== 'backend' && (
           <OpWidget className="col-span-6 md:col-span-3">
-            <OpWidgetHead
-              title={t('overview.technology')}
-              icon={<Laptop className="size-3.5" />}
-              actions={
-                <OpWidgetTabs
-                  value={techTab}
-                  onChange={setTechTab}
-                  items={[
-                    { value: 'devices', label: t('overview.devices') },
-                    { value: 'os', label: t('overview.os') },
-                    {
-                      value: 'browsers',
-                      label: projectType === 'app' ? 'App Version' : t('overview.browsers'),
-                    },
-                  ]}
-                />
-              }
-            />
-            <OpWidgetBody>
-              <OpRankList
-                rows={tech}
-                renderIcon={(k) => <TechRowIcon kind={techTab} value={k} />}
-                isSelected={(k) =>
-                  isFiltered(
-                    techTab === 'os'
-                      ? 'os'
-                      : techTab === 'browsers'
-                        ? projectType === 'app'
-                          ? 'props.app_version'
-                          : 'browser'
-                        : 'device',
-                    k,
-                  )
-                }
-                onPick={(k) =>
-                  toggleFilter(
-                    techTab === 'os'
-                      ? 'os'
-                      : techTab === 'browsers'
-                        ? projectType === 'app'
-                          ? 'props.app_version'
-                          : 'browser'
-                        : 'device',
-                    k,
-                  )
-                }
+            <div className="overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+              <Tabs
+                value={techTab}
+                onValueChange={(v) => setTechTab(v as TechDimensionTab)}
+                variant="underline"
+              >
+                <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                  <TabsTrigger value="devices" className="px-2 py-2 text-xs">
+                    {t('overview.devices')}
+                  </TabsTrigger>
+                  <TabsTrigger value="browsers" className="px-2 py-2 text-xs">
+                    {projectType === 'app' ? t('overview.filter.field.appVersion') : t('overview.browsers')}
+                  </TabsTrigger>
+                  {projectType !== 'app' && (
+                    <TabsTrigger value="browser_version" className="px-2 py-2 text-xs">
+                      {t('overview.browserVersion')}
+                    </TabsTrigger>
+                  )}
+                  <TabsTrigger value="os" className="px-2 py-2 text-xs">
+                    {t('overview.os')}
+                  </TabsTrigger>
+                  <TabsTrigger value="os_version" className="px-2 py-2 text-xs">
+                    {t('overview.osVersion')}
+                  </TabsTrigger>
+                  <TabsTrigger value="brands" className="px-2 py-2 text-xs">
+                    {t('overview.brands')}
+                  </TabsTrigger>
+                  <TabsTrigger value="models" className="px-2 py-2 text-xs">
+                    {t('overview.models')}
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+            <div className="border-b border-border/70 bg-muted/15 px-2.5 py-1">
+              <Input
+                size="xs"
+                value={techSearch}
+                onChange={setTechSearch}
+                placeholder={t('overview.searchDevices')}
+                leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                classNames={{ field: 'border-0 bg-transparent ring-0' }}
               />
-            </OpWidgetBody>
+            </div>
+            <OpDualRankTable
+              rows={filteredTech}
+              mono={techTab === 'browser_version' || techTab === 'os_version' || techTab === 'models'}
+              nameHeader={t('overview.col.device')}
+              primaryHeader={t('overview.col.views')}
+              secondaryHeader={t('overview.col.sess')}
+              sortBy={techSort}
+              onChangeSort={setTechSort}
+              renderIcon={(r) => <TechRowIcon kind={techTab} value={r.label} />}
+              isSelected={(r) => isFiltered(techFilterDimension, r.filterKey)}
+              onPick={(r) => toggleFilter(techFilterDimension, r.filterKey)}
+            />
           </OpWidget>
         )}
 

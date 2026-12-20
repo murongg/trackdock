@@ -70,7 +70,11 @@ const FILTER_FIELDS: FilterFieldMeta[] = [
   // Technology
   { key: 'device', labelKey: 'overview.filter.field.device', group: 'tech', suggestable: true },
   { key: 'browser', labelKey: 'overview.filter.field.browser', group: 'tech', suggestable: true },
+  { key: 'props.browser_version', labelKey: 'overview.filter.field.browserVersion', group: 'tech', suggestable: true },
   { key: 'os', labelKey: 'overview.filter.field.os', group: 'tech', suggestable: true },
+  { key: 'props.os_version', labelKey: 'overview.filter.field.osVersion', group: 'tech', suggestable: true },
+  { key: 'props.device_brand', labelKey: 'overview.filter.field.deviceBrand', group: 'tech', suggestable: true },
+  { key: 'props.device_model', labelKey: 'overview.filter.field.deviceModel', group: 'tech', suggestable: true },
   { key: 'props.app_version', labelKey: 'overview.filter.field.appVersion', group: 'tech', suggestable: true },
   // Users & Revenue
   { key: 'profile_id', labelKey: 'overview.filter.field.profileId', group: 'userRevenue', suggestable: true },

@@ -30,12 +30,24 @@ import ycombinatorIcon from '@iconify-icons/logos/ycombinator';
 import youtubeIcon from '@iconify-icons/logos/youtube-icon';
 // Theme-aware monochrome brand icons (prevent black-on-dark invisibility)
 import appleSimpleIcon from '@iconify-icons/simple-icons/apple';
+import asusSimpleIcon from '@iconify-icons/simple-icons/asus';
 import baiduSimpleIcon from '@iconify-icons/simple-icons/baidu';
 import bilibiliSimpleIcon from '@iconify-icons/simple-icons/bilibili';
 import githubSimpleIcon from '@iconify-icons/simple-icons/github';
+import honorSimpleIcon from '@iconify-icons/simple-icons/honor';
+import huaweiSimpleIcon from '@iconify-icons/simple-icons/huawei';
+import lenovoSimpleIcon from '@iconify-icons/simple-icons/lenovo';
+import motorolaSimpleIcon from '@iconify-icons/simple-icons/motorola';
+import nokiaSimpleIcon from '@iconify-icons/simple-icons/nokia';
+import oneplusSimpleIcon from '@iconify-icons/simple-icons/oneplus';
 import openaiSimpleIcon from '@iconify-icons/simple-icons/openai';
+import oppoSimpleIcon from '@iconify-icons/simple-icons/oppo';
+import samsungSimpleIcon from '@iconify-icons/simple-icons/samsung';
+import sonySimpleIcon from '@iconify-icons/simple-icons/sony';
 import v2exSimpleIcon from '@iconify-icons/simple-icons/v2ex';
+import vivoSimpleIcon from '@iconify-icons/simple-icons/vivo';
 import xSimpleIcon from '@iconify-icons/simple-icons/x';
+import xiaomiSimpleIcon from '@iconify-icons/simple-icons/xiaomi';
 import zhihuSimpleIcon from '@iconify-icons/simple-icons/zhihu';
 import {
   Bot,
@@ -421,11 +433,74 @@ export function GeoRowIcon({
   );
 }
 
+export type TechDimensionTab =
+  | 'devices'
+  | 'browsers'
+  | 'browser_version'
+  | 'os'
+  | 'os_version'
+  | 'brands'
+  | 'models';
+
+function renderHardwareBrandIcon(lc: string): ReactNode | null {
+  if (lc.includes('apple') || lc.includes('iphone') || lc.includes('ipad') || lc.includes('mac')) {
+    return <BrandGlyph spec={{ icon: appleSimpleIcon, className: 'text-foreground/90' }} size={14} />;
+  }
+  if (lc.includes('samsung') || lc.startsWith('sm-') || lc.includes('galaxy')) {
+    return <BrandGlyph spec={{ icon: samsungSimpleIcon, className: 'text-blue-400' }} size={15} />;
+  }
+  if (lc.includes('google') || lc.includes('pixel')) {
+    return <BrandGlyph spec={{ icon: googleIcon }} size={14} />;
+  }
+  if (
+    lc.includes('xiaomi') ||
+    lc.includes('redmi') ||
+    lc.includes('poco') ||
+    /^(22|23|24|25)\d{2}[a-z0-9]{4,8}$/.test(lc)
+  ) {
+    return <BrandGlyph spec={{ icon: xiaomiSimpleIcon, className: 'text-orange-400' }} size={14} />;
+  }
+  if (lc.includes('huawei') || lc.startsWith('vog-') || lc.startsWith('els-') || lc.startsWith('noh-')) {
+    return <BrandGlyph spec={{ icon: huaweiSimpleIcon, className: 'text-rose-400' }} size={14} />;
+  }
+  if (lc.includes('honor')) {
+    return <BrandGlyph spec={{ icon: honorSimpleIcon, className: 'text-sky-400' }} size={14} />;
+  }
+  if (lc.includes('oneplus')) {
+    return <BrandGlyph spec={{ icon: oneplusSimpleIcon, className: 'text-rose-500' }} size={14} />;
+  }
+  if (lc.includes('oppo')) {
+    return <BrandGlyph spec={{ icon: oppoSimpleIcon, className: 'text-emerald-400' }} size={14} />;
+  }
+  if (lc.includes('vivo')) {
+    return <BrandGlyph spec={{ icon: vivoSimpleIcon, className: 'text-blue-400' }} size={14} />;
+  }
+  if (lc.includes('sony') || lc.startsWith('xq-')) {
+    return <BrandGlyph spec={{ icon: sonySimpleIcon, className: 'text-foreground/90' }} size={15} />;
+  }
+  if (lc.includes('moto')) {
+    return <BrandGlyph spec={{ icon: motorolaSimpleIcon, className: 'text-foreground/90' }} size={14} />;
+  }
+  if (lc.includes('lenovo')) {
+    return <BrandGlyph spec={{ icon: lenovoSimpleIcon, className: 'text-rose-400' }} size={15} />;
+  }
+  if (lc.includes('asus') || lc.includes('rog')) {
+    return <BrandGlyph spec={{ icon: asusSimpleIcon, className: 'text-foreground/90' }} size={15} />;
+  }
+  if (lc.includes('nokia')) {
+    return <BrandGlyph spec={{ icon: nokiaSimpleIcon, className: 'text-blue-400' }} size={15} />;
+  }
+  if (lc.includes('microsoft') || lc.includes('surface')) {
+    return <BrandGlyph spec={{ icon: windowsIcon }} size={14} />;
+  }
+  return null;
+}
+
 export function TechRowIcon({
   kind,
   value,
 }: {
-  kind: 'devices' | 'os' | 'browsers';
+  kind: TechDimensionTab;
   value: string;
 }) {
   const lc = value.toLowerCase();
@@ -445,6 +520,24 @@ export function TechRowIcon({
     return (
       <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
         {icon}
+      </span>
+    );
+  }
+
+  if (kind === 'brands' || kind === 'models') {
+    const matched = renderHardwareBrandIcon(lc);
+    if (matched) return matched;
+    return (
+      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+        {kind === 'brands' ? <Cpu className="size-3.5" /> : <Smartphone className="size-3.5" />}
+      </span>
+    );
+  }
+
+  if (kind === 'browser_version' || kind === 'os_version') {
+    return (
+      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+        <Hash className="size-3.5" />
       </span>
     );
   }

@@ -10,7 +10,10 @@ pub use sanitize::{
     clamp_timestamp_ms, sanitize_properties, IncomingEventEnvelope, IncomingPayload,
     IncomingTrackRequest, MAX_EVENT_BYTES,
 };
-pub use ua::parse_user_agent;
+pub use ua::{
+    infer_brand_from_model, parse_user_agent, parse_user_agent_detailed,
+    parse_user_agent_with_hints, ParsedUserAgent,
+};
 pub use webhook::{
     hash_secret, parse_polar_webhook, parse_stripe_webhook, verify_hmac_sha256_hex,
     verify_polar_standard_webhook, verify_polar_standard_webhook_at, verify_secret,

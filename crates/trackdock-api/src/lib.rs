@@ -38,7 +38,8 @@ use trackdock_core::{
 };
 use trackdock_ingest::{
     clamp_timestamp_ms, classify_ai_crawler, classify_traffic, compute_device_id, extract_client_ip,
-    parse_user_agent, sanitize_properties, GeoIpResolver, IncomingTrackRequest, MAX_EVENT_BYTES,
+    parse_user_agent_with_hints, sanitize_properties, GeoIpResolver, IncomingTrackRequest,
+    MAX_EVENT_BYTES,
 };
 use trackdock_worker::{ShardedIngestDispatcher, WorkerItem};
 use uuid::Uuid;
@@ -409,7 +410,12 @@ async fn ingest_track(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let (browser, os, device) = parse_user_agent(ua);
+    let ch_model = headers.get("sec-ch-ua-model").and_then(|v| v.to_str().ok());
+    let ch_platform_version = headers
+        .get("sec-ch-ua-platform-version")
+        .and_then(|v| v.to_str().ok());
+    let parsed_ua = parse_user_agent_with_hints(ua, ch_model, ch_platform_version);
+    let (browser, os, device) = (parsed_ua.browser, parsed_ua.os, parsed_ua.device);
     // Trust forwarded proxy IP/country headers only when TRACKDOCK_TRUST_PROXY=true (or in
     // unit tests without a TCP socket peer). On direct deployments, always use the peer IP so
     // visitors are not collapsed into 0.0.0.0 and cannot spoof geo headers.
@@ -583,6 +589,40 @@ async fn ingest_track(
                     }
                     if let Some(content) = p.utm_content.filter(|s| !s.is_empty()) {
                         obj.entry("utm_content").or_insert(Value::String(content));
+                    }
+                    // Populate granular device/browser/OS properties from UA + Client Hints without
+                    // overwriting explicit SDK-supplied properties (or OpenPanel `brand`/`model` aliases).
+                    if !parsed_ua.browser_version.is_empty() {
+                        obj.entry("browser_version")
+                            .or_insert_with(|| Value::String(parsed_ua.browser_version.clone()));
+                    }
+                    if !parsed_ua.os_version.is_empty() {
+                        obj.entry("os_version")
+                            .or_insert_with(|| Value::String(parsed_ua.os_version.clone()));
+                    }
+                    let explicit_brand = obj
+                        .get("device_brand")
+                        .or_else(|| obj.get("brand"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    if let Some(brand) = explicit_brand {
+                        obj.entry("device_brand").or_insert(Value::String(brand));
+                    } else if !parsed_ua.brand.is_empty() {
+                        obj.insert("device_brand".to_string(), Value::String(parsed_ua.brand.clone()));
+                    }
+                    let explicit_model = obj
+                        .get("device_model")
+                        .or_else(|| obj.get("model"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    if let Some(model) = explicit_model {
+                        obj.entry("device_model").or_insert(Value::String(model));
+                    } else if !parsed_ua.model.is_empty() {
+                        obj.insert("device_model".to_string(), Value::String(parsed_ua.model.clone()));
                     }
                 }
 

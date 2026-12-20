@@ -137,6 +137,9 @@ export const koApp: AppDictionary = {
   'auth.inviteExpired': '이 초대는 만료되었습니다. 관리자에게 새 링크를 요청하세요.',
   'auth.invitedEmail': '초대 이메일: {email}',
 
+  'share.dashboardFields': '프로젝트 이름, 대시보드 제목과 설명, 차트 이름과 유형이 공개됩니다. 지표와 쿼리는 비공개입니다.',
+  'share.invalidPassword': '비밀번호가 잘못되었습니다. 다시 시도하세요.',
+  'share.expired': '공유 링크가 만료되었습니다.',
   'share.protectedTitle': '비밀번호로 보호된 공유 대시보드',
   'share.protectedDesc': '실시간 리포트를 보려면 공유 비밀번호를 입력하세요',
   'share.passwordPlaceholder': '공유 비밀번호...',

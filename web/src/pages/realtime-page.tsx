@@ -15,7 +15,7 @@ import {
 } from '@/components/openpanel-layout';
 import { RealtimeWorldMap, type LiveMapPulse } from '@/components/realtime-world-map';
 import {
-  getStoredAuthToken,
+  subscribeLive,
   trackdockApi,
   type BreakdownRowDto,
   type LiveStatsDto,
@@ -56,7 +56,7 @@ export function RealtimePage({
 
   const loadSnapshot = useCallback(async () => {
     if (!clientId) return;
-    const now = Date.now() + 60_000;
+    const now = Date.now();
     const range = { start_ms: now - 30 * 60_000, end_ms: now, timezone: 'UTC' };
     try {
       const [liveRes, pagesRes, geoRes, recentRes] = await Promise.all([
@@ -102,47 +102,22 @@ export function RealtimePage({
 
   useEffect(() => {
     if (!clientId) return;
-    const token = getStoredAuthToken();
-    const qs = new URLSearchParams({ cid: clientId });
-    if (token) qs.set('token', token);
-    const es = new EventSource(`/v1/live/stream?${qs.toString()}`);
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.addEventListener('track', (ev) => {
-      try {
-        const dto = JSON.parse((ev as MessageEvent).data) as LiveFeedItem;
-        setFeed((prev) => [dto, ...prev.filter((i) => i.event_id !== dto.event_id)].slice(0, 50));
-        if (dto.country) {
-          const code = dto.country.trim().toUpperCase();
-          setPulses((prev) => [
-            ...prev.slice(-15),
-            {
-              id: dto.event_id,
-              country: code,
-              label: dto.path || dto.name,
-              isAi: Boolean(dto.ai_engine) || dto.channel === 'ai_search',
-              createdAt: Date.now(),
-            },
-          ]);
-          setActiveCountries((prev) => {
-            const idx = prev.findIndex((c) => c.key.toUpperCase() === code);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = { ...next[idx], value: next[idx].value + 1 };
-              return next;
-            }
-            return [{ key: code, value: 1 }, ...prev];
-          });
-        }
-        void trackdockApi.liveStats(clientId).then(setLive).catch(() => {});
-      } catch {
-        // ignore malformed SSE frame
+    return subscribeLive<LiveFeedItem>(clientId, setConnected, (dto) => {
+      setFeed((prev) => [dto, ...prev.filter((i) => i.event_id !== dto.event_id)].slice(0, 50));
+      if (dto.country) {
+        const code = dto.country.trim().toUpperCase();
+        setPulses((prev) => [
+          ...prev.slice(-15),
+          {
+            id: dto.event_id,
+            country: code,
+            label: dto.path || dto.name,
+            isAi: Boolean(dto.ai_engine) || dto.channel === 'ai_search',
+            createdAt: Date.now(),
+          },
+        ]);
       }
     });
-    return () => {
-      es.close();
-      setConnected(false);
-    };
   }, [clientId]);
 
   const categories = live.per_minute.map((_, i) => `-${29 - i}m`);

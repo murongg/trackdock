@@ -12,7 +12,7 @@ import {
 } from '@/components/motion/card';
 import { CopyButton } from '@/components/motion/copy-button';
 import { SdkIntegrationPanel } from '@/components/sdk-integration-panel';
-import { getStoredAuthToken, trackdockApi, type ProjectType } from '@/lib/api';
+import { subscribeLive, trackdockApi, type ProjectType } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 
 interface ProjectOnboardingCardProps {
@@ -43,13 +43,7 @@ export function ProjectOnboardingCard({
   useEffect(() => {
     if (!clientId) return;
     let handled = false;
-    const qs = new URLSearchParams({ cid: clientId });
-    const token = getStoredAuthToken();
-    if (token) qs.set('token', token);
-    const es = new EventSource(`/v1/live/stream?${qs.toString()}`);
-    es.onopen = () => setListening(true);
-    es.onerror = () => setListening(false);
-    es.addEventListener('track', () => {
+    return subscribeLive(clientId, setListening, () => {
       if (handled) return;
       handled = true;
       toast.success(tRef.current('onboarding.firstEventToast'));
@@ -57,10 +51,6 @@ export function ProjectOnboardingCard({
         void onEventArrivedRef.current();
       }, 1100);
     });
-    return () => {
-      es.close();
-      setListening(false);
-    };
   }, [clientId]);
 
   const handleSendTest = async () => {

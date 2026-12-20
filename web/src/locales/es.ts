@@ -137,6 +137,9 @@ export const esApp: AppDictionary = {
   'auth.inviteExpired': 'Esta invitación ha expirado. Solicita un nuevo enlace a un administrador.',
   'auth.invitedEmail': 'Correo invitado: {email}',
 
+  'share.dashboardFields': 'El enlace muestra el nombre del proyecto, el título y la descripción del panel y los nombres y tipos de gráficos. Las métricas y consultas son privadas.',
+  'share.invalidPassword': 'Contraseña incorrecta. Inténtalo de nuevo.',
+  'share.expired': 'Este enlace ha caducado.',
   'share.protectedTitle': 'Panel compartido protegido',
   'share.protectedDesc': 'Introduce la contraseña para ver este informe en vivo',
   'share.passwordPlaceholder': 'Contraseña...',

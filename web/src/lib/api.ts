@@ -24,6 +24,7 @@ export interface MetricsResultDto {
   bounce_rate: number;
   avg_session_duration_ms: number;
   total_revenue: number;
+  revenue_by_currency: Record<string, number>;
   previous?: MetricsResultDto;
 }
 
@@ -122,6 +123,7 @@ export interface ProfileSummaryDto {
   last_seen_ms: number;
   event_count: number;
   total_revenue: number;
+  revenue_by_currency: Record<string, number>;
   counters: [string, number][];
 }
 
@@ -786,9 +788,9 @@ export const trackdockApi = {
     return (await resp.json()) as {
       share: ShareLinkDto;
       project_name: string;
-      dashboard_view: { dashboard: DashboardDto; charts: ChartReportDto[] } | null;
-      metrics: MetricsResultDto;
-      trends: TrendResultDto;
+      dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
+      metrics?: MetricsResultDto;
+      trends?: TrendResultDto;
     };
   },
 
@@ -1075,3 +1077,65 @@ export const trackdockApi = {
     return { ...res, sessionId: sid };
   },
 };
+
+
+export function subscribeLive<T>(
+  cid: string,
+  onStatus: (connected: boolean) => void,
+  onTrack: (event: T) => void,
+) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let retry: number | undefined;
+
+  async function connect() {
+    const token = getStoredAuthToken();
+    try {
+      const response = await fetch('/v1/live/stream', {
+        headers: {
+          'trackdock-client-id': cid,
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        },
+        signal,
+      });
+      if (!response.ok || !response.body) return;
+      onStatus(true);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = '';
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const frames = (pending + value).split(/\r?\n\r?\n/);
+        pending = frames.pop() ?? '';
+        for (const frame of frames) {
+          const data = frame.match(/^data: ?(.+)$/m);
+          if (data && /^event: ?track\r?$/m.test(frame)) onTrack(JSON.parse(data[1]));
+        }
+      }
+    } catch {
+      // Network interruptions and aborts both end the current stream.
+    } finally {
+      if (!signal.aborted) {
+        onStatus(false);
+        retry = window.setTimeout(connect, 3000);
+      }
+    }
+  }
+  void connect();
+  return () => {
+    controller.abort();
+    window.clearTimeout(retry);
+  };
+}
+
+export function formatAmount(amount: number, currency?: string | null) {
+  const locale = document.documentElement.lang || undefined;
+  if (!currency || currency === 'XXX' || !/^[a-z]{3}$/i.test(currency)) {
+    return amount.toLocaleString(locale, { maximumFractionDigits: 4 }) + ' ' + (currency || 'XXX');
+  }
+  return amount.toLocaleString(locale, { style: 'currency', currency, currencyDisplay: 'code' });
+}
+
+export function formatRevenue(totals?: Record<string, number>) {
+  return Object.entries(totals ?? {}).map(([unit, value]) => formatAmount(value, unit)).join(' · ') || '0';
+}

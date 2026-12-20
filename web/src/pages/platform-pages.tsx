@@ -76,7 +76,7 @@ const STACK_TIERS = [
   { tier: 'L0', key: 'sqlite', title: 'SQLite Single-File', ram: '512 MB RAM', desc: 'Zero config `./trackdock serve` · WAL separated write/read pools', env: '(default)' },
   { tier: 'L1', key: 'postgres', title: 'PostgreSQL', ram: '2 GB RAM', desc: 'Range-partitioned events + native UUID & JSONB + PERCENTILE_CONT', env: 'DATABASE_URL=postgres://...' },
   { tier: 'L2', key: 'clickhouse', title: 'ClickHouse v25.3+', ram: '4 GB RAM', desc: 'Columnar JSONEachRow batching + windowFunnel + quantileExact', env: 'EVENT_STORE_URL=clickhouse://...' },
-  { tier: 'L3', key: 'nats', title: 'NATS JetStream', ram: 'Multi-node', desc: 'Cross-node realtime SSE fan-out & distributed pub/sub', env: 'QUEUE_URL=nats://...' },
+  { tier: 'L3', key: 'nats', title: 'NATS', ram: 'Multi-node', desc: 'Cross-node realtime SSE fan-out & distributed pub/sub', env: 'QUEUE_URL=nats://...' },
   { tier: 'L4', key: 'redis', title: 'Valkey / Redis', ram: 'Scale-out', desc: 'Shared hot query cache across multiple API replicas', env: 'CACHE_URL=redis://...' },
 ];
 
@@ -492,7 +492,7 @@ export function SettingsPage({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} variant="underline">
+        <Tabs className="min-w-0 max-w-full" value={tab} onValueChange={(v) => setTab(v as typeof tab)} variant="underline">
           <TabsList>
             <TabsTrigger value="general">{t('settings.tab.general')}</TabsTrigger>
             <TabsTrigger value="clients">{t('settings.tab.clients')}</TabsTrigger>
@@ -762,6 +762,9 @@ export function SettingsPage({
                       <span>{c.client_id}</span>
                       <CopyButton value={c.client_id} />
                     </div>
+                    <div className="mt-1 break-all font-mono text-[11px] text-muted-foreground">
+                      CORS · ({activeProj?.cors_origins.join(', ') || '*'}) ∩ ({c.cors_origins.join(', ') || '*'})
+                    </div>
                   </div>
                   {canManageOrg && c.client_id !== clientId && (
                     <DeleteButton
@@ -928,7 +931,7 @@ export function SettingsPage({
                   const active =
                     topology.events === t.key ||
                     topology.meta === t.key ||
-                    topology.queue === t.key ||
+                    topology.realtime === t.key ||
                     topology.cache === t.key;
                   return (
                     <div

@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CreditCard, DollarSign, Receipt, TrendingUp, Users, Webhook } from 'lucide-react';
+import { CreditCard, DollarSign, Receipt, TrendingUp, Users } from 'lucide-react';
 import { BarChart } from '@/components/charts/bar-chart';
 import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from '@/components/charts/donut-chart';
 import { LineChart } from '@/components/charts/line-chart';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { toast } from '@/components/motion/animated-toast-stack';
-import { Button } from '@/components/motion/button/base';
 import {
   Card,
   CardAction,
@@ -20,6 +19,7 @@ import type { TableColumn } from '@/components/motion/table/types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import {
   buildDateRange,
+  formatAmount,
   trackdockApi,
   type BreakdownRowDto,
   type EnrichedEventDto,
@@ -49,17 +49,26 @@ export function RevenuePage({
   const [byChannel, setByChannel] = useState<BreakdownRowDto[]>([]);
   const [byDim, setByDim] = useState<BreakdownRowDto[]>([]);
   const [txns, setTxns] = useState<EnrichedEventDto[]>([]);
-  const [simulating, setSimulating] = useState(false);
+  const [selected, setSelected] = useState('');
+  const [currencies, setCurrencies] = useState<string[]>([]);
+  const [currency, setCurrency] = useState('');
+  const money = (value: number) => formatAmount(value, currency);
 
-  const loadRevenue = useCallback(async () => {
+  const loadRevenue = useCallback(async (signal: AbortSignal) => {
     if (!clientId) return;
     try {
       const dateRange = buildDateRange(range);
       const revFilter = [
         { field: { kind: 'column' as const, name: 'name' }, op: 'eq', value: '$revenue' },
       ];
+      const all = await trackdockApi.queryMetrics(clientId, dateRange, revFilter, false, signal);
+      const units = Object.keys(all.revenue_by_currency);
+      const unit = units.includes(selected) ? selected : units[0] ?? '';
+      const filters = unit && (unit !== 'XXX' || units.length > 1)
+        ? [{ field: { kind: 'column' as const, name: 'currency' }, op: 'eq', value: unit }]
+        : [];
       const [mRes, tRes, chRes, dimRes, evRes] = await Promise.all([
-        trackdockApi.queryMetrics(clientId, dateRange, revFilter, true),
+        units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], false, signal) : all,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
           bucket: range === '24h' ? 'hour' : 'day',
@@ -69,13 +78,14 @@ export function RevenuePage({
               event_name: '$revenue',
               agg: 'sum',
               agg_field: { kind: 'column', name: 'revenue' },
-              filters: [],
+              filters,
             },
           ],
         }),
         trackdockApi.queryBreakdown(clientId, {
           range: dateRange,
           event_name: '$revenue',
+          filters,
           dimension: { kind: 'column', name: 'channel' },
           agg: 'sum',
           limit: 6,
@@ -83,6 +93,7 @@ export function RevenuePage({
         trackdockApi.queryBreakdown(clientId, {
           range: dateRange,
           event_name: '$revenue',
+          filters,
           dimension: dimTab.startsWith('props.')
             ? { kind: 'prop', name: dimTab.slice(6) }
             : { kind: 'column', name: dimTab },
@@ -92,53 +103,29 @@ export function RevenuePage({
         trackdockApi.queryEvents(clientId, {
           range: dateRange,
           event_name: '$revenue',
+          filters,
           limit: 60,
         }),
       ]);
+      if (signal.aborted) return;
+      setCurrencies(units);
+      setCurrency(unit);
       setMetrics(mRes);
       setRevTrend(tRes);
-      setByChannel(chRes.rows);
+      setByChannel(chRes.rows.filter(row => row.value > 0));
       setByDim(dimRes.rows);
       setTxns(evRes.events);
     } catch (err) {
+      if (signal.aborted) return;
       toast.error(err instanceof Error ? err.message : 'Failed to load revenue analytics');
     }
-  }, [clientId, range, dimTab]);
+  }, [clientId, range, dimTab, selected]);
 
   useEffect(() => {
-    void loadRevenue();
+    const controller = new AbortController();
+    void loadRevenue(controller.signal);
+    return () => controller.abort();
   }, [loadRevenue, refreshTick]);
-
-  const handleTestStripeWebhook = async () => {
-    if (!clientId) return;
-    setSimulating(true);
-    try {
-      const resp = await fetch(`/v1/webhooks/stripe?cid=${encodeURIComponent(clientId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: `evt_synth_ui_${Date.now()}`,
-          type: 'checkout.session.completed',
-          created: Math.floor(Date.now() / 1000),
-          data: {
-            object: {
-              id: `cs_synth_${Date.now()}`,
-              amount_total: 7900,
-              currency: 'usd',
-              metadata: { profileId: 'synth_user_001', plan: 'team' },
-            },
-          },
-        }),
-      });
-      if (!resp.ok) throw new Error(`Webhook failed (${resp.status})`);
-      toast.success('Simulated $79 Stripe checkout event');
-      setTimeout(() => void loadRevenue(), 1100);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to simulate Stripe webhook');
-    } finally {
-      setSimulating(false);
-    }
-  };
 
   const { categories, values } = useMemo(() => {
     const pts = revTrend?.series[0]?.points ?? [];
@@ -149,7 +136,7 @@ export function RevenuePage({
           ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
           : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
       }),
-      values: pts.map((p) => Math.round(p.value)),
+      values: pts.map((p) => p.value),
     };
   }, [revTrend, range]);
 
@@ -188,8 +175,7 @@ export function RevenuePage({
               isRefund ? 'text-rose-400' : ''
             }`}
           >
-            {amt < 0 ? `-$${Math.abs(amt).toFixed(2)}` : `$${amt.toFixed(2)}`}{' '}
-            {r.currency ?? 'USD'}
+            {formatAmount(amt, r.currency)}
           </span>
         );
       },
@@ -243,6 +229,13 @@ export function RevenuePage({
 
   return (
     <div className="space-y-5">
+      {currencies.length > 1 && (
+        <Tabs value={currency} onValueChange={setSelected} variant="segment" className="min-w-0 max-w-full">
+          <TabsList>
+            {currencies.map(unit => <TabsTrigger key={unit} value={unit}>{unit}</TabsTrigger>)}
+          </TabsList>
+        </Tabs>
+      )}
       {/* KPI Strip */}
       <section className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <Card size="compact">
@@ -252,7 +245,7 @@ export function RevenuePage({
           </CardHeader>
           <CardContent>
             <div className="font-mono text-2xl font-semibold tabular-nums">
-              <NumberTicker value={Math.round(totalRev)} prefix="$" />
+              {money(totalRev)}
             </div>
           </CardContent>
         </Card>
@@ -274,7 +267,7 @@ export function RevenuePage({
           </CardHeader>
           <CardContent>
             <div className="font-mono text-2xl font-semibold tabular-nums">
-              <NumberTicker value={Number(arpu.toFixed(1))} prefix="$" decimals={1} />
+              {money(arpu)}
             </div>
           </CardContent>
         </Card>
@@ -285,7 +278,7 @@ export function RevenuePage({
           </CardHeader>
           <CardContent>
             <div className="font-mono text-2xl font-semibold tabular-nums">
-              <NumberTicker value={Number(aov.toFixed(1))} prefix="$" decimals={1} />
+              {money(aov)}
             </div>
           </CardContent>
         </Card>
@@ -298,12 +291,6 @@ export function RevenuePage({
           <CardDescription>
             {t('revenue.velocityDesc')}
           </CardDescription>
-          <CardAction>
-            <Button size="sm" variant="outline" disabled={simulating} onClick={handleTestStripeWebhook}>
-              <Webhook className="size-3.5" />
-              {t('revenue.simulateStripe')}
-            </Button>
-          </CardAction>
         </CardHeader>
         <CardContent>
           <LineChart
@@ -312,7 +299,7 @@ export function RevenuePage({
             variant="area"
             curve="monotone"
             label={t('revenue.velocityTitle')}
-            formatValue={(v) => `$${Math.round(v).toLocaleString()}`}
+            formatValue={money}
           />
         </CardContent>
       </Card>
@@ -330,15 +317,15 @@ export function RevenuePage({
                 segments={byChannel.map((r, i) => ({
                   id: r.key,
                   name: r.key,
-                  value: Math.max(1, Math.round(r.value)),
+                  value: r.value,
                   color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#cbd5e1'][i % 5],
                 }))}
                 label={t('revenue.byChannel')}
-                formatValue={(v) => `$${v.toLocaleString()}`}
+                formatValue={money}
               >
                 <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,11.5rem)_1fr]">
                   <DonutChartPlot className="mx-auto w-full max-w-[11.5rem]">
-                    <DonutChartCenter totalLabel="USD" />
+                    <DonutChartCenter totalLabel={currency} />
                   </DonutChartPlot>
                   <DonutChartLegend />
                 </div>
@@ -375,14 +362,14 @@ export function RevenuePage({
                 series={[
                   {
                     id: 'rev_dim',
-                    name: 'USD',
+                    name: currency,
                     color: '#3b82f6',
-                    values: byDim.map((r) => Math.round(r.value)),
+                    values: byDim.map((r) => r.value),
                   },
                 ]}
                 categories={byDim.map((r) => r.key)}
                 label={t('revenue.breakdownTitle')}
-                formatValue={(v) => `$${Math.round(v).toLocaleString()}`}
+                formatValue={money}
               />
             ) : (
               <div className="py-10 text-center text-xs text-muted-foreground">{t('common.noData')}</div>

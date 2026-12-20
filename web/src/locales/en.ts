@@ -142,6 +142,9 @@ export const enApp = {
   'auth.invitedEmail': 'Invited email: {email}',
 
   // Public Share
+  'share.dashboardFields': 'The link shows the project name, dashboard title and description, and chart names and types. Metrics and queries stay private.',
+  'share.invalidPassword': 'Incorrect password. Please try again.',
+  'share.expired': 'This share link has expired.',
   'share.protectedTitle': 'Protected Shared Dashboard',
   'share.protectedDesc': 'Enter the share password to view this live report',
   'share.passwordPlaceholder': 'Share password...',

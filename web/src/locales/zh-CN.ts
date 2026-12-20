@@ -137,6 +137,9 @@ export const zhCnApp: AppDictionary = {
   'auth.inviteExpired': '此邀请链接已过期，请联系组织管理员重新生成。',
   'auth.invitedEmail': '受邀邮箱：{email}',
 
+  'share.dashboardFields': '链接会公开项目名、看板标题和描述，以及图表名称和类型，不公开指标或查询条件。',
+  'share.invalidPassword': '密码错误，请重试。',
+  'share.expired': '分享链接已过期。',
   'share.protectedTitle': '受密码保护的分享看板',
   'share.protectedDesc': '请输入访问密码查看实时报表',
   'share.passwordPlaceholder': '输入访问密码...',

@@ -475,8 +475,7 @@ function OrgLayoutShell() {
   const activeOrg = useMemo(
     () =>
       orgs.find((m) => m.org.slug === routeOrgParam || m.org.id === routeOrgParam) ??
-      orgs[0] ??
-      null,
+      (routeOrgParam ? null : orgs[0] ?? null),
     [orgs, routeOrgParam],
   );
   const orgId = activeOrg?.org.id ?? '';
@@ -675,6 +674,8 @@ function OrgLayoutShell() {
       </div>
     );
   }
+
+  if (routeOrgParam && !activeOrg) return <NotFoundPage />;
 
   if (routeProjectParam && !projectsLoading && projectsRes && !activeProject) {
     return (
@@ -1261,9 +1262,10 @@ function ProjectPageFrame({
             <SidebarToggle />
             <h1 className="text-sm font-semibold tracking-tight">{title}</h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {showRange && (
               <Tabs
+                className="min-w-0 max-w-full"
                 value={ws.range}
                 onValueChange={(v) => ws.setRange(v as TimeRangeKey)}
                 variant="segment"
@@ -1873,10 +1875,8 @@ const routeTree = rootRoute.addChildren([
   ]),
 ]);
 
-export const router = createRouter({
-  routeTree,
-  defaultPreload: 'intent',
-  defaultNotFoundComponent: () => (
+function NotFoundPage() {
+  return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground">
       <div className="font-mono text-3xl font-semibold">404</div>
       <div className="text-sm font-medium">Page not found</div>
@@ -1890,7 +1890,13 @@ export const router = createRouter({
         Go to Workspace
       </a>
     </div>
-  ),
+  );
+}
+
+export const router = createRouter({
+  routeTree,
+  defaultPreload: 'intent',
+  defaultNotFoundComponent: NotFoundPage,
 });
 
 declare module '@tanstack/react-router' {

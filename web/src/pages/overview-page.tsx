@@ -48,6 +48,8 @@ import { ProjectOnboardingCard } from '@/components/project-onboarding-card';
 import {
   buildDateRange,
   toFieldRef,
+  formatAmount,
+  formatRevenue,
   trackdockApi,
   type BreakdownRowDto,
   type FilterRuleDto,
@@ -207,7 +209,7 @@ export function OverviewPage({
   const isFiltered = (dimension: string, value: string) =>
     filters.some((f) => f.dimension === dimension && f.value === value);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (signal: AbortSignal) => {
     if (!clientId) return;
     setLoading(true);
     try {
@@ -239,6 +241,21 @@ export function OverviewPage({
               ? { kind: 'prop' as const, name: 'app_version' }
               : { kind: 'column' as const, name: 'browser' };
 
+      const metricsRequest = trackdockApi.queryMetrics(clientId, dateRange, filterRules, true, signal);
+      let revenueFilters = filterRules;
+      if (activeMetric === 'revenue' || showRevenueOverlay) {
+        const revenue = await metricsRequest;
+        if (signal.aborted) return;
+        const units = Object.keys(revenue.revenue_by_currency);
+        if (units.length > 1) {
+          if (activeMetric === 'revenue') setActiveMetric('visitors');
+          setShowRevenueOverlay(false);
+          return;
+        }
+        if (units.length && units[0] !== 'XXX') {
+          revenueFilters = [...filterRules, { field: { kind: 'column', name: 'currency' }, op: 'eq', value: units[0] }];
+        }
+      }
       const primarySeries =
         activeMetric === 'revenue'
           ? {
@@ -246,7 +263,7 @@ export function OverviewPage({
               event_name: '$revenue',
               agg: 'sum',
               agg_field: { kind: 'column' as const, name: 'revenue' },
-              filters: filterRules,
+              filters: revenueFilters,
             }
           : activeMetric === 'pageviews'
             ? {
@@ -256,15 +273,7 @@ export function OverviewPage({
                 agg_field: null,
                 filters: filterRules,
               }
-            : activeMetric === 'pages_per_session'
-              ? {
-                  id: 'primary',
-                  event_name: 'screen_view',
-                  agg: 'events_per_user',
-                  agg_field: null,
-                  filters: filterRules,
-                }
-              : activeMetric === 'sessions' || activeMetric === 'bounce_rate' || activeMetric === 'duration'
+            : activeMetric === 'sessions'
                 ? {
                     id: 'primary',
                     event_name: null,
@@ -299,7 +308,7 @@ export function OverviewPage({
           event_name: '$revenue',
           agg: 'sum',
           agg_field: { kind: 'column' as const, name: 'revenue' },
-          filters: filterRules,
+          filters: revenueFilters,
         });
       }
 
@@ -317,7 +326,7 @@ export function OverviewPage({
         eventsRes,
       ] = await Promise.all([
         trackdockApi.liveStats(clientId),
-        trackdockApi.queryMetrics(clientId, dateRange, filterRules, true),
+        metricsRequest,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
           bucket: interval,
@@ -397,6 +406,7 @@ export function OverviewPage({
         }),
       ]);
 
+      if (signal.aborted) return;
       setLive(liveRes);
       setMetrics(metricsRes);
       setTrends(trendsRes);
@@ -409,9 +419,10 @@ export function OverviewPage({
       setChannels(channelRes.rows);
       setBusinessEvents(eventsRes.rows);
     } catch (err) {
+      if (signal.aborted) return;
       toast.error(err instanceof Error ? err.message : 'Failed to load overview metrics');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [
     clientId,
@@ -428,7 +439,9 @@ export function OverviewPage({
   ]);
 
   useEffect(() => {
-    void loadOverview();
+    const controller = new AbortController();
+    void loadOverview(controller.signal);
+    return () => controller.abort();
   }, [loadOverview, refreshTick]);
 
   useEffect(() => {
@@ -439,6 +452,9 @@ export function OverviewPage({
     return () => clearInterval(timer);
   }, [clientId]);
 
+  const units = Object.keys(metrics?.revenue_by_currency ?? {});
+  const singleUnit = units.length === 1 ? units[0] : undefined;
+  const revenueLabel = [t('common.revenue'), singleUnit].filter(Boolean).join(' · ');
   const { categories, chartSeries } = useMemo(() => {
     const sList = trends?.series ?? [];
     const basePoints = sList[0]?.points ?? [];
@@ -447,36 +463,28 @@ export function OverviewPage({
       primary: {
         name:
           activeMetric === 'revenue'
-            ? 'Revenue ($)'
+            ? revenueLabel
             : activeMetric === 'pageviews'
-              ? projectType === 'backend'
-                ? 'Events'
-                : 'Pageviews'
-              : activeMetric === 'pages_per_session'
-                ? 'Views / Visitor'
-                : activeMetric === 'sessions' || activeMetric === 'bounce_rate' || activeMetric === 'duration'
-                  ? 'Sessions'
-                  : 'Unique Visitors',
+              ? projectType === 'backend' ? t('common.events') : t('common.pageviews')
+              : activeMetric === 'sessions' ? t('common.sessions') : t('common.visitors'),
         color: '#3b82f6',
       },
-      ai_search: { name: 'AI Search (GEO)', color: '#64748b' },
-      revenue_overlay: { name: 'Revenue ($)', color: '#10b981' },
+      ai_search: { name: t('overview.aiShare'), color: '#64748b' },
+      revenue_overlay: { name: revenueLabel, color: '#10b981' },
     };
     const mapped = sList.map((s) => ({
       id: s.id,
       name: labels[s.id]?.name ?? s.id,
       color: labels[s.id]?.color ?? '#64748b',
-      values: s.points.map((p) =>
-        activeMetric === 'pages_per_session' ? Number(p.value.toFixed(2)) : Math.round(p.value),
-      ),
+      values: s.points.map((p) => p.value),
     }));
     return {
       categories: cats.length ? cats : ['—'],
       chartSeries: mapped.length
         ? mapped
-        : [{ id: 'primary', name: 'Unique Visitors', color: '#3b82f6', values: [0] }],
+        : [{ id: 'primary', name: labels.primary.name, color: '#3b82f6', values: [0] }],
     };
-  }, [trends, interval, activeMetric]);
+  }, [trends, interval, activeMetric, t, projectType, revenueLabel]);
 
   const prev = metrics?.previous;
   const pagesPerSession =
@@ -625,8 +633,8 @@ export function OverviewPage({
           {
             key: 'revenue',
             label: t('common.revenue'),
-            display: <NumberTicker value={Math.round(metrics?.total_revenue ?? 0)} prefix="$" />,
-            delta: computeDeltaPct(metrics?.total_revenue ?? 0, prev?.total_revenue),
+            display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
+            delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
           },
         ]
       : [
@@ -670,8 +678,8 @@ export function OverviewPage({
           {
             key: 'revenue',
             label: t('common.revenue'),
-            display: <NumberTicker value={Math.round(metrics?.total_revenue ?? 0)} prefix="$" />,
-            delta: computeDeltaPct(metrics?.total_revenue ?? 0, prev?.total_revenue),
+            display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
+            delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
           },
         ];
 
@@ -839,14 +847,17 @@ export function OverviewPage({
           <div className="grid grid-cols-2 overflow-hidden rounded-md border border-border/80 bg-card md:grid-cols-4">
             {metricTiles.map((tile) => {
               const selected = activeMetric === tile.key;
+              const chartable = !['pages_per_session', 'bounce_rate', 'duration'].includes(tile.key)
+                && (tile.key !== 'revenue' || units.length <= 1);
               return (
                 <button
                   key={tile.key}
                   type="button"
+                  disabled={!chartable}
                   onClick={() => setActiveMetric(tile.key)}
                   className={cn(
                     'relative flex cursor-pointer flex-col justify-between border-b border-r border-border/60 px-4 py-3 text-left transition-colors',
-                    selected ? 'bg-muted/45' : 'hover:bg-muted/25',
+                    selected ? 'bg-muted/45' : chartable ? 'hover:bg-muted/25' : 'cursor-default',
                   )}
                 >
                   {selected && (
@@ -899,7 +910,7 @@ export function OverviewPage({
               </div>
 
               <div className="flex items-center gap-1.5">
-                {activeMetric !== 'revenue' && (
+                {activeMetric !== 'revenue' && units.length <= 1 && (
                   <button
                     type="button"
                     onClick={() => setShowRevenueOverlay((v) => !v)}
@@ -925,7 +936,7 @@ export function OverviewPage({
                 label={t('nav.overview')}
                 formatValue={(v) =>
                   activeMetric === 'revenue'
-                    ? `$${Math.round(v).toLocaleString()}`
+                    ? formatAmount(v, singleUnit)
                     : Math.round(v).toLocaleString()
                 }
               />

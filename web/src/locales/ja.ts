@@ -137,6 +137,9 @@ export const jaApp: AppDictionary = {
   'auth.inviteExpired': 'この招待は期限切れです。管理者に新しいリンクを依頼してください。',
   'auth.invitedEmail': '招待メール: {email}',
 
+  'share.dashboardFields': 'プロジェクト名、ダッシュボードのタイトルと説明、グラフ名と種類を公開します。指標とクエリは非公開です。',
+  'share.invalidPassword': 'パスワードが正しくありません。再試行してください。',
+  'share.expired': '共有リンクの有効期限が切れました。',
   'share.protectedTitle': 'パスワード保護された共有ダッシュボード',
   'share.protectedDesc': 'ライブレポートを表示するにはパスワードを入力してください',
   'share.passwordPlaceholder': '共有パスワード...',

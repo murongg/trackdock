@@ -358,7 +358,7 @@ export function ReplaysPage({
                 </Button>
                 <div className="min-w-[180px] flex-1">
                   <InlineSlider
-                    label="Frame"
+                    label={t('replays.frame')}
                     value={frameIdx}
                     min={0}
                     max={Math.max(1, frames.length - 1)}

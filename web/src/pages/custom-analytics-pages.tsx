@@ -3,9 +3,13 @@ import {
   BarChart3,
   Check,
   ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Code2,
   Filter,
+  Folder,
+  FolderInput,
+  FolderPlus,
+  Hash,
   Layers,
   LayoutDashboard,
   Link2,
@@ -14,6 +18,7 @@ import {
   Plus,
   Repeat,
   SlidersHorizontal,
+  Sparkles,
   Table2,
   TrendingUp,
   X,
@@ -41,9 +46,16 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/motion/card';
-import { Collapsible, CollapsibleContent } from '@/components/motion/collapsible';
 import { CopyButton } from '@/components/motion/copy-button';
 import { DeleteButton } from '@/components/motion/delete-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu';
 import { Input } from '@/components/motion/input';
 import { NumberTicker } from '@/components/motion/number-ticker';
 import { Switch } from '@/components/motion/switch';
@@ -83,6 +95,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import type { MessageKey } from '@/locales';
 import { useProjectEvents } from '@/lib/use-project-events';
 import { cn } from '@/lib/utils';
 
@@ -111,6 +124,8 @@ export interface CustomChartSpec {
   retentionReturnEvent?: CustomEventKey | null;
   retentionPeriods?: number;
   span: 1 | 2;
+  /** Optional dashboard section/group name for organizing charts into collapsible groups. */
+  group?: string;
 }
 
 export function chartRecordToSpec(rec: ChartReportDto): CustomChartSpec {
@@ -126,6 +141,7 @@ export function chartRecordToSpec(rec: ChartReportDto): CustomChartSpec {
     rawBreakdown === 'entry_path' || rawBreakdown === 'exit_path'
       ? 'path'
       : (rawBreakdown as CustomBreakdownKey);
+  const rawGroup = typeof q.group === 'string' ? q.group.trim() : '';
   return {
     id: rec.id,
     title: rec.name,
@@ -151,6 +167,7 @@ export function chartRecordToSpec(rec: ChartReportDto): CustomChartSpec {
     retentionReturnEvent: (q.retentionReturnEvent as CustomEventKey | null | undefined) ?? null,
     retentionPeriods: typeof q.retentionPeriods === 'number' ? q.retentionPeriods : undefined,
     span: q.span === 2 ? 2 : 1,
+    group: rawGroup || undefined,
   };
 }
 
@@ -211,6 +228,7 @@ function LiveChartRenderer({
   debounceMs?: number;
   lazy?: boolean;
 }) {
+  const t = useT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [activated, setActivated] = useState(!lazy);
   const [trend, setTrend] = useState<TrendResultDto | null>(null);
@@ -471,13 +489,13 @@ function LiveChartRenderer({
     !metric &&
     scalarMetric === null
   ) {
-    return <div className="py-12 text-center font-mono text-xs text-muted-foreground">Running query...</div>;
+    return <div className="py-12 text-center font-mono text-xs text-muted-foreground">{t('common.runningQuery')}</div>;
   }
 
   if (spec.chartType === 'funnel') {
     const steps = funnel?.steps ?? [];
     if (steps.length === 0) {
-      return <div className="py-10 text-center text-xs text-muted-foreground">No funnel events in range.</div>;
+      return <div className="py-10 text-center text-xs text-muted-foreground">{t('studio.noFunnelEvents')}</div>;
     }
     return (
       <FunnelChart
@@ -496,7 +514,7 @@ function LiveChartRenderer({
   if (spec.chartType === 'retention') {
     const cohorts = retention?.cohorts ?? [];
     if (cohorts.length === 0) {
-      return <div className="py-10 text-center text-xs text-muted-foreground">No retention cohorts in range.</div>;
+      return <div className="py-10 text-center text-xs text-muted-foreground">{t('studio.noRetentionCohorts')}</div>;
     }
     const maxCols = Math.max(...cohorts.map((c) => c.retained.length), 1);
     const prefix = spec.retentionPeriod === 'day' ? 'D' : spec.retentionPeriod === 'week' ? 'W' : 'M';
@@ -505,8 +523,8 @@ function LiveChartRenderer({
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="border-b border-border text-muted-foreground">
-              <th className="py-2 pr-3 text-left font-medium">Cohort</th>
-              <th className="px-2 py-2 text-right font-medium">Users</th>
+              <th className="py-2 pr-3 text-left font-medium">{t('studio.cohort')}</th>
+              <th className="px-2 py-2 text-right font-medium">{t('common.users')}</th>
               {Array.from({ length: maxCols }).map((_, i) => (
                 <th key={i} className="px-2 py-2 text-center font-mono font-medium">
                   {prefix}
@@ -599,7 +617,9 @@ function LiveChartRenderer({
           <NumberTicker value={value} prefix={primary?.event === '$revenue' ? '$' : ''} />
         </div>
         <div className="font-mono text-xs text-muted-foreground">
-          {delta !== null ? `${Number(delta) >= 0 ? '+' : ''}${delta}% vs previous period` : 'Live metric'}
+          {delta !== null
+            ? t('studio.vsPrevPeriod', { delta: `${Number(delta) >= 0 ? '+' : ''}${delta}` })
+            : t('studio.liveMetric')}
         </div>
       </div>
     );
@@ -607,7 +627,7 @@ function LiveChartRenderer({
 
   if (spec.chartType === 'donut') {
     if (breakdown.length === 0) {
-      return <div className="py-10 text-center text-xs text-muted-foreground">No data in range.</div>;
+      return <div className="py-10 text-center text-xs text-muted-foreground">{t('common.noData')}</div>;
     }
     return (
       <DonutChart
@@ -622,7 +642,7 @@ function LiveChartRenderer({
       >
         <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,11.5rem)_1fr]">
           <DonutChartPlot className="mx-auto w-full max-w-[11.5rem]">
-            <DonutChartCenter totalLabel="total" />
+            <DonutChartCenter totalLabel={t('common.total')} />
           </DonutChartPlot>
           <DonutChartLegend />
         </div>
@@ -632,7 +652,7 @@ function LiveChartRenderer({
 
   if (spec.chartType === 'bar') {
     if (breakdown.length === 0) {
-      return <div className="py-10 text-center text-xs text-muted-foreground">No data in range.</div>;
+      return <div className="py-10 text-center text-xs text-muted-foreground">{t('common.noData')}</div>;
     }
     return (
       <BarChart
@@ -738,8 +758,9 @@ interface DashboardsPageProps {
   onUpdateDashboard: (id: string, name: string, description: string) => Promise<void>;
   onDeleteDashboard: (id: string) => Promise<void>;
   onRemoveChart: (chartId: string) => Promise<void>;
+  onUpdateChartSpec?: (chartId: string, spec: CustomChartSpec) => Promise<void>;
   onEditChart: (dashboardId: string, chart: ChartReportDto) => void;
-  onNewChart: (dashboardId: string) => void;
+  onNewChart: (dashboardId: string, group?: string) => void;
 }
 
 export function DashboardsPage({
@@ -754,6 +775,7 @@ export function DashboardsPage({
   onUpdateDashboard,
   onDeleteDashboard,
   onRemoveChart,
+  onUpdateChartSpec,
   onEditChart,
   onNewChart,
 }: DashboardsPageProps) {
@@ -768,10 +790,114 @@ export function DashboardsPage({
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
 
+  // OpenPanel-style Dashboard Chart Groups (persisted via chart query_spec.group;
+  // emptyGroups holds newly created sections until their first chart is added).
+  const [showNewGroup, setShowNewGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [emptyGroupsByDash, setEmptyGroupsByDash] = useState<Record<string, string[]>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [renameGroupDraft, setRenameGroupDraft] = useState('');
+  const [groupBusy, setGroupBusy] = useState(false);
+
   const active = useMemo(
     () => dashboards.find((d) => d.id === activeDashboardId) ?? dashboards[0] ?? null,
     [dashboards, activeDashboardId],
   );
+
+  const chartEntries = useMemo(
+    () => (active?.charts ?? []).map((rec) => ({ rec, spec: chartRecordToSpec(rec) })),
+    [active],
+  );
+
+  const groupNames = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const { spec } of chartEntries) {
+      if (spec.group && !seen.has(spec.group)) {
+        seen.add(spec.group);
+        names.push(spec.group);
+      }
+    }
+    const localEmpty = active ? emptyGroupsByDash[active.id] ?? [] : [];
+    for (const g of localEmpty) {
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        names.push(g);
+      }
+    }
+    return names;
+  }, [chartEntries, active, emptyGroupsByDash]);
+
+  const handleAddEmptyGroup = () => {
+    const trimmed = newGroupName.trim();
+    if (!trimmed || !active) return;
+    setEmptyGroupsByDash((prev) => {
+      const cur = prev[active.id] ?? [];
+      if (cur.includes(trimmed)) return prev;
+      return { ...prev, [active.id]: [...cur, trimmed] };
+    });
+    setNewGroupName('');
+    setShowNewGroup(false);
+  };
+
+  const handleMoveChartToGroup = async (
+    entry: { rec: ChartReportDto; spec: CustomChartSpec },
+    nextGroup: string | undefined,
+  ) => {
+    if (!onUpdateChartSpec) return;
+    setGroupBusy(true);
+    try {
+      await onUpdateChartSpec(entry.rec.id, { ...entry.spec, group: nextGroup });
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleRenameGroup = async (oldName: string) => {
+    const nextName = renameGroupDraft.trim();
+    if (!nextName || nextName === oldName || !active) {
+      setRenamingGroup(null);
+      return;
+    }
+    setGroupBusy(true);
+    try {
+      const affected = chartEntries.filter((e) => e.spec.group === oldName);
+      if (onUpdateChartSpec && affected.length > 0) {
+        await Promise.all(
+          affected.map((e) => onUpdateChartSpec(e.rec.id, { ...e.spec, group: nextName })),
+        );
+      }
+      setEmptyGroupsByDash((prev) => {
+        const cur = prev[active.id] ?? [];
+        const replaced = cur.map((g) => (g === oldName ? nextName : g));
+        return { ...prev, [active.id]: Array.from(new Set(replaced)) };
+      });
+      setRenamingGroup(null);
+    } finally {
+      setGroupBusy(false);
+    }
+  };
+
+  const handleDeleteGroup = async (groupName: string) => {
+    if (!active) return;
+    setGroupBusy(true);
+    try {
+      // Non-destructive: unassign charts from the deleted group so no charts are lost.
+      const affected = chartEntries.filter((e) => e.spec.group === groupName);
+      if (onUpdateChartSpec && affected.length > 0) {
+        await Promise.all(
+          affected.map((e) => onUpdateChartSpec(e.rec.id, { ...e.spec, group: undefined })),
+        );
+      }
+      setEmptyGroupsByDash((prev) => ({
+        ...prev,
+        [active.id]: (prev[active.id] ?? []).filter((g) => g !== groupName),
+      }));
+    } finally {
+      setGroupBusy(false);
+    }
+  };
 
   const loadShares = useCallback(async () => {
     if (!clientId) return;
@@ -862,10 +988,10 @@ export function DashboardsPage({
             {editingMeta ? (
               <div className="flex flex-wrap items-center gap-2">
                 <div className="w-48">
-                  <Input value={editName} onChange={setEditName} placeholder="Dashboard name" />
+                  <Input value={editName} onChange={setEditName} placeholder={t('dashboards.namePlaceholder')} />
                 </div>
                 <div className="w-64">
-                  <Input value={editDesc} onChange={setEditDesc} placeholder="Description" />
+                  <Input value={editDesc} onChange={setEditDesc} placeholder={t('dashboards.descPlaceholder')} />
                 </div>
                 <Button
                   size="sm"
@@ -927,6 +1053,14 @@ export function DashboardsPage({
               ) : null}
               {canWrite && (
                 <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setShowNewGroup((v) => !v)}
+                  >
+                    <FolderPlus className="size-3.5" />
+                    {t('dashboards.newGroup')}
+                  </Button>
                   <Button size="sm" variant="primary" onClick={() => onNewChart(active.id)}>
                     <Plus className="size-3.5" />
                     {t('dashboards.newChart')}
@@ -941,6 +1075,40 @@ export function DashboardsPage({
               )}
             </div>
           </div>
+
+          {canWrite && showNewGroup && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+              <Folder className="size-3.5 text-blue-400" />
+              <div className="w-56">
+                <Input
+                  size="xs"
+                  value={newGroupName}
+                  onChange={setNewGroupName}
+                  placeholder={t('dashboards.groupNamePlaceholder')}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                className="h-7 text-xs"
+                disabled={!newGroupName.trim()}
+                onClick={handleAddEmptyGroup}
+              >
+                {t('dashboards.createGroup')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => {
+                  setShowNewGroup(false);
+                  setNewGroupName('');
+                }}
+              >
+                {t('common.cancel')}
+              </Button>
+            </div>
+          )}
 
           {canWrite && showShareForm && !activeShare && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
@@ -965,69 +1133,282 @@ export function DashboardsPage({
             </div>
           )}
 
-          {active.charts.length === 0 ? (
+          {active.charts.length === 0 && groupNames.length === 0 ? (
             <Card size="compact">
               <CardContent className="flex flex-col items-center justify-center gap-3 py-14 text-center">
                 <SlidersHorizontal className="size-7 text-muted-foreground" />
-                <div className="text-sm font-medium">No charts pinned yet</div>
+                <div className="text-sm font-medium">
+                  {t('dashboards.noChartsTitle')}
+                </div>
                 <p className="max-w-sm text-xs text-muted-foreground">
                   {t('dashboards.empty')}
                 </p>
                 {canWrite && (
-                  <Button size="sm" variant="primary" onClick={() => onNewChart(active.id)}>
-                    <Plus className="size-3.5" />
-                    {t('dashboards.newChart')}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setShowNewGroup(true)}>
+                      <FolderPlus className="size-3.5" />
+                      {t('dashboards.newGroup')}
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={() => onNewChart(active.id)}>
+                      <Plus className="size-3.5" />
+                      {t('dashboards.newChart')}
+                    </Button>
+                  </div>
                 )}
               </CardContent>
             </Card>
-          ) : (
-            <div className="grid gap-4 lg:grid-cols-2">
-              {active.charts.map((rec) => {
-                const spec = chartRecordToSpec(rec);
-                return (
-                  <Card
-                    key={rec.id}
-                    size="compact"
-                    className={cn(spec.span === 2 && 'lg:col-span-2')}
-                  >
-                    <CardHeader>
-                      <CardTitle className="text-sm">{spec.title}</CardTitle>
-                      <CardDescription className="font-mono text-[11px]">
-                        {spec.chartType} · {range} · breakdown: {spec.breakdown}
-                      </CardDescription>
-                      {canWrite && (
-                        <CardAction>
+          ) : (() => {
+            const renderChartCard = (entry: { rec: ChartReportDto; spec: CustomChartSpec }) => {
+              const { rec, spec } = entry;
+              return (
+                <Card
+                  key={rec.id}
+                  size="compact"
+                  className={cn(spec.span === 2 && 'lg:col-span-2')}
+                >
+                  <CardHeader>
+                    <CardTitle className="text-sm">{spec.title}</CardTitle>
+                    <CardDescription className="font-mono text-[11px]">
+                      {spec.chartType} · {range}
+                      {spec.breakdown !== 'none' ? ` · breakdown: ${spec.breakdown}` : ''}
+                    </CardDescription>
+                    {canWrite && (
+                      <CardAction>
+                        <div className="flex items-center gap-1">
+                          {onUpdateChartSpec && groupNames.length > 0 && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={groupBusy}
+                                  title={t('dashboards.moveToGroup')}
+                                >
+                                  <FolderInput className="size-3.5 text-muted-foreground" />
+                                </Button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-48">
+                                <DropdownMenuLabel>
+                                  {t('dashboards.moveToGroup')}
+                                </DropdownMenuLabel>
+                                {groupNames.map((gName) => (
+                                  <DropdownMenuItem
+                                    key={gName}
+                                    onSelect={() => void handleMoveChartToGroup(entry, gName)}
+                                  >
+                                    <Folder className="size-3.5 text-muted-foreground" />
+                                    <span className="truncate">{gName}</span>
+                                    {spec.group === gName && (
+                                      <Check className="ml-auto size-3.5 text-blue-400" />
+                                    )}
+                                  </DropdownMenuItem>
+                                ))}
+                                {spec.group && (
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem
+                                      onSelect={() => void handleMoveChartToGroup(entry, undefined)}
+                                    >
+                                      <X className="size-3.5 text-muted-foreground" />
+                                      <span>{t('dashboards.removeFromGroup')}</span>
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => onEditChart(active.id, rec)}
+                          >
+                            <Pencil className="size-3.5 text-muted-foreground" />
+                          </Button>
+                          <DeleteButton
+                            onDelete={() => onRemoveChart(rec.id)}
+                            labels={{ delete: t('dashboards.removeChart'), confirm: t('common.confirm') }}
+                          />
+                        </div>
+                      </CardAction>
+                    )}
+                  </CardHeader>
+                  <CardContent>
+                    <LiveChartRenderer
+                      clientId={clientId}
+                      spec={spec}
+                      rangeOverride={range}
+                      refreshTick={refreshTick}
+                      lazy
+                    />
+                  </CardContent>
+                </Card>
+              );
+            };
+
+            if (groupNames.length === 0) {
+              return <div className="grid gap-4 lg:grid-cols-2">{chartEntries.map(renderChartCard)}</div>;
+            }
+
+            const ungrouped = chartEntries.filter((e) => !e.spec.group);
+            const sections: Array<{ key: string; name: string; isUngrouped: boolean; items: typeof chartEntries }> = [
+              ...groupNames.map((gName) => ({
+                key: `g:${gName}`,
+                name: gName,
+                isUngrouped: false,
+                items: chartEntries.filter((e) => e.spec.group === gName),
+              })),
+              ...(ungrouped.length > 0
+                ? [
+                    {
+                      key: '__ungrouped__',
+                      name: t('dashboards.ungrouped'),
+                      isUngrouped: true,
+                      items: ungrouped,
+                    },
+                  ]
+                : []),
+            ];
+
+            return (
+              <div className="space-y-5">
+                {sections.map((section) => {
+                  const collapsed = Boolean(collapsedGroups[section.key]);
+                  const isRenaming = !section.isUngrouped && renamingGroup === section.name;
+                  return (
+                    <div
+                      key={section.key}
+                      className="rounded-lg border border-border/75 bg-card/40"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({
+                                ...prev,
+                                [section.key]: !prev[section.key],
+                              }))
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-foreground hover:text-blue-400"
+                          >
+                            {collapsed ? (
+                              <ChevronRight className="size-3.5 text-muted-foreground" />
+                            ) : (
+                              <ChevronDown className="size-3.5 text-muted-foreground" />
+                            )}
+                            <Folder
+                              className={cn(
+                                'size-3.5',
+                                section.isUngrouped ? 'text-muted-foreground' : 'text-blue-400',
+                              )}
+                            />
+                            {!isRenaming && <span className="truncate">{section.name}</span>}
+                          </button>
+
+                          {isRenaming ? (
+                            <div className="flex items-center gap-1.5">
+                              <div className="w-44">
+                                <Input
+                                  size="xs"
+                                  value={renameGroupDraft}
+                                  onChange={setRenameGroupDraft}
+                                  placeholder={t('dashboards.newGroupNamePlaceholder')}
+                                />
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                className="h-7 px-2 text-xs"
+                                disabled={groupBusy || !renameGroupDraft.trim()}
+                                onClick={() => void handleRenameGroup(section.name)}
+                              >
+                                {t('common.save')}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs"
+                                onClick={() => setRenamingGroup(null)}
+                              >
+                                {t('common.cancel')}
+                              </Button>
+                            </div>
+                          ) : (
+                            <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              {section.items.length}
+                            </span>
+                          )}
+                        </div>
+
+                        {canWrite && !section.isUngrouped && !isRenaming && (
                           <div className="flex items-center gap-1">
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => onEditChart(active.id, rec)}
+                              className="h-7 px-2 text-[11px] text-blue-400"
+                              onClick={() => onNewChart(active.id, section.name)}
                             >
-                              <Pencil className="size-3.5 text-muted-foreground" />
+                              <Plus className="size-3" />
+                              {t('dashboards.addChartShort')}
                             </Button>
-                            <DeleteButton
-                              onDelete={() => onRemoveChart(rec.id)}
-                              labels={{ delete: 'Remove', confirm: 'Confirm' }}
-                            />
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 w-7 p-0 text-muted-foreground"
+                              title={t('dashboards.renameGroup')}
+                              onClick={() => {
+                                setRenamingGroup(section.name);
+                                setRenameGroupDraft(section.name);
+                              }}
+                            >
+                              <Pencil className="size-3" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 w-7 p-0 text-muted-foreground hover:text-rose-400"
+                              disabled={groupBusy}
+                              title={t('dashboards.removeGroupKeepCharts')}
+                              onClick={() => void handleDeleteGroup(section.name)}
+                            >
+                              <X className="size-3.5" />
+                            </Button>
                           </div>
-                        </CardAction>
+                        )}
+                      </div>
+
+                      {!collapsed && (
+                        <div className="p-3.5">
+                          {section.items.length === 0 ? (
+                            <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-dashed border-border/70 py-8 text-center text-xs text-muted-foreground">
+                              <span>
+                                {t('dashboards.emptyGroup', { name: section.name })}
+                              </span>
+                              {canWrite && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs"
+                                  onClick={() => onNewChart(active.id, section.name)}
+                                >
+                                  <Plus className="size-3" />
+                                  {t('dashboards.addChartToGroup')}
+                                </Button>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="grid gap-4 lg:grid-cols-2">
+                              {section.items.map(renderChartCard)}
+                            </div>
+                          )}
+                        </div>
                       )}
-                    </CardHeader>
-                    <CardContent>
-                      <LiveChartRenderer
-                        clientId={clientId}
-                        spec={spec}
-                        rangeOverride={range}
-                        refreshTick={refreshTick}
-                        lazy
-                      />
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </>
       ) : (
         <Card size="compact">
@@ -1048,6 +1429,7 @@ interface ChartStudioPageProps {
   clientId: string;
   dashboards: DashboardDto[];
   defaultDashboardId: string;
+  defaultGroup?: string;
   canWrite?: boolean;
   editingChart?: { chartId: string; dashboardId: string; spec: CustomChartSpec } | null;
   onCancelEdit?: () => void;
@@ -1055,21 +1437,166 @@ interface ChartStudioPageProps {
   onUpdateChart?: (chartId: string, spec: CustomChartSpec) => Promise<void>;
 }
 
-const CHART_TYPE_OPTIONS: Array<{ key: CustomChartType; label: string; icon: React.ReactNode }> = [
-  { key: 'line', label: 'Line', icon: <TrendingUp className="size-3.5" /> },
-  { key: 'area', label: 'Area', icon: <Layers className="size-3.5" /> },
-  { key: 'bar', label: 'Bar', icon: <BarChart3 className="size-3.5" /> },
-  { key: 'donut', label: 'Donut', icon: <PieChart className="size-3.5" /> },
-  { key: 'funnel', label: 'Funnel', icon: <Filter className="size-3.5" /> },
-  { key: 'retention', label: 'Retention', icon: <Repeat className="size-3.5" /> },
-  { key: 'metric', label: 'KPI', icon: <Check className="size-3.5" /> },
-  { key: 'table', label: 'Table', icon: <Table2 className="size-3.5" /> },
+const CHART_TYPE_OPTIONS: Array<{
+  key: CustomChartType;
+  labelKey: MessageKey;
+  descKey: MessageKey;
+  icon: React.ReactNode;
+}> = [
+  { key: 'line', labelKey: 'studio.chartType.line', descKey: 'studio.chartDesc.line', icon: <TrendingUp className="size-3.5" /> },
+  { key: 'area', labelKey: 'studio.chartType.area', descKey: 'studio.chartDesc.area', icon: <Layers className="size-3.5" /> },
+  { key: 'bar', labelKey: 'studio.chartType.bar', descKey: 'studio.chartDesc.bar', icon: <BarChart3 className="size-3.5" /> },
+  { key: 'donut', labelKey: 'studio.chartType.donut', descKey: 'studio.chartDesc.donut', icon: <PieChart className="size-3.5" /> },
+  { key: 'funnel', labelKey: 'studio.chartType.funnel', descKey: 'studio.chartDesc.funnel', icon: <Filter className="size-3.5" /> },
+  { key: 'retention', labelKey: 'studio.chartType.retention', descKey: 'studio.chartDesc.retention', icon: <Repeat className="size-3.5" /> },
+  { key: 'metric', labelKey: 'studio.chartType.metric', descKey: 'studio.chartDesc.metric', icon: <Hash className="size-3.5" /> },
+  { key: 'table', labelKey: 'studio.chartType.table', descKey: 'studio.chartDesc.table', icon: <Table2 className="size-3.5" /> },
+];
+
+const AGG_LABEL_KEYS: Record<CustomAggKey, MessageKey> = {
+  count: 'studio.agg.count',
+  unique_users: 'studio.agg.unique_users',
+  unique_sessions: 'studio.agg.unique_sessions',
+  events_per_user: 'studio.agg.events_per_user',
+  sum: 'studio.agg.sum',
+  avg: 'studio.agg.avg',
+  p95: 'studio.agg.p95',
+};
+
+const DIM_LABEL_KEYS: Record<CustomBreakdownKey, MessageKey> = {
+  none: 'studio.dim.none',
+  ai_engine: 'studio.dim.ai_engine',
+  channel: 'studio.dim.channel',
+  referrer: 'studio.dim.referrer',
+  utm_source: 'studio.dim.utm_source',
+  utm_medium: 'studio.dim.utm_medium',
+  utm_campaign: 'studio.dim.utm_campaign',
+  path: 'studio.dim.path',
+  origin: 'studio.dim.origin',
+  source: 'studio.dim.source',
+  country: 'studio.dim.country',
+  region: 'studio.dim.region',
+  city: 'studio.dim.city',
+  device: 'studio.dim.device',
+  os: 'studio.dim.os',
+  browser: 'studio.dim.browser',
+  'props.plan': 'studio.dim.props.plan',
+  'props.seats': 'studio.dim.props.seats',
+  'props.llm_model': 'studio.dim.props.llm_model',
+};
+
+const DIM_PLACEHOLDER_HINTS: Partial<Record<Exclude<CustomBreakdownKey, 'none'>, string>> = {
+  country: 'US, CN, DE, JP...',
+  channel: 'ai_search, direct, organic_search...',
+  ai_engine: 'chatgpt, perplexity, claude...',
+  source: 'web, desktop, mobile, server...',
+  browser: 'Chrome, Safari, Electron, Tauri...',
+  os: 'macOS, Windows, iOS, Linux...',
+  path: '/pricing, /docs...',
+  'props.plan': 'pro, enterprise, free...',
+};
+
+interface StudioTemplate {
+  id: string;
+  labelKey: MessageKey;
+  patch: Partial<CustomChartSpec>;
+}
+
+const STUDIO_TEMPLATES: StudioTemplate[] = [
+  {
+    id: 'active_trend',
+    labelKey: 'studio.tpl.active_trend',
+    patch: {
+      chartType: 'line',
+      series: [
+        { id: 's1', event: 'screen_view', agg: 'unique_users' },
+        { id: 's2', event: 'signup_completed', agg: 'unique_users' },
+      ],
+      filters: [],
+      breakdown: 'none',
+      range: '7d',
+      bucket: 'day',
+      cumulative: false,
+    },
+  },
+  {
+    id: 'channel_bar',
+    labelKey: 'studio.tpl.channel_bar',
+    patch: {
+      chartType: 'bar',
+      series: [{ id: 's1', event: 'screen_view', agg: 'count' }],
+      filters: [],
+      breakdown: 'channel',
+      range: '7d',
+      cumulative: false,
+    },
+  },
+  {
+    id: 'country_donut',
+    labelKey: 'studio.tpl.country_donut',
+    patch: {
+      chartType: 'donut',
+      series: [{ id: 's1', event: 'screen_view', agg: 'unique_users' }],
+      filters: [],
+      breakdown: 'country',
+      range: '7d',
+      cumulative: false,
+    },
+  },
+  {
+    id: 'signup_funnel',
+    labelKey: 'studio.tpl.signup_funnel',
+    patch: {
+      chartType: 'funnel',
+      funnelSteps: ['screen_view', 'pricing_viewed', 'signup_completed'],
+      funnelWindow: '7d',
+      funnelOrder: 'loose',
+      filters: [],
+      breakdown: 'none',
+      range: '30d',
+    },
+  },
+  {
+    id: 'revenue_area',
+    labelKey: 'studio.tpl.revenue_area',
+    patch: {
+      chartType: 'area',
+      series: [{ id: 's1', event: '$revenue', agg: 'sum', numericField: 'revenue' }],
+      filters: [],
+      breakdown: 'none',
+      range: '30d',
+      bucket: 'day',
+      cumulative: false,
+    },
+  },
+  {
+    id: 'retention_matrix',
+    labelKey: 'studio.tpl.retention_matrix',
+    patch: {
+      chartType: 'retention',
+      series: [{ id: 's1', event: 'screen_view', agg: 'unique_users' }],
+      retentionPeriod: 'day',
+      retentionReturnEvent: null,
+      filters: [],
+      breakdown: 'none',
+      range: '30d',
+    },
+  },
+];
+
+const QUICK_BREAKDOWNS: Array<{ key: Exclude<CustomBreakdownKey, 'none'>; labelKey: MessageKey }> = [
+  { key: 'country', labelKey: 'studio.quickDim.country' },
+  { key: 'channel', labelKey: 'studio.quickDim.channel' },
+  { key: 'path', labelKey: 'studio.quickDim.path' },
+  { key: 'browser', labelKey: 'studio.quickDim.browser' },
+  { key: 'source', labelKey: 'studio.quickDim.source' },
 ];
 
 export function ChartStudioPage({
   clientId,
   dashboards,
   defaultDashboardId,
+  defaultGroup,
   canWrite = true,
   editingChart,
   onCancelEdit,
@@ -1080,7 +1607,7 @@ export function ChartStudioPage({
   const { options: allEventOptions } = useProjectEvents(clientId, true);
   const { options: stepEventOptions } = useProjectEvents(clientId, false);
   const [title, setTitle] = useState(
-    editingChart?.spec.title ?? 'Custom AI Search & Activation Trend',
+    editingChart?.spec.title ?? t('studio.defaultTitle'),
   );
   const [chartType, setChartType] = useState<CustomChartType>(
     editingChart?.spec.chartType ?? 'line',
@@ -1096,10 +1623,10 @@ export function ChartStudioPage({
     editingChart?.spec.breakdown ?? 'none',
   );
   const [range, setRange] = useState<StudioRangeKey>(editingChart?.spec.range ?? '7d');
-  const [bucket] = useState<StudioBucketKey>(editingChart?.spec.bucket ?? 'day');
+  const [bucket, setBucket] = useState<StudioBucketKey>(editingChart?.spec.bucket ?? 'day');
   const [cumulative, setCumulative] = useState(editingChart?.spec.cumulative ?? false);
   const [funnelSteps, setFunnelSteps] = useState<CustomEventKey[]>(
-    editingChart?.spec.funnelSteps ?? ['screen_view', 'signup_completed', '$revenue'],
+    editingChart?.spec.funnelSteps ?? ['screen_view', 'pricing_viewed', 'signup_completed'],
   );
   const [funnelWindow, setFunnelWindow] = useState<'1h' | '24h' | '7d' | '30d'>(
     editingChart?.spec.funnelWindow ?? '7d',
@@ -1110,30 +1637,62 @@ export function ChartStudioPage({
   const [retentionPeriod, setRetentionPeriod] = useState<'day' | 'week' | 'month'>(
     editingChart?.spec.retentionPeriod ?? 'day',
   );
+  const [retentionReturnEvent, setRetentionReturnEvent] = useState<CustomEventKey | null>(
+    editingChart?.spec.retentionReturnEvent ?? null,
+  );
   const [span, setSpan] = useState<1 | 2>(editingChart?.spec.span ?? 2);
+  const [group, setGroup] = useState<string>(editingChart?.spec.group ?? defaultGroup ?? '');
   const [targetDashboardId, setTargetDashboardId] = useState<string>(
     editingChart?.dashboardId || defaultDashboardId || dashboards[0]?.id || '',
   );
-  const [showConfig, setShowConfig] = useState(true);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(
+    editingChart ? null : 'active_trend',
+  );
   const [showJson, setShowJson] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (!editingChart && defaultGroup !== undefined) {
+      setGroup(defaultGroup);
+    }
+  }, [defaultGroup, editingChart]);
+
+  useEffect(() => {
     if (!editingChart) return;
+    setActiveTemplateId(null);
     setTitle(editingChart.spec.title);
     setChartType(editingChart.spec.chartType);
     setSeries(editingChart.spec.series);
     setFilters(editingChart.spec.filters);
     setBreakdown(editingChart.spec.breakdown);
     setRange(editingChart.spec.range);
+    setBucket(editingChart.spec.bucket);
     setCumulative(editingChart.spec.cumulative);
     setFunnelSteps(editingChart.spec.funnelSteps);
     setFunnelWindow(editingChart.spec.funnelWindow);
     setFunnelOrder(editingChart.spec.funnelOrder);
     setRetentionPeriod(editingChart.spec.retentionPeriod);
+    setRetentionReturnEvent(editingChart.spec.retentionReturnEvent ?? null);
     setSpan(editingChart.spec.span);
+    setGroup(editingChart.spec.group ?? '');
     setTargetDashboardId(editingChart.dashboardId);
   }, [editingChart]);
+
+  const existingDashboardGroups = useMemo(() => {
+    const destId = editingChart?.dashboardId || targetDashboardId || dashboards[0]?.id;
+    const dash = dashboards.find((d) => d.id === destId);
+    if (!dash) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const c of dash.charts) {
+      const g = chartRecordToSpec(c).group;
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        list.push(g);
+      }
+    }
+    return list;
+  }, [dashboards, targetDashboardId, editingChart]);
 
   useEffect(() => {
     if (editingChart) return;
@@ -1143,28 +1702,69 @@ export function ChartStudioPage({
     }
   }, [dashboards, targetDashboardId, editingChart]);
 
+  const isTrendType = chartType === 'line' || chartType === 'area' || chartType === 'composition';
+  const isBreakdownType = chartType === 'bar' || chartType === 'donut' || chartType === 'table';
+  const supportsBreakdown = isTrendType || isBreakdownType;
+
+  // Automatically select a meaningful default breakdown when switching to bar/donut/table
+  // so users immediately see a useful chart instead of an ambiguous flat single bar.
+  const handleSelectChartType = (nextType: CustomChartType) => {
+    setActiveTemplateId(null);
+    setChartType(nextType);
+    if ((nextType === 'bar' || nextType === 'donut' || nextType === 'table') && breakdown === 'none') {
+      setBreakdown('country');
+    }
+    if ((nextType === 'funnel' || nextType === 'retention' || nextType === 'metric') && breakdown !== 'none') {
+      setBreakdown('none');
+    }
+  };
+
+  const applyTemplate = (tpl: StudioTemplate) => {
+    const p = tpl.patch;
+    setActiveTemplateId(tpl.id);
+    setTitle(t(tpl.labelKey));
+    if (p.chartType) setChartType(p.chartType);
+    if (p.series) setSeries(p.series);
+    if (p.filters) setFilters(p.filters);
+    if (p.breakdown !== undefined) setBreakdown(p.breakdown);
+    if (p.range) setRange(p.range);
+    if (p.bucket) setBucket(p.bucket);
+    if (p.cumulative !== undefined) setCumulative(p.cumulative);
+    if (p.funnelSteps) setFunnelSteps(p.funnelSteps);
+    if (p.funnelWindow) setFunnelWindow(p.funnelWindow);
+    if (p.funnelOrder) setFunnelOrder(p.funnelOrder);
+    if (p.retentionPeriod) setRetentionPeriod(p.retentionPeriod);
+    if (p.retentionReturnEvent !== undefined) setRetentionReturnEvent(p.retentionReturnEvent);
+  };
+
   const spec = useMemo<CustomChartSpec>(
     () => ({
       id: 'preview',
-      title: title.trim() || 'Untitled Chart',
+      title: title.trim() || t('studio.untitled'),
       chartType,
-      series,
+      series: isBreakdownType || chartType === 'metric' || chartType === 'retention' ? series.slice(0, 1) : series,
       filters,
-      breakdown,
+      breakdown: supportsBreakdown ? breakdown : 'none',
       range,
       bucket,
-      cumulative,
+      cumulative: isTrendType ? cumulative : false,
       comparePrevious: true,
       funnelSteps,
       funnelWindow,
       funnelOrder,
       retentionPeriod,
+      retentionReturnEvent,
       span,
+      group: group.trim() || undefined,
     }),
     [
       title,
+      t,
       chartType,
       series,
+      isBreakdownType,
+      supportsBreakdown,
+      isTrendType,
       filters,
       breakdown,
       range,
@@ -1174,7 +1774,9 @@ export function ChartStudioPage({
       funnelWindow,
       funnelOrder,
       retentionPeriod,
+      retentionReturnEvent,
       span,
+      group,
     ],
   );
 
@@ -1195,6 +1797,7 @@ export function ChartStudioPage({
 
   const addSeries = () => {
     if (series.length >= 4) return;
+    setActiveTemplateId(null);
     setSeries((prev) => [
       ...prev,
       { id: `s${Date.now()}`, event: '$revenue', agg: 'count' },
@@ -1202,32 +1805,118 @@ export function ChartStudioPage({
   };
 
   const updateSeries = (id: string, patch: Partial<StudioSeriesItem>) => {
+    setActiveTemplateId(null);
     setSeries((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   };
 
   const addFilter = () => {
+    setActiveTemplateId(null);
     setFilters((prev) => [
       ...prev,
-      { id: `f${Date.now()}`, field: 'props.plan', op: 'eq', value: 'pro' },
+      { id: `f${Date.now()}`, field: 'country', op: 'eq', value: '' },
     ]);
   };
 
   const updateFilter = (id: string, patch: Partial<StudioFilterRule>) => {
+    setActiveTemplateId(null);
     setFilters((prev) => prev.map((f) => (f.id === id ? { ...f, ...patch } : f)));
   };
 
+  const aggLabel = useCallback((id: CustomAggKey) => t(AGG_LABEL_KEYS[id]), [t]);
+
+  const dimLabel = useCallback((id: CustomBreakdownKey) => t(DIM_LABEL_KEYS[id]), [t]);
+
+  const rangeLabelMap: Record<StudioRangeKey, string> = {
+    '24h': t('range.24h'),
+    '7d': t('range.7d'),
+    '30d': t('range.30d'),
+    '90d': t('range.90d'),
+  };
+
+  // Human-readable plain-language summary of the active query so users immediately verify intent.
+  const naturalSummary = useMemo(() => {
+    const rLabel = rangeLabelMap[range];
+    if (chartType === 'funnel') {
+      return t('studio.summary.funnel', {
+        range: rLabel,
+        steps: funnelSteps.join(' → '),
+        window: funnelWindow,
+      });
+    }
+    if (chartType === 'retention') {
+      const startEv = series[0]?.event ?? 'screen_view';
+      const retEv = retentionReturnEvent ?? startEv;
+      const pLabel =
+        retentionPeriod === 'day'
+          ? t('studio.period.day')
+          : retentionPeriod === 'week'
+            ? t('studio.period.week')
+            : t('studio.period.month');
+      return t('studio.summary.retention', {
+        range: rLabel,
+        start: startEv,
+        ret: retEv,
+        period: pLabel,
+      });
+    }
+    const shownSeries = isBreakdownType || chartType === 'metric' ? series.slice(0, 1) : series;
+    const metricText = shownSeries
+      .map((s) => t('studio.summary.metricItem', { event: s.event, agg: aggLabel(s.agg) }))
+      .join(t('studio.summary.andJoin'));
+    const bdText =
+      supportsBreakdown && breakdown !== 'none'
+        ? t('studio.summary.groupedBy', { dim: dimLabel(breakdown) })
+        : '';
+    const filterText =
+      filters.length > 0 ? t('studio.summary.filtersCount', { count: filters.length }) : '';
+    return `${rLabel} · ${metricText}${bdText}${filterText}`;
+  }, [
+    range,
+    chartType,
+    funnelSteps,
+    funnelWindow,
+    series,
+    retentionReturnEvent,
+    retentionPeriod,
+    isBreakdownType,
+    supportsBreakdown,
+    breakdown,
+    filters.length,
+    t,
+    aggLabel,
+    dimLabel,
+  ]);
+
+  const displayedSeries = isBreakdownType || chartType === 'metric' ? series.slice(0, 1) : series;
+  const dimensionOptions = useMemo(
+    () => [
+      {
+        value: 'none',
+        label: isBreakdownType ? t('studio.dim.eventNameDefault') : t('studio.dim.none'),
+      },
+      ...DIMENSION_GROUPS.flatMap((g) =>
+        g.items.map((dim) => ({
+          value: dim.id,
+          label: dimLabel(dim.id),
+        })),
+      ),
+    ],
+    [isBreakdownType, t, dimLabel],
+  );
+
   return (
     <div className="min-h-full">
-      {/* OpenPanel Report Editor Sticky Header: Editable Title + Save + Unified Pill Toolbar */}
-      <PageStickyHeader className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Clean Single-Row Sticky Header */}
+      <PageStickyHeader className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <SidebarToggle />
-            <div className="w-full max-w-md">
+            <div className="w-full max-w-xs">
               <Input
+                size="xs"
                 value={title}
                 onChange={setTitle}
-                placeholder="Untitled report..."
+                placeholder={t('studio.titlePlaceholder')}
               />
             </div>
             <AnimatedBadge status="success" size="sm" showIcon={false}>
@@ -1236,250 +1925,482 @@ export function ChartStudioPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!editingChart && (
+            <Tabs
+              value={range}
+              onValueChange={(v) => setRange(v as StudioRangeKey)}
+              variant="segment"
+              className="shrink-0"
+            >
+              <TabsList className="overflow-visible">
+                <TabsTrigger value="24h" className="px-2.5">{t('range.24h')}</TabsTrigger>
+                <TabsTrigger value="7d" className="px-2.5">{t('range.7d')}</TabsTrigger>
+                <TabsTrigger value="30d" className="px-2.5">{t('range.30d')}</TabsTrigger>
+                <TabsTrigger value="90d" className="px-2.5">{t('range.90d')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+
+            {!editingChart && dashboards.length > 0 && (
               <BeSelect
                 value={targetDashboardId}
                 onValueChange={setTargetDashboardId}
-                className="w-48"
+                className="w-36"
+                triggerClassName="h-8 text-xs"
                 options={dashboards.map((d) => ({
                   value: d.id,
-                  label: `Dashboard: ${d.name}`,
+                  label: d.name,
                 }))}
-                placeholder="Select dashboard"
+                placeholder={t('studio.selectDashboard')}
               />
             )}
-            <BeSelect
-              value={String(span)}
-              onValueChange={(v) => setSpan(v === '2' ? 2 : 1)}
-              className="w-32"
-              options={[
-                { value: '2', label: 'Full Width' },
-                { value: '1', label: 'Half Width' },
-              ]}
-            />
-            <Button size="sm" variant="outline" onClick={() => setShowJson((v) => !v)}>
-              <Code2 className="size-3.5" />
-              JSON
-            </Button>
+
             {canWrite && (
               <Button
                 size="sm"
                 variant="primary"
+                className="h-8 text-xs"
                 disabled={saving || dashboards.length === 0}
                 onClick={handleSave}
               >
-                <Plus className="size-3.5" />
-                {saving ? t('common.saving') : editingChart ? t('studio.updateChart') : t('studio.saveToDashboard')}
+                <Check className="size-3.5" />
+                {saving
+                  ? t('common.saving')
+                  : editingChart
+                    ? t('studio.updateChart')
+                    : t('studio.saveToDashboard')}
               </Button>
             )}
             {editingChart && onCancelEdit && (
-              <Button size="sm" variant="ghost" onClick={onCancelEdit}>
+              <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={onCancelEdit}>
                 {t('common.cancel')}
               </Button>
             )}
           </div>
         </div>
 
-        {/* Row 2: Query Summary Pill (left) + Unified Chart Type & Range Toolbar (right) */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setShowConfig((v) => !v)}
-          >
-            <SlidersHorizontal className="size-3.5 text-blue-400" />
-            <span>
-              {chartType === 'funnel'
-                ? `${funnelSteps.length} steps (${funnelOrder})`
-                : `${series.length} series`}
-              {' · '}
-              {filters.length} filters
-              {' · '}
-              breakdown: <span className="font-mono">{breakdown}</span>
-            </span>
-            {showConfig ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-          </Button>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Tabs
-              value={chartType}
-              onValueChange={(v) => setChartType(v as CustomChartType)}
-              variant="segment"
-            >
-              <TabsList>
-                {CHART_TYPE_OPTIONS.map((opt) => (
-                  <TabsTrigger key={opt.key} value={opt.key} className="gap-1.5 px-2 text-xs">
-                    {opt.icon}
-                    <span className="hidden sm:inline">{opt.label}</span>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-
-            <BeSelect
-              value={range}
-              onValueChange={(v) => setRange(v as StudioRangeKey)}
-              className="w-24"
-              triggerClassName="font-mono"
-              options={[
-                { value: '24h', label: t('range.24h') },
-                { value: '7d', label: t('range.7d') },
-                { value: '30d', label: t('range.30d') },
-                { value: '90d', label: t('range.90d') },
-              ]}
-            />
-          </div>
+        {/* One-Click Quick-Start Presets */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-medium text-muted-foreground">
+            <Sparkles className="size-3 text-blue-400" />
+            {t('studio.quickStart')}
+          </span>
+          {STUDIO_TEMPLATES.map((tpl) => {
+            const active = activeTemplateId === tpl.id;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => applyTemplate(tpl)}
+                className={cn(
+                  'cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors',
+                  active
+                    ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
+                    : 'border-border/70 bg-muted/20 text-muted-foreground hover:border-border hover:text-foreground',
+                )}
+              >
+                {t(tpl.labelKey)}
+              </button>
+            );
+          })}
         </div>
       </PageStickyHeader>
 
-      <div className="space-y-4 p-4">
-        {/* Collapsible Horizontal Query Configuration Strip */}
-        <Collapsible open={showConfig} onOpenChange={setShowConfig}>
-          <CollapsibleContent className={showConfig ? 'overflow-visible' : undefined}>
-          <div className="grid gap-4 rounded-md border border-border/80 bg-card p-4 text-xs lg:grid-cols-3">
-            {/* Column 1: Series or Funnel Steps */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-foreground">
-                  {chartType === 'funnel' ? t('funnels.stepsTitle', { count: funnelSteps.length }) : t('studio.eventSeries')}
-                </span>
-                {chartType === 'funnel' ? (
-                  funnelSteps.length < 6 && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => setFunnelSteps((p) => [...p, 'feature_used'])}
-                    >
-                      + Step
-                    </Button>
-                  )
-                ) : (
-                  <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={addSeries}>
-                    + Series
-                  </Button>
-                )}
-              </div>
+      {/* Split Guided Workspace: Left Step-by-Step Builder + Right Sticky Live Preview */}
+      <div className="grid items-start gap-4 p-4 lg:grid-cols-[360px_minmax(0,1fr)]">
+        {/* LEFT: Guided Stepped Query Builder */}
+        <div className="space-y-3 rounded-lg border border-border/80 bg-card p-3.5 text-xs">
+          {/* Step 1: Chart Visualization Type */}
+          <section className="space-y-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex size-4 items-center justify-center rounded-full bg-blue-500/15 font-mono text-[10px] font-semibold text-blue-400">
+                1
+              </span>
+              <span className="font-semibold text-foreground">
+                {t('studio.step.chartType')}
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {CHART_TYPE_OPTIONS.map((opt) => {
+                const selected = chartType === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    title={t(opt.descKey)}
+                    onClick={() => handleSelectChartType(opt.key)}
+                    className={cn(
+                      'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-md border px-1.5 py-2 text-[11px] font-medium transition-colors',
+                      selected
+                        ? 'border-blue-500/60 bg-blue-500/12 text-foreground shadow-xs'
+                        : 'border-border/60 bg-muted/15 text-muted-foreground hover:border-border hover:bg-muted/35 hover:text-foreground',
+                    )}
+                  >
+                    <span className={selected ? 'text-blue-400' : 'text-muted-foreground'}>
+                      {opt.icon}
+                    </span>
+                    <span className="truncate">{t(opt.labelKey)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
 
-              {chartType === 'funnel' ? (
-                <div className="space-y-1.5">
-                  {funnelSteps.map((step, idx) => (
-                    <div key={idx} className="flex items-center gap-1.5">
-                      <span className="w-5 font-mono text-[10px] text-muted-foreground">#{idx + 1}</span>
-                      <BeSelect
-                        value={step}
-                        onValueChange={(v) =>
-                          setFunnelSteps((prev) =>
-                            prev.map((cur, i) => (i === idx ? (v as CustomEventKey) : cur)),
-                          )
-                        }
-                        className="flex-1"
-                        triggerClassName="h-7 text-xs"
-                        options={stepEventOptions}
-                      />
-                      {funnelSteps.length > 2 && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 w-7 p-0 text-muted-foreground"
-                          onClick={() => setFunnelSteps((p) => p.filter((_, i) => i !== idx))}
-                        >
-                          <X className="size-3.5" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+          <div className="border-t border-border/60" />
+
+          {/* Step 2: What to Measure (Adapts cleanly to Trend / Breakdown / Funnel / Retention / KPI) */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-4 items-center justify-center rounded-full bg-blue-500/15 font-mono text-[10px] font-semibold text-blue-400">
+                  2
+                </span>
+                <span className="font-semibold text-foreground">
+                  {chartType === 'funnel'
+                    ? t('studio.step.funnelSteps')
+                    : chartType === 'retention'
+                      ? t('studio.step.cohortEvents')
+                      : t('studio.step.metric')}
+                </span>
+              </div>
+              {chartType === 'funnel' && funnelSteps.length < 6 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-[11px] text-blue-400"
+                  onClick={() => {
+                    setActiveTemplateId(null);
+                    setFunnelSteps((p) => [...p, 'signup_completed']);
+                  }}
+                >
+                  <Plus className="size-3" />
+                  {t('studio.addStep')}
+                </Button>
+              )}
+              {isTrendType && series.length < 4 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-[11px] text-blue-400"
+                  onClick={addSeries}
+                >
+                  <Plus className="size-3" />
+                  {t('studio.addMetric')}
+                </Button>
+              )}
+            </div>
+
+            {chartType === 'funnel' ? (
+              <div className="space-y-2">
+                {funnelSteps.map((step, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/20 p-2"
+                  >
+                    <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-muted font-mono text-[10px] font-semibold text-foreground">
+                      {idx + 1}
+                    </span>
+                    <BeSelect
+                      value={step}
+                      onValueChange={(v) => {
+                        setActiveTemplateId(null);
+                        setFunnelSteps((prev) =>
+                          prev.map((cur, i) => (i === idx ? (v as CustomEventKey) : cur)),
+                        );
+                      }}
+                      className="min-w-0 flex-1"
+                      triggerClassName="h-7 text-xs"
+                      options={stepEventOptions}
+                    />
+                    {funnelSteps.length > 2 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 w-7 shrink-0 p-0 text-muted-foreground"
+                        onClick={() => {
+                          setActiveTemplateId(null);
+                          setFunnelSteps((p) => p.filter((_, i) => i !== idx));
+                        }}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-muted-foreground">
+                      {t('studio.conversionWindow')}
+                    </span>
                     <BeSelect
                       value={funnelWindow}
                       onValueChange={(v) => setFunnelWindow(v as CustomChartSpec['funnelWindow'])}
                       triggerClassName="h-7 text-xs"
                       options={[
-                        { value: '1h', label: 'Window: 1h' },
-                        { value: '24h', label: 'Window: 24h' },
-                        { value: '7d', label: 'Window: 7d' },
-                        { value: '30d', label: 'Window: 30d' },
+                        { value: '1h', label: t('studio.window.1h') },
+                        { value: '24h', label: t('studio.window.24h') },
+                        { value: '7d', label: t('studio.window.7d') },
+                        { value: '30d', label: t('studio.window.30d') },
                       ]}
                     />
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-muted-foreground">
+                      {t('studio.stepOrder')}
+                    </span>
                     <BeSelect
                       value={funnelOrder}
                       onValueChange={(v) => setFunnelOrder(v as 'loose' | 'strict')}
                       triggerClassName="h-7 text-xs"
                       options={[
-                        { value: 'loose', label: 'Loose Order' },
-                        { value: 'strict', label: 'Strict Order' },
+                        { value: 'loose', label: t('studio.order.loose') },
+                        { value: 'strict', label: t('studio.order.strict') },
                       ]}
                     />
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {series.map((s) => (
-                    <div key={s.id} className="flex flex-wrap items-center gap-1.5 rounded border border-border/70 bg-muted/20 p-1.5">
+              </div>
+            ) : chartType === 'retention' ? (
+              <div className="space-y-2.5 rounded-md border border-border/70 bg-muted/15 p-2.5">
+                <div className="space-y-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('studio.retentionEntry')}
+                  </span>
+                  <BeSelect
+                    value={series[0]?.event ?? 'screen_view'}
+                    onValueChange={(v) => {
+                      const first = series[0];
+                      if (first) updateSeries(first.id, { event: v as CustomEventKey });
+                    }}
+                    className="w-full"
+                    triggerClassName="h-8 text-xs"
+                    options={stepEventOptions}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('studio.retentionReturn')}
+                  </span>
+                  <BeSelect
+                    value={retentionReturnEvent ?? '__same__'}
+                    onValueChange={(v) => {
+                      setActiveTemplateId(null);
+                      setRetentionReturnEvent(v === '__same__' ? null : (v as CustomEventKey));
+                    }}
+                    className="w-full"
+                    triggerClassName="h-8 text-xs"
+                    options={[
+                      {
+                        value: '__same__',
+                        label: t('studio.retentionSameAsEntry'),
+                      },
+                      ...stepEventOptions,
+                    ]}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('studio.retentionGranularity')}
+                  </span>
+                  <Tabs
+                    value={retentionPeriod}
+                    onValueChange={(v) => setRetentionPeriod(v as 'day' | 'week' | 'month')}
+                    variant="segment"
+                  >
+                    <TabsList className="w-full">
+                      <TabsTrigger value="day" className="flex-1">
+                        {t('studio.period.day')}
+                      </TabsTrigger>
+                      <TabsTrigger value="week" className="flex-1">
+                        {t('studio.period.week')}
+                      </TabsTrigger>
+                      <TabsTrigger value="month" className="flex-1">
+                        {t('studio.period.month')}
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {displayedSeries.map((s, idx) => {
+                  const needsNumeric = ['sum', 'avg', 'min', 'max', 'p95'].includes(s.agg);
+                  const badgeLetter = String.fromCharCode(65 + idx);
+                  const dotColor = MONO_STEEL_PALETTE[idx % MONO_STEEL_PALETTE.length];
+                  return (
+                    <div
+                      key={s.id}
+                      className="space-y-1.5 rounded-md border border-border/70 bg-muted/15 p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                          <span
+                            className="inline-block size-2 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                          {isTrendType
+                            ? t('studio.metricLabel', { letter: badgeLetter })
+                            : t('studio.eventAndCalc')}
+                        </span>
+                        {isTrendType && displayedSeries.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveTemplateId(null);
+                              setSeries((p) => p.filter((x) => x.id !== s.id));
+                            }}
+                            className="cursor-pointer text-muted-foreground hover:text-foreground"
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        )}
+                      </div>
+
                       <BeSelect
                         value={s.event}
                         onValueChange={(v) => updateSeries(s.id, { event: v as CustomEventKey })}
-                        className="min-w-28 flex-1"
-                        triggerClassName="h-7 text-xs"
+                        className="w-full"
+                        triggerClassName="h-8 text-xs"
                         options={allEventOptions}
                       />
-                      <BeSelect
-                        value={s.agg}
-                        onValueChange={(v) => updateSeries(s.id, { agg: v as CustomAggKey })}
-                        className="w-32"
-                        triggerClassName="h-7 text-xs"
-                        options={STUDIO_AGGS.map((a) => ({
-                          value: a.id,
-                          label: a.label,
-                        }))}
-                      />
-                      {['sum', 'avg', 'min', 'max', 'p95'].includes(s.agg) && (
+
+                      <div className={cn('grid gap-1.5', needsNumeric ? 'grid-cols-2' : 'grid-cols-1')}>
                         <BeSelect
-                          value={s.numericField ?? 'revenue'}
+                          value={s.agg}
                           onValueChange={(v) =>
-                            updateSeries(s.id, { numericField: v as NumericFieldKey })
+                            updateSeries(s.id, {
+                              agg: v as CustomAggKey,
+                              numericField: ['sum', 'avg', 'p95'].includes(v)
+                                ? (s.numericField ?? 'revenue')
+                                : s.numericField,
+                            })
                           }
-                          className="w-28"
+                          className="w-full"
                           triggerClassName="h-7 text-xs"
-                          options={NUMERIC_FIELDS.map((nf) => ({
-                            value: nf.id,
-                            label: nf.label,
+                          options={STUDIO_AGGS.map((a) => ({
+                            value: a.id,
+                            label: aggLabel(a.id),
                           }))}
                         />
-                      )}
-                      {series.length > 1 && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 w-7 p-0 text-muted-foreground"
-                          onClick={() => setSeries((p) => p.filter((x) => x.id !== s.id))}
-                        >
-                          <X className="size-3.5" />
-                        </Button>
-                      )}
+                        {needsNumeric && (
+                          <BeSelect
+                            value={s.numericField ?? 'revenue'}
+                            onValueChange={(v) =>
+                              updateSeries(s.id, { numericField: v as NumericFieldKey })
+                            }
+                            className="w-full"
+                            triggerClassName="h-7 text-xs"
+                            options={NUMERIC_FIELDS.map((nf) => ({
+                              value: nf.id,
+                              label: nf.label,
+                            }))}
+                          />
+                        )}
+                      </div>
                     </div>
-                  ))}
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Step 3: Breakdown Dimension (Only for charts that actually support grouping) */}
+          {supportsBreakdown && (
+            <>
+              <div className="border-t border-border/60" />
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex size-4 items-center justify-center rounded-full bg-blue-500/15 font-mono text-[10px] font-semibold text-blue-400">
+                      3
+                    </span>
+                    <span className="font-semibold text-foreground">
+                      {t('studio.step.groupBy')}
+                    </span>
+                  </div>
+                  {breakdown !== 'none' && isTrendType && (
+                    <button
+                      type="button"
+                      onClick={() => setBreakdown('none')}
+                      className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      {t('studio.clear')}
+                    </button>
+                  )}
                 </div>
-              )}
+
+                <BeSelect
+                  value={breakdown}
+                  onValueChange={(v) => {
+                    setActiveTemplateId(null);
+                    setBreakdown(v as CustomBreakdownKey);
+                  }}
+                  className="w-full"
+                  triggerClassName="h-8 text-xs"
+                  options={dimensionOptions}
+                />
+
+                <div className="flex flex-wrap gap-1">
+                  {QUICK_BREAKDOWNS.map((qb) => {
+                    const active = breakdown === qb.key;
+                    return (
+                      <button
+                        key={qb.key}
+                        type="button"
+                        onClick={() => {
+                          setActiveTemplateId(null);
+                          setBreakdown(active && isTrendType ? 'none' : qb.key);
+                        }}
+                        className={cn(
+                          'cursor-pointer rounded border px-2 py-0.5 text-[10px] transition-colors',
+                          active
+                            ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
+                            : 'border-border/60 bg-muted/15 text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {t(qb.labelKey)}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          )}
+
+          <div className="border-t border-border/60" />
+
+          {/* Step 4: Filters */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-4 items-center justify-center rounded-full bg-blue-500/15 font-mono text-[10px] font-semibold text-blue-400">
+                  {supportsBreakdown ? '4' : '3'}
+                </span>
+                <span className="font-semibold text-foreground">
+                  {t('studio.filters', { count: filters.length })}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[11px] text-blue-400"
+                onClick={addFilter}
+              >
+                <Plus className="size-3" />
+                {t('studio.addFilter')}
+              </Button>
             </div>
 
-            {/* Column 2: Filters */}
-            <div className="space-y-2 border-border/60 lg:border-l lg:pl-4">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-foreground">Filters ({filters.length})</span>
-                <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={addFilter}>
-                  + Filter
-                </Button>
+            {filters.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border/70 px-3 py-2.5 text-[11px] text-muted-foreground">
+                {t('studio.noFiltersHint')}
               </div>
-              {filters.length === 0 ? (
-                <div className="rounded border border-dashed border-border py-5 text-center text-[11px] text-muted-foreground">
-                  No filters applied · Click &ldquo;+ Filter&rdquo; to slice by any column or{' '}
-                  <code className="font-mono">props.*</code>
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {filters.map((f) => (
-                    <div key={f.id} className="grid grid-cols-[1fr_68px_1fr_28px] items-center gap-1">
+            ) : (
+              <div className="space-y-2">
+                {filters.map((f) => (
+                  <div
+                    key={f.id}
+                    className="space-y-1.5 rounded-md border border-border/70 bg-muted/15 p-2"
+                  >
+                    <div className="flex items-center gap-1.5">
                       <BeSelect
                         value={f.field}
                         onValueChange={(v) =>
@@ -1487,117 +2408,192 @@ export function ChartStudioPage({
                             field: v as Exclude<CustomBreakdownKey, 'none'>,
                           })
                         }
-                        triggerClassName="h-7 px-1.5 text-[11px]"
+                        className="min-w-0 flex-1"
+                        triggerClassName="h-7 text-[11px]"
                         options={DIMENSION_GROUPS.flatMap((g) => g.items).map((dim) => ({
                           value: dim.id,
-                          label: dim.label,
+                          label: dimLabel(dim.id),
                         }))}
                       />
                       <BeSelect
                         value={f.op}
                         onValueChange={(v) => updateFilter(f.id, { op: v as FilterOpKey })}
-                        triggerClassName="h-7 px-1.5 text-[11px]"
+                        className="w-24 shrink-0"
+                        triggerClassName="h-7 text-[11px]"
                         options={[
-                          { value: 'eq', label: '=' },
-                          { value: 'neq', label: '!=' },
-                          { value: 'contains', label: '~' },
-                          { value: 'gte', label: '>=' },
-                          { value: 'lte', label: '<=' },
-                          { value: 'is_set', label: 'set' },
+                          { value: 'eq', label: t('studio.op.eq') },
+                          { value: 'neq', label: t('studio.op.neq') },
+                          { value: 'contains', label: t('studio.op.contains') },
+                          { value: 'gte', label: t('studio.op.gte') },
+                          { value: 'lte', label: t('studio.op.lte') },
+                          { value: 'is_set', label: t('studio.op.is_set') },
                         ]}
-                      />
-                      <Input
-                        size="xs"
-                        value={f.value}
-                        onChange={(v) => updateFilter(f.id, { value: v })}
-                        placeholder="value"
                       />
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="h-7 w-7 p-0 text-muted-foreground"
+                        className="h-7 w-7 shrink-0 p-0 text-muted-foreground"
                         onClick={() => setFilters((p) => p.filter((x) => x.id !== f.id))}
                       >
-                        <X className="size-3" />
+                        <X className="size-3.5" />
                       </Button>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Column 3: Breakdown & Display Options */}
-            <div className="space-y-3 border-border/60 lg:border-l lg:pl-4">
-              <div>
-                <label className="mb-1 block font-semibold text-foreground">Breakdown Dimension</label>
-                <BeSelect
-                  value={breakdown}
-                  onValueChange={(v) => setBreakdown(v as CustomBreakdownKey)}
-                  className="w-full"
-                  options={[
-                    { value: 'none', label: 'None' },
-                    ...DIMENSION_GROUPS.flatMap((g) =>
-                      g.items.map((dim) => ({
-                        value: dim.id,
-                        label: `${g.group} · ${dim.label}`,
-                      })),
-                    ),
-                  ]}
-                />
+                    {f.op !== 'is_set' && (
+                      <Input
+                        size="xs"
+                        value={f.value}
+                        onChange={(v) => updateFilter(f.id, { value: v })}
+                        placeholder={
+                          DIM_PLACEHOLDER_HINTS[f.field] ?? t('studio.filterValuePlaceholder')
+                        }
+                      />
+                    )}
+                  </div>
+                ))}
               </div>
+            )}
+          </section>
 
-              {chartType === 'retention' ? (
-                <div>
-                  <label className="mb-1 block font-semibold text-foreground">Cohort Period</label>
+          <div className="border-t border-border/60" />
+
+          {/* Display & Layout Options */}
+          <section className="space-y-2.5">
+            {isTrendType && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('studio.timeBucket')}
+                  </span>
                   <Tabs
-                    value={retentionPeriod}
-                    onValueChange={(v) => setRetentionPeriod(v as 'day' | 'week' | 'month')}
+                    value={range === '24h' ? 'hour' : bucket}
+                    onValueChange={(v) => setBucket(v as StudioBucketKey)}
                     variant="segment"
                   >
                     <TabsList>
-                      <TabsTrigger value="day">Day</TabsTrigger>
-                      <TabsTrigger value="week">Week</TabsTrigger>
-                      <TabsTrigger value="month">Month</TabsTrigger>
+                      <TabsTrigger value="hour" className="px-2 text-[11px]">
+                        {t('studio.bucket.hour')}
+                      </TabsTrigger>
+                      <TabsTrigger value="day" className="px-2 text-[11px]">
+                        {t('studio.bucket.day')}
+                      </TabsTrigger>
+                      <TabsTrigger value="week" className="px-2 text-[11px]">
+                        {t('studio.bucket.week')}
+                      </TabsTrigger>
                     </TabsList>
                   </Tabs>
                 </div>
-              ) : (
-                <div className="flex items-center justify-between rounded-md border border-border/70 px-3 py-2">
-                  <span className="text-muted-foreground">Cumulative running total</span>
-                  <Switch checked={cumulative} onCheckedChange={setCumulative} ariaLabel="Cumulative" />
+
+                <div className="flex items-center justify-between rounded-md border border-border/60 px-2.5 py-1.5">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('studio.cumulativeTotal')}
+                  </span>
+                  <Switch checked={cumulative} onCheckedChange={setCumulative} ariaLabel={t('studio.cumulativeTotal')} />
+                </div>
+              </>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                  <Folder className="size-3 text-blue-400" />
+                  {t('studio.dashboardGroup')}
+                </span>
+                {group.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setGroup('')}
+                    className="cursor-pointer text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    {t('studio.clear')}
+                  </button>
+                )}
+              </div>
+              <Input
+                size="xs"
+                value={group}
+                onChange={setGroup}
+                placeholder={t('studio.dashboardGroupPlaceholder')}
+              />
+              {existingDashboardGroups.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {existingDashboardGroups.map((gName) => {
+                    const active = group.trim() === gName;
+                    return (
+                      <button
+                        key={gName}
+                        type="button"
+                        onClick={() => setGroup(active ? '' : gName)}
+                        className={cn(
+                          'cursor-pointer rounded border px-2 py-0.5 text-[10px] transition-colors',
+                          active
+                            ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
+                            : 'border-border/60 bg-muted/15 text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {gName}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
-          </div>
-          </CollapsibleContent>
-        </Collapsible>
 
-        {/* Full-Width 100% Report Visualization Canvas */}
-        <OpWidget>
-          <OpWidgetHead
-            title={spec.title}
-            subtitle={`${chartType} · ${range} · breakdown=${breakdown}`}
-          />
-          <OpWidgetBody className="p-4">
-            <LiveChartRenderer clientId={clientId} spec={spec} debounceMs={250} />
-          </OpWidgetBody>
-        </OpWidget>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-muted-foreground">
+                {t('studio.cardWidth')}
+              </span>
+              <Tabs
+                value={String(span)}
+                onValueChange={(v) => setSpan(v === '2' ? 2 : 1)}
+                variant="segment"
+              >
+                <TabsList>
+                  <TabsTrigger value="2" className="px-2 text-[11px]">
+                    {t('studio.widthFull')}
+                  </TabsTrigger>
+                  <TabsTrigger value="1" className="px-2 text-[11px]">
+                    {t('studio.widthHalf')}
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
 
-        {showJson && (
+            <button
+              type="button"
+              onClick={() => setShowJson((v) => !v)}
+              className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <Code2 className="size-3.5" />
+              {showJson ? t('studio.hideJson') : t('studio.inspectJson')}
+            </button>
+          </section>
+        </div>
+
+        {/* RIGHT: Sticky Real-Time Visualization Canvas */}
+        <div className="min-w-0 space-y-4 lg:sticky lg:top-24">
           <OpWidget>
-            <OpWidgetHead
-              title="Portable QuerySpec AST"
-              subtitle="Identical JSON executed across SQLite, PostgreSQL, and ClickHouse"
-            />
-            <OpWidgetBody>
-              <CodeBlock
-                code={JSON.stringify(spec, null, 2)}
-                language="json"
-                filename="query-spec.json"
-              />
+            <OpWidgetHead title={spec.title} subtitle={naturalSummary} />
+            <OpWidgetBody className="min-h-[360px] p-5">
+              <LiveChartRenderer clientId={clientId} spec={spec} debounceMs={220} />
             </OpWidgetBody>
           </OpWidget>
-        )}
+
+          {showJson && (
+            <OpWidget>
+              <OpWidgetHead
+                title={t('studio.jsonTitle')}
+                subtitle={t('studio.jsonSubtitle')}
+              />
+              <OpWidgetBody>
+                <CodeBlock
+                  code={JSON.stringify(spec, null, 2)}
+                  language="json"
+                  filename="query-spec.json"
+                />
+              </OpWidgetBody>
+            </OpWidget>
+          )}
+        </div>
       </div>
     </div>
   );

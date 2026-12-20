@@ -155,6 +155,23 @@ function OpenAiGlyph({ size = 15 }: { size?: number }) {
   );
 }
 
+function isNonPublicFaviconHost(host: string): boolean {
+  // Skip external favicon lookups for local/synthetic domains and reverse-DNS app bundle IDs
+  // (e.g. `com.trackdock.desktop`), avoiding noisy 404 network errors on App/Backend projects.
+  if (
+    /\.(local|localhost|test|example|invalid|internal|demo)$/i.test(host) ||
+    host === 'localhost' ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host)
+  ) {
+    return true;
+  }
+  const parts = host.split('.');
+  if (parts.length >= 3 && /^(com|org|net|io|app|dev|me|co|cn|jp|de)$/i.test(parts[0])) {
+    return true;
+  }
+  return false;
+}
+
 export function SiteFavicon({
   domain,
   fallback,
@@ -164,7 +181,8 @@ export function SiteFavicon({
   fallback?: ReactNode;
   size?: number;
 }) {
-  const clean = domain ? extractHostname(domain) : null;
+  const rawHost = domain ? extractHostname(domain) : null;
+  const clean = rawHost && !isNonPublicFaviconHost(rawHost) ? rawHost : null;
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

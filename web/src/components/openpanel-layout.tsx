@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from '@/components/motion/select';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
+import { useT } from '@/lib/app-i18n';
 import { cn } from '@/lib/utils';
 
 /**
@@ -19,9 +20,10 @@ import { cn } from '@/lib/utils';
  * so we provide the PanelLeft icon and subtle border/hover styling here.
  */
 export function SidebarToggle({ className }: { className?: string }) {
+  const t = useT();
   return (
     <AnimatedSidebarTrigger
-      title="Toggle sidebar (⌘B)"
+      title={t('nav.toggleSidebar')}
       className={cn(
         'size-8 cursor-pointer rounded-md border border-border/80 bg-card text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
         className,

@@ -363,15 +363,15 @@ export function EventsPage({
                 <span className="truncate">{selectedEvent.session_id || '—'}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">path</span>
+                <span className="text-muted-foreground">{t('events.detail.path')}</span>
                 <span className="truncate">{selectedEvent.path || '/'}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">channel / geo</span>
+                <span className="text-muted-foreground">{t('events.detail.channelGeo')}</span>
                 <span>{selectedEvent.ai_engine || selectedEvent.channel || 'direct'}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">location</span>
+                <span className="text-muted-foreground">{t('events.detail.location')}</span>
                 <span>
                   {[selectedEvent.city, selectedEvent.region, selectedEvent.country]
                     .filter(Boolean)
@@ -379,7 +379,7 @@ export function EventsPage({
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-muted-foreground">tech</span>
+                <span className="text-muted-foreground">{t('events.detail.tech')}</span>
                 <span>
                   {[selectedEvent.device, selectedEvent.os, selectedEvent.browser]
                     .filter(Boolean)

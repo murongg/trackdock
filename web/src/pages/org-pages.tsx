@@ -416,7 +416,7 @@ export function OrgMembersPage({
               <Alert variant="destructive">
                 <AlertIcon />
                 <AlertContent>
-                  <AlertTitle className="text-xs">Error</AlertTitle>
+                  <AlertTitle className="text-xs">{t('common.error')}</AlertTitle>
                   <AlertDescription className="text-xs">{error}</AlertDescription>
                 </AlertContent>
               </Alert>
@@ -551,7 +551,7 @@ export function OrgSettingsPage({
           <Alert variant="destructive">
             <AlertIcon />
             <AlertContent>
-              <AlertTitle className="text-xs">Update failed</AlertTitle>
+              <AlertTitle className="text-xs">{t('org.updateFailed')}</AlertTitle>
               <AlertDescription className="text-xs">{error}</AlertDescription>
             </AlertContent>
           </Alert>

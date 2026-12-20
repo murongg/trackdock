@@ -6,6 +6,7 @@ import worldAtlas from 'world-atlas/countries-110m.json';
 import { countryCodeToFlag } from '@/components/analytics-icons';
 import { Button } from '@/components/motion/button/base';
 import type { BreakdownRowDto } from '@/lib/api';
+import { useT } from '@/lib/app-i18n';
 
 // Full ISO 3166-1 numeric (world-atlas 110m feature id) -> ISO-2 country code map
 const NUMERIC_TO_ISO2: Record<string, string> = {
@@ -86,6 +87,7 @@ export function RealtimeWorldMap({
   selectedCountry,
   onSelectCountry,
 }: RealtimeWorldMapProps) {
+  const t = useT();
   const [zoom, setZoom] = useState(1);
   const [hovered, setHovered] = useState<{
     iso2: string;
@@ -232,7 +234,7 @@ export function RealtimeWorldMap({
           variant="outline"
           className="size-7 px-0"
           onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.35).toFixed(2))))}
-          aria-label="Zoom in"
+          aria-label={t('realtime.map.zoomIn')}
         >
           <Plus className="size-3.5" />
         </Button>
@@ -241,7 +243,7 @@ export function RealtimeWorldMap({
           variant="outline"
           className="size-7 px-0"
           onClick={() => setZoom((z) => Math.max(1, Number((z - 0.35).toFixed(2))))}
-          aria-label="Zoom out"
+          aria-label={t('realtime.map.zoomOut')}
         >
           <Minus className="size-3.5" />
         </Button>
@@ -251,7 +253,7 @@ export function RealtimeWorldMap({
             variant="outline"
             className="size-7 px-0"
             onClick={() => setZoom(1)}
-            aria-label="Reset zoom"
+            aria-label={t('realtime.map.resetZoom')}
           >
             <RotateCcw className="size-3" />
           </Button>
@@ -279,7 +281,7 @@ export function RealtimeWorldMap({
         viewBox={viewBox}
         className="relative z-[1] block h-[300px] w-full select-none sm:h-[340px]"
         role="img"
-        aria-label="Realtime visitor world map"
+        aria-label={t('realtime.map.ariaLabel')}
       >
         {/* Country polygons */}
         <g>

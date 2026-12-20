@@ -123,6 +123,55 @@ function computeDeltaPct(current: number, previous?: number): number | null {
   return Number((((current - previous) / previous) * 100).toFixed(1));
 }
 
+function MiniSplitGauge({ bounceRate }: { bounceRate: number }) {
+  const bounced = Math.max(0, Math.min(100, bounceRate));
+  const engaged = Math.max(0, Number((100 - bounced).toFixed(1)));
+  return (
+    <div className="mt-2.5 space-y-1">
+      <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted/60">
+        <div
+          className="h-full bg-amber-500/80 transition-all duration-300"
+          style={{ width: `${bounced}%` }}
+        />
+        <div
+          className="h-full bg-emerald-500/75 transition-all duration-300"
+          style={{ width: `${engaged}%` }}
+        />
+      </div>
+      <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground/80 tabular-nums">
+        <span>{bounced.toFixed(0)}%</span>
+        <span className="text-emerald-400/90">{engaged.toFixed(0)}%</span>
+      </div>
+    </div>
+  );
+}
+
+function MiniBarSpark({ values, color = '#14b8a6' }: { values: number[]; color?: string }) {
+  const slice = values.length > 0 ? values.slice(-24) : [0, 0, 0, 0, 0, 0];
+  const max = Math.max(...slice, 0.01);
+  return (
+    <div
+      className="mt-2 flex h-7 w-full items-end gap-[2px]"
+      aria-hidden="true"
+    >
+      {slice.map((v, i) => {
+        const pct = v > 0 ? Math.max(14, Math.round((v / max) * 100)) : 8;
+        return (
+          <span
+            key={i}
+            className="min-w-0 flex-1 rounded-t-[2px] transition-all duration-300"
+            style={{
+              height: `${pct}%`,
+              backgroundColor: color,
+              opacity: v > 0 ? 0.35 + (pct / 100) * 0.55 : 0.14,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export function OverviewPage({
   clientId,
   projectDomain,
@@ -241,58 +290,60 @@ export function OverviewPage({
               ? { kind: 'prop' as const, name: 'app_version' }
               : { kind: 'column' as const, name: 'browser' };
 
-      const metricsRequest = trackdockApi.queryMetrics(clientId, dateRange, filterRules, true, signal);
-      let revenueFilters = filterRules;
-      if (activeMetric === 'revenue' || showRevenueOverlay) {
-        const revenue = await metricsRequest;
-        if (signal.aborted) return;
-        const units = Object.keys(revenue.revenue_by_currency);
-        if (units.length > 1) {
-          if (activeMetric === 'revenue') setActiveMetric('visitors');
-          setShowRevenueOverlay(false);
-          return;
-        }
-        if (units.length && units[0] !== 'XXX') {
-          revenueFilters = [...filterRules, { field: { kind: 'column', name: 'currency' }, op: 'eq', value: units[0] }];
-        }
-      }
-      const primarySeries =
-        activeMetric === 'revenue'
-          ? {
-              id: 'primary',
-              event_name: '$revenue',
-              agg: 'sum',
-              agg_field: { kind: 'column' as const, name: 'revenue' },
-              filters: revenueFilters,
-            }
-          : activeMetric === 'pageviews'
-            ? {
-                id: 'primary',
-                event_name: projectType === 'backend' ? null : 'screen_view',
-                agg: 'count',
+      const metricsRes = await trackdockApi.queryMetrics(
+        clientId,
+        dateRange,
+        filterRules,
+        true,
+        signal,
+      );
+      if (signal.aborted) return;
+
+      const revenueUnits = Object.keys(metricsRes.revenue_by_currency ?? {});
+      const revenueFilters =
+        revenueUnits.length === 1 && revenueUnits[0] !== 'XXX'
+          ? [
+              ...filterRules,
+              { field: { kind: 'column' as const, name: 'currency' }, op: 'eq', value: revenueUnits[0] },
+            ]
+          : filterRules;
+
+      // Batch all KPI card sparkline series into a single `queryTrends` call so every KPI tile
+      // displays real per-bucket trends and switching the active metric tab updates instantaneously.
+      const seriesReq: Array<{
+        id: string;
+        event_name: string | null;
+        agg: string;
+        agg_field: { kind: 'column' | 'prop'; name: string } | null;
+        filters: FilterRuleDto[];
+      }> = [
+        {
+          id: 'kpi_visitors',
+          event_name: null,
+          agg: 'unique_users',
+          agg_field: null,
+          filters: filterRules,
+        },
+        ...(projectType === 'backend'
+          ? []
+          : [
+              {
+                id: 'kpi_sessions',
+                event_name: null,
+                agg: 'unique_sessions',
                 agg_field: null,
                 filters: filterRules,
-              }
-            : activeMetric === 'sessions'
-                ? {
-                    id: 'primary',
-                    event_name: null,
-                    agg: 'unique_sessions',
-                    agg_field: null,
-                    filters: filterRules,
-                  }
-                : {
-                    id: 'primary',
-                    event_name: null,
-                    agg: 'unique_users',
-                    agg_field: null,
-                    filters: filterRules,
-                  };
-
-      const seriesReq = [primarySeries];
-      if (activeMetric === 'visitors') {
-        seriesReq.push({
-          id: 'ai_search',
+              },
+            ]),
+        {
+          id: 'kpi_pageviews',
+          event_name: projectType === 'backend' ? null : 'screen_view',
+          agg: 'count',
+          agg_field: null,
+          filters: filterRules,
+        },
+        {
+          id: 'kpi_ai_search',
           event_name: null,
           agg: 'unique_users',
           agg_field: null,
@@ -300,11 +351,11 @@ export function OverviewPage({
             ...filterRules,
             { field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' },
           ],
-        });
-      }
-      if (showRevenueOverlay && activeMetric !== 'revenue') {
+        },
+      ];
+      if (revenueUnits.length <= 1) {
         seriesReq.push({
-          id: 'revenue_overlay',
+          id: 'kpi_revenue',
           event_name: '$revenue',
           agg: 'sum',
           agg_field: { kind: 'column' as const, name: 'revenue' },
@@ -314,7 +365,6 @@ export function OverviewPage({
 
       const [
         liveRes,
-        metricsRes,
         trendsRes,
         sourceViewsRes,
         sourceSessRes,
@@ -326,12 +376,11 @@ export function OverviewPage({
         eventsRes,
       ] = await Promise.all([
         trackdockApi.liveStats(clientId),
-        metricsRequest,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
           bucket: interval,
           series: seriesReq,
-        }),
+        }, signal),
         trackdockApi.queryBreakdown(clientId, {
           range: dateRange,
           dimension: sourceField,
@@ -428,8 +477,6 @@ export function OverviewPage({
     clientId,
     range,
     interval,
-    activeMetric,
-    showRevenueOverlay,
     filterRules,
     sourceTab,
     pageTab,
@@ -437,6 +484,13 @@ export function OverviewPage({
     techTab,
     projectType,
   ]);
+
+  const multiCurrency = Object.keys(metrics?.revenue_by_currency ?? {}).length > 1;
+  useEffect(() => {
+    if (!multiCurrency) return;
+    if (activeMetric === 'revenue') setActiveMetric('visitors');
+    if (showRevenueOverlay) setShowRevenueOverlay(false);
+  }, [multiCurrency, activeMetric, showRevenueOverlay]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -455,36 +509,95 @@ export function OverviewPage({
   const units = Object.keys(metrics?.revenue_by_currency ?? {});
   const singleUnit = units.length === 1 ? units[0] : undefined;
   const revenueLabel = [t('common.revenue'), singleUnit].filter(Boolean).join(' · ');
-  const { categories, chartSeries } = useMemo(() => {
+  const { categories, chartSeries, kpiSeriesMap } = useMemo(() => {
     const sList = trends?.series ?? [];
-    const basePoints = sList[0]?.points ?? [];
+    const byId = new Map(sList.map((s) => [s.id, s]));
+    const basePoints = byId.get('kpi_visitors')?.points ?? sList[0]?.points ?? [];
     const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval));
-    const labels: Record<string, { name: string; color: string }> = {
-      primary: {
-        name:
-          activeMetric === 'revenue'
-            ? revenueLabel
-            : activeMetric === 'pageviews'
-              ? projectType === 'backend' ? t('common.events') : t('common.pageviews')
-              : activeMetric === 'sessions' ? t('common.sessions') : t('common.visitors'),
-        color: '#3b82f6',
+
+    const visitorsVals = (byId.get('kpi_visitors')?.points ?? []).map((p) => p.value);
+    const sessionsVals = (byId.get('kpi_sessions')?.points ?? []).map((p) => p.value);
+    const pageviewsVals = (byId.get('kpi_pageviews')?.points ?? []).map((p) => p.value);
+    const revenueVals = (byId.get('kpi_revenue')?.points ?? []).map((p) => p.value);
+    const aiSearchVals = (byId.get('kpi_ai_search')?.points ?? []).map((p) => p.value);
+    const pagesPerSessionVals = pageviewsVals.map((pv, idx) => {
+      const sess = sessionsVals[idx] ?? 0;
+      return sess > 0 ? Number((pv / sess).toFixed(2)) : 0;
+    });
+    const depthPerVisitorVals = pageviewsVals.map((pv, idx) => {
+      const vis = visitorsVals[idx] ?? 0;
+      return vis > 0 ? Number((pv / vis).toFixed(2)) : 0;
+    });
+
+    const primaryId =
+      activeMetric === 'revenue'
+        ? 'kpi_revenue'
+        : activeMetric === 'pageviews'
+          ? 'kpi_pageviews'
+          : activeMetric === 'sessions'
+            ? 'kpi_sessions'
+            : 'kpi_visitors';
+    const primaryName =
+      activeMetric === 'revenue'
+        ? revenueLabel
+        : activeMetric === 'pageviews'
+          ? projectType === 'backend'
+            ? t('common.events')
+            : t('common.pageviews')
+          : activeMetric === 'sessions'
+            ? t('common.sessions')
+            : t('common.visitors');
+    const primaryColor =
+      activeMetric === 'revenue'
+        ? '#10b981'
+        : activeMetric === 'pageviews'
+          ? '#06b6d4'
+          : activeMetric === 'sessions'
+            ? '#8b5cf6'
+            : '#3b82f6';
+
+    const mapped: Array<{ id: string; name: string; color: string; values: number[] }> = [
+      {
+        id: 'primary',
+        name: primaryName,
+        color: primaryColor,
+        values: (byId.get(primaryId)?.points ?? []).map((p) => p.value),
       },
-      ai_search: { name: t('overview.aiShare'), color: '#64748b' },
-      revenue_overlay: { name: revenueLabel, color: '#10b981' },
-    };
-    const mapped = sList.map((s) => ({
-      id: s.id,
-      name: labels[s.id]?.name ?? s.id,
-      color: labels[s.id]?.color ?? '#64748b',
-      values: s.points.map((p) => p.value),
-    }));
+    ];
+    if (activeMetric === 'visitors' && aiSearchVals.length > 0) {
+      mapped.push({
+        id: 'ai_search',
+        name: t('overview.aiShare'),
+        color: '#818cf8',
+        values: aiSearchVals,
+      });
+    }
+    if (showRevenueOverlay && activeMetric !== 'revenue' && revenueVals.length > 0) {
+      mapped.push({
+        id: 'revenue_overlay',
+        name: revenueLabel,
+        color: '#10b981',
+        values: revenueVals,
+      });
+    }
+
     return {
       categories: cats.length ? cats : ['—'],
-      chartSeries: mapped.length
-        ? mapped
-        : [{ id: 'primary', name: labels.primary.name, color: '#3b82f6', values: [0] }],
+      chartSeries:
+        mapped[0].values.length > 0
+          ? mapped
+          : [{ id: 'primary', name: primaryName, color: primaryColor, values: [0] }],
+      kpiSeriesMap: {
+        visitors: visitorsVals,
+        sessions: sessionsVals,
+        pageviews: pageviewsVals,
+        pages_per_session: pagesPerSessionVals,
+        depth_per_visitor: depthPerVisitorVals,
+        revenue: revenueVals,
+        ai_search: aiSearchVals,
+      },
     };
-  }, [trends, interval, activeMetric, t, projectType, revenueLabel]);
+  }, [trends, interval, activeMetric, showRevenueOverlay, t, projectType, revenueLabel]);
 
   const prev = metrics?.previous;
   const pagesPerSession =
@@ -615,6 +728,7 @@ export function OverviewPage({
     display: React.ReactNode;
     delta: number | null;
     inverted?: boolean;
+    miniChart: React.ReactNode;
   }> =
     projectType === 'backend'
       ? [
@@ -623,18 +737,51 @@ export function OverviewPage({
             label: t('common.visitors'),
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
             delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.visitors.length ? kpiSeriesMap.visitors : [0, 0]}
+                label={t('common.visitors')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#3b82f6"
+              />
+            ),
           },
           {
             key: 'pageviews',
             label: t('common.events'),
             display: <NumberTicker value={metrics?.total_events ?? 0} />,
             delta: computeDeltaPct(metrics?.total_events ?? 0, prev?.total_events),
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.pageviews.length ? kpiSeriesMap.pageviews : [0, 0]}
+                label={t('common.events')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#06b6d4"
+              />
+            ),
           },
           {
             key: 'revenue',
             label: t('common.revenue'),
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
             delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.revenue.length ? kpiSeriesMap.revenue : [0, 0]}
+                label={t('common.revenue')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#10b981"
+              />
+            ),
           },
         ]
       : [
@@ -643,24 +790,68 @@ export function OverviewPage({
             label: t('common.visitors'),
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
             delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.visitors.length ? kpiSeriesMap.visitors : [0, 0]}
+                label={t('common.visitors')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#3b82f6"
+              />
+            ),
           },
           {
             key: 'sessions',
             label: t('common.sessions'),
             display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
             delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.sessions.length ? kpiSeriesMap.sessions : [0, 0]}
+                label={t('common.sessions')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#8b5cf6"
+              />
+            ),
           },
           {
             key: 'pageviews',
             label: projectType === 'app' ? t('overview.screens') : t('common.pageviews'),
             display: <NumberTicker value={metrics?.pageviews ?? 0} />,
             delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.pageviews.length ? kpiSeriesMap.pageviews : [0, 0]}
+                label={projectType === 'app' ? t('overview.screens') : t('common.pageviews')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#06b6d4"
+              />
+            ),
           },
           {
             key: 'pages_per_session',
             label: t('common.pagesPerSession'),
             display: <NumberTicker value={pagesPerSession} decimals={2} />,
             delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.pages_per_session.length ? kpiSeriesMap.pages_per_session : [0, 0]}
+                label={t('common.pagesPerSession')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#0ea5e9"
+              />
+            ),
           },
           {
             key: 'bounce_rate',
@@ -668,18 +859,31 @@ export function OverviewPage({
             display: <NumberTicker value={Number((metrics?.bounce_rate ?? 0).toFixed(1))} decimals={1} suffix="%" />,
             delta: computeDeltaPct(metrics?.bounce_rate ?? 0, prev?.bounce_rate),
             inverted: true,
+            miniChart: <MiniSplitGauge bounceRate={metrics?.bounce_rate ?? 0} />,
           },
           {
             key: 'duration',
             label: t('common.avgDuration'),
             display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
             delta: computeDeltaPct(metrics?.avg_session_duration_ms ?? 0, prev?.avg_session_duration_ms),
+            miniChart: <MiniBarSpark values={kpiSeriesMap.depth_per_visitor} color="#14b8a6" />,
           },
           {
             key: 'revenue',
             label: t('common.revenue'),
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
             delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
+            miniChart: (
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.revenue.length ? kpiSeriesMap.revenue : [0, 0]}
+                label={t('common.revenue')}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#10b981"
+              />
+            ),
           },
         ];
 
@@ -872,6 +1076,7 @@ export function OverviewPage({
                   <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums">
                     {tile.display}
                   </div>
+                  {tile.miniChart}
                 </button>
               );
             })}
@@ -892,6 +1097,15 @@ export function OverviewPage({
               <div className="mt-1.5 font-mono text-xl font-semibold tracking-tight tabular-nums">
                 {aiSharePct}%
               </div>
+              <Sparkline
+                className="mt-2"
+                data={kpiSeriesMap.ai_search.length ? kpiSeriesMap.ai_search : [0, 0]}
+                label={`${t('overview.aiShare')} (GEO)`}
+                variant="area"
+                height={28}
+                strokeWidth={1.6}
+                color="#818cf8"
+              />
             </button>
           </div>
 

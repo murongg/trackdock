@@ -187,23 +187,29 @@ td.revenue(9.99, 'USD', { sku: 'pro_monthly' });`,
 import path from 'node:path';
 import { createFileStorage, createTrackdockDesktop } from '@trackdock/desktop';
 
-export const td = createTrackdockDesktop({
-  clientId: '${cid}',
-  apiUrl: '${origin}',
-  runtime: 'Electron',
-  appVersion: app.getVersion(),
-  // Persists install_id + offline event queue in Electron's userData folder
-  storage: createFileStorage(path.join(app.getPath('userData'), 'trackdock-state.json')),
-});
+export async function initAnalytics() {
+  // Persists install_id + offline event queue in Electron's userData directory
+  const storage = await createFileStorage(path.join(app.getPath('userData'), 'trackdock'));
+  const td = createTrackdockDesktop({
+    clientId: '${cid}',
+    apiUrl: '${origin}',
+    appContext: {
+      runtime: 'Electron',
+      appVersion: app.getVersion(),
+    },
+    storage,
+  });
 
-td.appLaunch({ channel: 'stable' });
-td.identify({ profileId: 'user_42', email: 'user@example.com' });
-td.screen('/Workspace');
-td.track('command_palette_opened', { shortcut: 'Cmd+K' });
+  td.appLaunch({ channel: 'stable' });
+  td.identify({ profileId: 'user_42', email: 'user@example.com' });
+  td.screen('/Workspace');
+  td.track('command_palette_opened', { shortcut: 'Cmd+K' });
 
-app.on('before-quit', () => {
-  void td.shutdown();
-});`,
+  app.on('before-quit', () => {
+    void td.shutdown();
+  });
+  return td;
+}`,
         },
         {
           id: 'tauri',
@@ -217,10 +223,13 @@ app.on('before-quit', () => {
 export const td = createTrackdockDesktop({
   clientId: '${cid}',
   apiUrl: '${origin}',
-  runtime: 'Tauri',
-  appVersion: '1.0.0', // or await getVersion() from @tauri-apps/api/app
+  appContext: {
+    runtime: 'Tauri',
+    appVersion: '1.0.0', // or await getVersion() from @tauri-apps/api/app
+  },
   // Persists install_id + offline queue across restarts in WebView storage
-  storage: createBrowserStorage('trackdock:tauri'),
+  storage: createBrowserStorage(),
+  storagePrefix: 'trackdock_tauri',
 });
 
 td.appLaunch();

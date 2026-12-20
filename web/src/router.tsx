@@ -134,11 +134,12 @@ function slugifySegment(raw: string, fallback = 'item'): string {
 /**
  * Generates a deterministic, unique slug for a dashboard within the active project so duplicate
  * or non-ASCII dashboard names never collide in `?dashboard=<slug>`.
+ * Uses the random tail of UUIDv7 (`slice(-6)`) rather than the shared timestamp prefix.
  */
 function dashboardSlugFor(dash: DashboardDto, all: DashboardDto[]): string {
   const base = slugifySegment(dash.name, 'dashboard');
   const dupCount = all.filter((d) => slugifySegment(d.name, 'dashboard') === base).length;
-  return dupCount > 1 ? `${base}-${dash.id.slice(0, 6)}` : base;
+  return dupCount > 1 ? `${base}-${dash.id.slice(-6)}` : base;
 }
 
 const queryClient = new QueryClient({
@@ -262,9 +263,9 @@ function IndexRedirectPage() {
   if (isError) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-xs">
-        <p className="text-rose-400">Unable to reach Trackdock server.</p>
+        <p className="text-rose-400">{t('router.serverUnreachable')}</p>
         <Button size="sm" variant="outline" onClick={() => void refetch()}>
-          Retry
+          {t('common.retry')}
         </Button>
       </div>
     );
@@ -274,9 +275,9 @@ function IndexRedirectPage() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
         <div className="w-full max-w-sm space-y-3 rounded-xl border border-border bg-card p-5">
-          <div className="text-sm font-semibold">Create an organization</div>
+          <div className="text-sm font-semibold">{t('router.createOrgTitle')}</div>
           <p className="text-xs text-muted-foreground">
-            You do not currently belong to any organization. Create a workspace to continue.
+            {t('router.createOrgDesc')}
           </p>
           <Input value={orgName} onChange={setOrgName} placeholder="Acme Analytics" />
           <Button
@@ -505,22 +506,25 @@ function OrgLayoutShell() {
   const projectSlug = activeProject?.slug ?? routeProjectParam;
   const clientId = activeProject?.default_client_id ?? '';
 
-  // Canonicalize legacy UUID links (or stale slugs) in the address bar to `/<orgSlug>/<projectSlug>/...`
+  // Canonicalize legacy UUID links in the address bar to `/<orgSlug>/<projectSlug>/...`
   // while preserving sub-routes and query parameters.
+  // Invariant: only rewrite a segment when it explicitly equals the resolved entity's UUID
+  // — never rewrite an arbitrary mismatch, because during navigation `pathname` updates
+  // before `useParams` settles and would otherwise revert org/project switches back to the old slug.
   useEffect(() => {
     if (!activeOrg) return;
     const segments = pathname.split('/').filter(Boolean);
     if (segments.length === 0) return;
 
     let changed = false;
-    if (segments[0] !== activeOrg.org.slug) {
+    if (segments[0] === activeOrg.org.id && segments[0] !== activeOrg.org.slug) {
       segments[0] = activeOrg.org.slug;
       changed = true;
     }
     if (
-      routeProjectParam &&
       activeProject &&
       segments.length >= 2 &&
+      segments[1] === activeProject.id &&
       segments[1] !== activeProject.slug
     ) {
       segments[1] = activeProject.slug;
@@ -530,7 +534,7 @@ function OrgLayoutShell() {
       const searchStr = typeof window !== 'undefined' ? window.location.search : '';
       router.history.replace(`/${segments.join('/')}${searchStr}`);
     }
-  }, [activeOrg, activeProject, pathname, routeProjectParam]);
+  }, [activeOrg, activeProject, pathname]);
 
   const { data: dashboardsRes } = useQuery({
     queryKey: ['dashboards', clientId],
@@ -658,9 +662,9 @@ function OrgLayoutShell() {
   if (authError) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-xs">
-        <p className="text-rose-400">Failed to load workspace authentication state.</p>
+        <p className="text-rose-400">{t('router.authLoadFailed')}</p>
         <Button size="sm" variant="outline" onClick={() => void refetchAuth()}>
-          Retry
+          {t('common.retry')}
         </Button>
       </div>
     );
@@ -708,7 +712,7 @@ function OrgLayoutShell() {
                   type="button"
                   onClick={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}
                   className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground text-background"
-                  title="All organization projects"
+                  title={t('router.allOrgProjects')}
                 >
                   <Radar className="size-4" />
                 </button>
@@ -1345,17 +1349,15 @@ function ProjectDashboardsView() {
 
   const { dashboards, activeDashboardId, setActiveDashboardId, orgSlug: wsOrgSlug } = ws;
 
-  // Sync `?dashboard=<slug>` query param with activeDashboardId so dashboard links stay human-readable
-  // and unique even for duplicate or non-ASCII dashboard names.
+  // Sync `?dashboard=<slug>` query param into activeDashboardId only when the URL param or
+  // dashboard list changes (never when activeDashboardId updates ahead of async `navigate`).
   useEffect(() => {
     if (!dashboardParam || dashboards.length === 0) return;
-    const matched = dashboards.find(
-      (d) =>
-        dashboardSlugFor(d, dashboards) === dashboardParam ||
-        slugifySegment(d.name, 'dashboard') === dashboardParam ||
-        d.id === dashboardParam,
-    );
-    if (matched && matched.id !== activeDashboardId) {
+    const matched =
+      dashboards.find((d) => dashboardSlugFor(d, dashboards) === dashboardParam) ??
+      dashboards.find((d) => d.id === dashboardParam) ??
+      dashboards.find((d) => slugifySegment(d.name, 'dashboard') === dashboardParam);
+    if (matched) {
       setActiveDashboardId(matched.id);
     }
     if (matched && dashboardParam === matched.id) {
@@ -1369,7 +1371,7 @@ function ProjectDashboardsView() {
         });
       }
     }
-  }, [dashboardParam, dashboards, activeDashboardId, setActiveDashboardId, navigate, pslug, wsOrgSlug]);
+  }, [dashboardParam, dashboards, setActiveDashboardId, navigate, pslug, wsOrgSlug]);
 
   const handleSelectDashboard = (dashId: string) => {
     setActiveDashboardId(dashId);
@@ -1445,6 +1447,21 @@ function ProjectDashboardsView() {
             toast.error(err instanceof Error ? err.message : 'Failed to remove chart');
           }
         }}
+        onUpdateChartSpec={async (chartId, spec) => {
+          if (!ws.clientId) return;
+          try {
+            await trackdockApi.updateChart(
+              ws.clientId,
+              chartId,
+              spec.title,
+              spec.chartType,
+              spec as unknown as Record<string, unknown>,
+            );
+            await ws.refreshDashboards();
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to update chart group');
+          }
+        }}
         onEditChart={(dashId, chart: ChartReportDto) => {
           ws.setEditingChart({
             chartId: chart.id,
@@ -1456,12 +1473,13 @@ function ProjectDashboardsView() {
             params: { orgSlug: ws.orgSlug, projectSlug: pslug },
           });
         }}
-        onNewChart={(dashId) => {
+        onNewChart={(dashId, group) => {
           ws.setEditingChart(null);
           ws.setActiveDashboardId(dashId);
           void navigate({
             to: '/$orgSlug/$projectSlug/reports',
             params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+            search: group ? { group } : {},
           });
         }}
       />
@@ -1482,12 +1500,14 @@ function ProjectReportsView() {
   const ws = useWorkspace();
   const navigate = useNavigate();
   const pslug = ws.projectSlug ?? '';
+  const { group: defaultGroup } = projectReportsRoute.useSearch();
 
   return (
     <ChartStudioPage
       clientId={ws.clientId}
       dashboards={ws.dashboards}
       defaultDashboardId={ws.activeDashboardId}
+      defaultGroup={defaultGroup}
       editingChart={ws.editingChart}
       canWrite={ws.canWrite}
       onCancelEdit={() => {
@@ -1547,6 +1567,9 @@ function ProjectReportsView() {
 const projectReportsRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/reports',
+  validateSearch: (search: Record<string, unknown>): { group?: string } => ({
+    group: typeof search.group === 'string' ? search.group : undefined,
+  }),
   component: ProjectReportsView,
 });
 
@@ -1876,18 +1899,19 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 function NotFoundPage() {
+  const t = useT();
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground">
       <div className="font-mono text-3xl font-semibold">404</div>
-      <div className="text-sm font-medium">Page not found</div>
+      <div className="text-sm font-medium">{t('router.notFoundTitle')}</div>
       <p className="max-w-xs text-xs text-muted-foreground">
-        The route you requested does not exist in Trackdock.
+        {t('router.notFoundDesc')}
       </p>
       <a
         href="/"
         className="rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted"
       >
-        Go to Workspace
+        {t('router.goToWorkspace')}
       </a>
     </div>
   );

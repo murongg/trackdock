@@ -228,7 +228,7 @@ export function FunnelsPage({
                 <Input
                   value={step.label}
                   onChange={(v) => updateStep(step.id, { label: v })}
-                  placeholder="Step label"
+                  placeholder={t('funnels.stepLabelPlaceholder')}
                 />
                 <BeSelect
                   value={step.event}
@@ -260,7 +260,7 @@ export function FunnelsPage({
                       size="xs"
                       value={step.filterValue}
                       onChange={(v) => updateStep(step.id, { filterValue: v })}
-                      placeholder="value..."
+                      placeholder={t('funnels.filterValuePlaceholder')}
                     />
                   ) : (
                     <div className="flex items-center px-2 text-[10px] text-muted-foreground">

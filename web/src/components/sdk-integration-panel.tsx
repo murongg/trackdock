@@ -26,7 +26,7 @@ interface SdkIntegrationPanelProps {
 /**
  * Unified OpenPanel-style SDK Integration Hub covering all three project platforms:
  * - Web: Drop-in `/td.js` script tag, Next.js (`@trackdock/nextjs`), React/Vite (`@trackdock/web`), Vue/Astro
- * - App: React Native / Expo (`@trackdock/react-native`), Swift (iOS), Kotlin (Android), Flutter
+ * - App: React Native / Expo (`@trackdock/react-native`), Electron & Tauri (`@trackdock/desktop`), Swift (iOS & macOS), Kotlin (Android), Flutter
  * - Backend / API: Node.js (`@trackdock/node`), Python (`trackdock`), Go (`trackdock-go`), Rust, cURL
  */
 export function SdkIntegrationPanel({
@@ -177,8 +177,63 @@ td.track('workout_completed', { duration_sec: 1800 });
 td.revenue(9.99, 'USD', { sku: 'pro_monthly' });`,
         },
         {
+          id: 'electron',
+          label: 'Electron',
+          badge: 'Offline Queue',
+          installCmd: 'pnpm add @trackdock/desktop',
+          filename: 'src/main/analytics.ts',
+          language: 'typescript',
+          code: `import { app } from 'electron';
+import path from 'node:path';
+import { createFileStorage, createTrackdockDesktop } from '@trackdock/desktop';
+
+export const td = createTrackdockDesktop({
+  clientId: '${cid}',
+  apiUrl: '${origin}',
+  runtime: 'Electron',
+  appVersion: app.getVersion(),
+  // Persists install_id + offline event queue in Electron's userData folder
+  storage: createFileStorage(path.join(app.getPath('userData'), 'trackdock-state.json')),
+});
+
+td.appLaunch({ channel: 'stable' });
+td.identify({ profileId: 'user_42', email: 'user@example.com' });
+td.screen('/Workspace');
+td.track('command_palette_opened', { shortcut: 'Cmd+K' });
+
+app.on('before-quit', () => {
+  void td.shutdown();
+});`,
+        },
+        {
+          id: 'tauri',
+          label: 'Tauri',
+          badge: 'WebView + Offline',
+          installCmd: 'pnpm add @trackdock/desktop',
+          filename: 'src/lib/analytics.ts',
+          language: 'typescript',
+          code: `import { createBrowserStorage, createTrackdockDesktop } from '@trackdock/desktop';
+
+export const td = createTrackdockDesktop({
+  clientId: '${cid}',
+  apiUrl: '${origin}',
+  runtime: 'Tauri',
+  appVersion: '1.0.0', // or await getVersion() from @tauri-apps/api/app
+  // Persists install_id + offline queue across restarts in WebView storage
+  storage: createBrowserStorage('trackdock:tauri'),
+});
+
+td.appLaunch();
+td.screen('/Editor');
+td.track('file_exported', { format: 'markdown' });
+
+window.addEventListener('beforeunload', () => {
+  void td.flush();
+});`,
+        },
+        {
           id: 'swift',
-          label: 'Swift (iOS)',
+          label: 'Swift (iOS & macOS)',
           filename: 'TrackdockClient.swift',
           language: 'swift',
           code: `import Foundation
@@ -193,13 +248,24 @@ struct Trackdock {
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.setValue(clientId, forHTTPHeaderField: "trackdock-client-id")
 
+    #if os(macOS)
+    let source = "desktop"
+    let osName = "macOS"
+    #else
+    let source = "mobile"
+    let osName = "iOS"
+    #endif
+
+    var mergedProps = properties
+    mergedProps["os"] = mergedProps["os"] ?? osName
+
     let body: [String: Any] = [
       "type": "track",
       "payload": [
         "name": name,
-        "source": "mobile",
+        "source": source,
         "path": screen,
-        "properties": properties
+        "properties": mergedProps
       ]
     ]
     req.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -207,7 +273,7 @@ struct Trackdock {
   }
 }
 
-Trackdock.track("screen_view", screen: "/Onboarding", properties: ["app_version": "1.4.0", "platform": "ios"])`,
+Trackdock.track("screen_view", screen: "/Onboarding", properties: ["app_version": "1.4.0"])`,
         },
         {
           id: 'kotlin',

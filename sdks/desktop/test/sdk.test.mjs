@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createFileStorage, createTrackdockDesktop } from '../dist/index.js';
+
+test('desktop SDK persists install_id and replays offline-queued events after restart', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-desktop-sdk-'));
+  try {
+    const storage1 = await createFileStorage(tmpDir);
+    let online = false;
+    const delivered = [];
+
+    const mockFetch = async (url, init) => {
+      if (!online) {
+        throw new Error('offline');
+      }
+      delivered.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      return { ok: true, status: 202 };
+    };
+
+    // First launch while offline
+    const client1 = createTrackdockDesktop({
+      clientId: 'td_pub_desk_synth',
+      apiUrl: 'https://analytics.example.test',
+      storage: storage1,
+      flushIntervalMs: 0,
+      appContext: {
+        appVersion: '2.1.0',
+        runtime: 'Electron',
+        os: 'macOS',
+        osArch: 'arm64',
+      },
+      fetchImpl: mockFetch,
+    });
+    const installId1 = client1.getDeviceId();
+    assert.ok(installId1.startsWith('td_desk_'));
+
+    client1.appLaunch({ cold_start_ms: 420 });
+    client1.screen('Workspace', { tab: 'overview' });
+    await client1.shutdown();
+    assert.equal(delivered.length, 0);
+    assert.equal(client1.pendingCount(), 2);
+
+    // Simulated restart when back online: restores same install_id & replays persisted queue
+    online = true;
+    const storage2 = await createFileStorage(tmpDir);
+    const client2 = createTrackdockDesktop({
+      clientId: 'td_pub_desk_synth',
+      apiUrl: 'https://analytics.example.test',
+      storage: storage2,
+      flushIntervalMs: 0,
+      appContext: {
+        appVersion: '2.1.0',
+        runtime: 'Electron',
+        os: 'macOS',
+        osArch: 'arm64',
+      },
+      fetchImpl: mockFetch,
+    });
+    assert.equal(client2.getDeviceId(), installId1);
+    assert.equal(client2.pendingCount(), 2);
+
+    client2.identify({ profileId: 'synth_u_42', email: 'desk@example.test' });
+    await client2.shutdown();
+
+    assert.equal(client2.pendingCount(), 0);
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].url, 'https://analytics.example.test/track');
+    assert.equal(delivered[0].headers['trackdock-client-id'], 'td_pub_desk_synth');
+    assert.equal(delivered[0].body.length, 3);
+    assert.equal(delivered[0].body[0].payload.name, 'app_launch');
+    assert.equal(delivered[0].body[0].payload.source, 'desktop');
+    assert.equal(delivered[0].body[0].payload.deviceId, installId1);
+    assert.equal(delivered[0].body[0].payload.properties.app_version, '2.1.0');
+    assert.equal(delivered[0].body[0].payload.properties.runtime, 'Electron');
+    assert.equal(delivered[0].body[1].payload.name, 'screen_view');
+    assert.equal(delivered[0].body[1].payload.path, '/Workspace');
+    assert.equal(delivered[0].body[2].type, 'identify');
+    assert.equal(delivered[0].body[2].payload.deviceId, installId1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -204,10 +204,11 @@ export const DIMENSION_BUCKETS: Record<Exclude<CustomBreakdownKey, 'none'>, Arra
     { key: 'https://docs.example.test', weight: 0.35 },
   ],
   source: [
-    { key: 'web', weight: 0.68 },
+    { key: 'web', weight: 0.63 },
     { key: 'server', weight: 0.19 },
     { key: 'webhook', weight: 0.08 },
     { key: 'mobile', weight: 0.05 },
+    { key: 'desktop', weight: 0.05 },
   ],
   country: [
     { key: 'US', weight: 0.37 },

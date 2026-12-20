@@ -2554,6 +2554,7 @@ fn zero_fill_buckets(
 fn parse_event_row(row: sqlx::sqlite::SqliteRow) -> TrackdockResult<EnrichedEvent> {
     let source = match row.get::<String, _>("source").as_str() {
         "mobile" => EventSource::Mobile,
+        "desktop" => EventSource::Desktop,
         "server" => EventSource::Server,
         "webhook" => EventSource::Webhook,
         _ => EventSource::Web,

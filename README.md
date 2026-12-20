@@ -19,7 +19,7 @@ Start with a **single zero-dependency binary + SQLite (L0)** on a 512MB VPS, the
 - **Product & Web Analytics**: Overview, Realtime Live Stream & 170+ Country World Map, Custom Insights / Chart Studio, Multi-step Funnels, Retention Cohorts, Revenue Attribution (Stripe & Polar), Profiles Timeline, Session Replays, and Alerts.
 - **GEO (Generative Engine Optimization)**: Built-in detection for 18 AI crawlers and AI-answer referrals (ChatGPT, Claude, Perplexity, Gemini, etc.), citation tracking, and AI visibility scoring.
 - **Multi-Tenancy & Platform**: Organizations, RBAC (`owner`/`admin`/`member`/`viewer`), canonical slug URLs (`/$orgSlug/$projectSlug`), `web` / `app` / `backend` project types, Public Dashboard Shares, built-in **MCP** server (`trackdock mcp`), and 8 dashboard locales.
-- **Multi-Platform SDKs (MIT)**: Embedded `/td.js`, `@trackdock/web`, `@trackdock/node`, `@trackdock/nextjs`, `@trackdock/react-native`, `trackdock` (Python), and `trackdock-go` (Go).
+- **Multi-Platform SDKs (MIT)**: Embedded `/td.js`, `@trackdock/web`, `@trackdock/node`, `@trackdock/nextjs`, `@trackdock/react-native`, `@trackdock/desktop` (Electron / Tauri), `trackdock` (Python), and `trackdock-go` (Go).
 
 ## Benchmarks (Trackdock L0–L4 vs OpenPanel, Plausible CE & Umami)
 

@@ -1,0 +1,17 @@
+{
+  "name": "@trackdock/desktop",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Zero-dependency Desktop App analytics SDK for Electron, Tauri, and Node desktop apps (persistent install ID & offline queue)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/sdk.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.7.3"
+  }
+}

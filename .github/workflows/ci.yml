@@ -99,7 +99,7 @@ jobs:
 
       - name: Build & test TypeScript SDKs
         run: |
-          for sdk in web node nextjs react-native; do
+          for sdk in web node nextjs react-native desktop; do
             echo "=== Testing sdks/${sdk} ==="
             (
               cd "sdks/${sdk}"

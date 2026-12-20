@@ -2159,6 +2159,7 @@ fn parse_event_row(r: sqlx::postgres::PgRow) -> EnrichedEvent {
     let source_str: String = r.get("source");
     let source = match source_str.as_str() {
         "mobile" => EventSource::Mobile,
+        "desktop" => EventSource::Desktop,
         "server" => EventSource::Server,
         "webhook" => EventSource::Webhook,
         _ => EventSource::Web,

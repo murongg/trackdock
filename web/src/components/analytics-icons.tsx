@@ -391,7 +391,9 @@ export function TechRowIcon({
     );
   }
 
-  // browsers
+  // browsers & desktop app runtimes
+  if (lc.includes('electron')) return <MiniBrandBadge letter="El" color="#47848f" />;
+  if (lc.includes('tauri')) return <MiniBrandBadge letter="Ta" color="#d97706" />;
   if (lc.includes('chrome') || lc.includes('chromium')) return <MiniBrandBadge letter="C" color="#2563eb" />;
   if (lc.includes('safari')) return <MiniBrandBadge letter="S" color="#0ea5e9" />;
   if (lc.includes('firefox')) return <MiniBrandBadge letter="F" color="#ea580c" />;

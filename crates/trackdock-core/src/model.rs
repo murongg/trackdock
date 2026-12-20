@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub enum EventSource {
     Web,
     Mobile,
+    Desktop,
     Server,
     Webhook,
 }
@@ -16,6 +17,7 @@ impl EventSource {
         match self {
             Self::Web => "web",
             Self::Mobile => "mobile",
+            Self::Desktop => "desktop",
             Self::Server => "server",
             Self::Webhook => "webhook",
         }

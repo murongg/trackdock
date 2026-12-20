@@ -132,6 +132,9 @@ struct OpenPanelChAliasRow {
 
 pub(crate) fn infer_openpanel_event_source(sdk_name: &str, project_type: &str) -> EventSource {
     let sdk = sdk_name.trim().to_ascii_lowercase();
+    if sdk.contains("electron") || sdk.contains("tauri") || sdk.contains("desktop") {
+        return EventSource::Desktop;
+    }
     if sdk.contains("react-native") || sdk.contains("expo") || sdk.contains("ios") || sdk.contains("android") || sdk.contains("flutter") {
         return EventSource::Mobile;
     }

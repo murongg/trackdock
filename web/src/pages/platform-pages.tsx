@@ -693,7 +693,7 @@ export function SettingsPage({
                     activeProj?.project_type === 'backend'
                       ? 'Client label (e.g. Production Backend Service)'
                       : activeProj?.project_type === 'app'
-                        ? 'Client label (e.g. iOS & Android Mobile App)'
+                        ? 'Client label (e.g. Mobile / Desktop App)'
                         : 'Client label (e.g. Production Web SDK)'
                   }
                 />
@@ -793,7 +793,7 @@ export function SettingsPage({
             <CardHeader>
               <CardTitle className="text-sm">SDK &amp; Integration Hub (Web · App · Backend / API)</CardTitle>
               <CardDescription>
-                Drop-in <code>/td.js</code> script tag, Next.js, React/Vite, React Native, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust &amp; HTTP API
+                Drop-in <code>/td.js</code> script tag, Next.js, React/Vite, React Native, Electron, Tauri, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust &amp; HTTP API
               </CardDescription>
             </CardHeader>
             <CardContent>

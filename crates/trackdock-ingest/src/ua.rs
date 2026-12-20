@@ -41,9 +41,13 @@ pub fn parse_user_agent(user_agent: &str) -> (&'static str, &'static str, &'stat
         "Other"
     };
 
-    // Order matters: Edge/Opera/Brave/Arc all include "Chrome" and "Safari" tokens in their UA.
+    // Order matters: Electron/Tauri/Edge/Opera/Brave/Arc all include "Chrome" or "Safari" tokens in their UA.
     let browser = if is_bot {
         "Bot"
+    } else if ua.contains("electron/") {
+        "Electron"
+    } else if ua.contains("tauri") {
+        "Tauri"
     } else if ua.contains("edg/") || ua.contains("edge/") {
         "Edge"
     } else if ua.contains("opr/") || ua.contains("opera") {
@@ -90,6 +94,18 @@ mod tests {
         assert_eq!(
             parse_user_agent("Mozilla/5.0 (compatible; OAI-SearchBot/1.0)"),
             ("Bot", "Other", "bot")
+        );
+    }
+
+    #[test]
+    fn parses_electron_and_tauri_desktop_user_agents() {
+        assert_eq!(
+            parse_user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) MyDesktopApp/1.4.0 Chrome/130.0.0.0 Electron/33.2.0 Safari/537.36"),
+            ("Electron", "macOS", "desktop")
+        );
+        assert_eq!(
+            parse_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Tauri/2.2.0 Chrome/130.0.0.0 Safari/537.36"),
+            ("Tauri", "Windows", "desktop")
         );
     }
 }

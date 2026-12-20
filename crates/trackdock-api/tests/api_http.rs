@@ -1858,3 +1858,65 @@ async fn erase_forgets_sessions_for_devices_with_an_existing_alias() {
     assert_eq!(m["total_events"], 1);
     assert_eq!(m["bounce_rate"], 100.0);
 }
+
+#[tokio::test]
+async fn desktop_app_events_resolve_source_session_os_and_strip_app_scheme_referrer() {
+    let (app, cid, _project_id) = setup_app().await;
+
+    // 1. Desktop event sent from Electron main process / Tauri Rust (no browser UA, explicit source=desktop,
+    //    persistent deviceId, app-scheme referrer tauri://localhost, runtime/os in properties)
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/track")
+        .header("trackdock-client-id", &cid)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "source": "desktop",
+                    "deviceId": "desktop_install_synth_01",
+                    "path": "/workspace",
+                    "origin": "tauri://localhost",
+                    "referrer": "tauri://localhost/home",
+                    "properties": {
+                        "runtime": "Tauri",
+                        "os": "macOS",
+                        "os_arch": "arm64",
+                        "app_version": "1.2.0"
+                    }
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let (status, ev_page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000 },
+            "limit": 10
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "ev_page={ev_page}");
+    let ev = &ev_page["events"][0];
+    assert_eq!(ev["source"], "desktop");
+    assert_eq!(ev["device_id"], "desktop_install_synth_01");
+    assert_eq!(ev["os"], "macOS");
+    assert_eq!(ev["browser"], "Tauri");
+    assert_eq!(ev["device"], "desktop");
+    assert_eq!(ev["channel"], "direct");
+    assert_eq!(ev["referrer"], "");
+    assert!(!ev["session_id"].as_str().unwrap_or("").is_empty(), "desktop events must track sessions");
+}

@@ -2545,6 +2545,7 @@ impl ChEventRow {
     fn into_event(self) -> TrackdockResult<EnrichedEvent> {
         let source = match self.source.as_str() {
             "mobile" => EventSource::Mobile,
+            "desktop" => EventSource::Desktop,
             "server" => EventSource::Server,
             "webhook" => EventSource::Webhook,
             _ => EventSource::Web,

@@ -425,6 +425,9 @@ async fn ingest_track(
             .as_deref()
         {
             Some("mobile" | "app" | "ios" | "android") => EventSource::Mobile,
+            Some("desktop" | "electron" | "tauri" | "macos" | "windows" | "linux") => {
+                EventSource::Desktop
+            }
             Some("server" | "backend" | "api") => EventSource::Server,
             Some("webhook") => EventSource::Webhook,
             Some("web" | "browser") => EventSource::Web,
@@ -508,7 +511,20 @@ async fn ingest_track(
                     p.name.unwrap_or_else(|| "event".to_string())
                 };
                 truncate_utf8(&mut name, 100);
-                let referrer = p.referrer.unwrap_or_default();
+                let raw_referrer = p.referrer.unwrap_or_default();
+                // Desktop/hybrid WebViews (Electron, Tauri, Capacitor) emit synthetic app-scheme
+                // referrers on internal screen transitions; strip them so traffic classifies cleanly as direct.
+                let ref_lower = raw_referrer.trim().to_ascii_lowercase();
+                let referrer = if ref_lower.starts_with("tauri://")
+                    || ref_lower.starts_with("file://")
+                    || ref_lower.starts_with("app://")
+                    || ref_lower.starts_with("capacitor://")
+                    || ref_lower.starts_with("ionic://")
+                {
+                    String::new()
+                } else {
+                    raw_referrer
+                };
                 let utm_source = p.utm_source.unwrap_or_default();
                 let (channel, ai_engine) = classify_traffic(&referrer, &utm_source);
                 if let Some(obj) = props.as_object_mut() {
@@ -543,6 +559,40 @@ async fn ingest_track(
                 }
                 let currency = currency.or_else(|| revenue.map(|_| "XXX".to_string()));
 
+                // Desktop/mobile main-process SDKs often omit browser User-Agent headers; fall back
+                // to explicit `os` / `runtime` properties so OS & runtime breakdowns stay populated.
+                let resolved_device = if matches!(source, EventSource::Desktop) && device.is_empty() {
+                    "desktop".to_string()
+                } else {
+                    device.to_string()
+                };
+                let resolved_os = if !os.is_empty() && os != "Other" {
+                    os.to_string()
+                } else if matches!(source, EventSource::Desktop | EventSource::Mobile) {
+                    props
+                        .get("os")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(32).collect())
+                        .unwrap_or_else(|| os.to_string())
+                } else {
+                    os.to_string()
+                };
+                let resolved_browser = if !browser.is_empty() && browser != "Other" {
+                    browser.to_string()
+                } else if matches!(source, EventSource::Desktop) {
+                    props
+                        .get("runtime")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.chars().take(32).collect())
+                        .unwrap_or_else(|| browser.to_string())
+                } else {
+                    browser.to_string()
+                };
+
                 let event = EnrichedEvent {
                     event_id: Uuid::now_v7(),
                     project_id: client.project_id,
@@ -563,9 +613,9 @@ async fn ingest_track(
                     country: country.clone(),
                     region: region.clone(),
                     city: city.clone(),
-                    device: device.to_string(),
-                    browser: browser.to_string(),
-                    os: os.to_string(),
+                    device: resolved_device,
+                    browser: resolved_browser,
+                    os: resolved_os,
                     revenue,
                     currency,
                     properties: props,

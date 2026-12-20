@@ -1,0 +1,187 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web:
+    name: Web Dashboard (TypeScript + Vite)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install web dependencies
+        run: pnpm --dir web install --frozen-lockfile --ignore-scripts
+
+      - name: Typecheck & build web bundle
+        run: pnpm --dir web build
+
+      - name: Upload embedded web/dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  rust:
+    name: Rust Workspace (Test, Clippy & Release Build)
+    runs-on: ubuntu-latest
+    needs: [web]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download web/dist for rust-embed
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run full workspace test suite
+        run: cargo test --workspace
+
+      - name: Run Clippy correctness checks
+        run: cargo clippy --workspace --all-targets -- -D clippy::correctness
+
+      - name: Verify release binary compilation
+        run: cargo build --release -p trackdock-server
+
+  sdks:
+    name: Multi-Platform SDKs (TS, Python & Go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Build & test TypeScript SDKs
+        run: |
+          for sdk in web node nextjs react-native; do
+            echo "=== Testing sdks/${sdk} ==="
+            (
+              cd "sdks/${sdk}"
+              if [ -f pnpm-lock.yaml ]; then
+                pnpm install --frozen-lockfile --ignore-scripts
+              else
+                pnpm install --no-frozen-lockfile --ignore-scripts
+              fi
+              pnpm build
+              pnpm test
+            )
+          done
+
+      - name: Test Python SDK
+        run: |
+          cd sdks/python
+          python3 -m unittest discover -s tests -v
+
+      - name: Vet & test Go SDK
+        run: |
+          cd sdks/go
+          go vet ./...
+          go test -race -v ./...
+
+  deploy-lint:
+    name: Deploy Script & Compose Validation (L0-L4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check deploy/trackdock.sh syntax & shellcheck
+        run: |
+          bash -n deploy/trackdock.sh
+          shellcheck -S error deploy/trackdock.sh
+
+      - name: Validate L0-L4 Compose files & upgrade dry-runs
+        run: |
+          TMP_ENV="$(mktemp)"
+          trap 'rm -f "$TMP_ENV"' EXIT
+          cat > "$TMP_ENV" <<'EOF'
+          TRACKDOCK_TIER=l0
+          TRACKDOCK_IMAGE=ghcr.io/trackdock/trackdock:latest
+          TRACKDOCK_PORT=3000
+          POSTGRES_PASSWORD=ci_synthetic_pg_pw_123456
+          CLICKHOUSE_PASSWORD=ci_synthetic_ch_pw_123456
+          TRACKDOCK_JWT_SECRET=ci_synthetic_jwt_secret_1234567890
+          EOF
+
+          for tier in l0 l1 l2 l3 l4; do
+            docker compose --env-file "$TMP_ENV" -f "deploy/docker-compose.${tier}.yml" config --quiet
+            echo "[OK] docker-compose.${tier}.yml"
+          done
+
+          TRACKDOCK_ENV_FILE="$TMP_ENV" ./deploy/trackdock.sh upgrade l1 --dry-run
+          TRACKDOCK_ENV_FILE="$TMP_ENV" ./deploy/trackdock.sh upgrade l4 --dry-run
+
+          sed -i 's/^TRACKDOCK_TIER=.*/TRACKDOCK_TIER=l1/' "$TMP_ENV"
+          TRACKDOCK_ENV_FILE="$TMP_ENV" ./deploy/trackdock.sh upgrade l2 --dry-run
+
+          sed -i 's/^TRACKDOCK_TIER=.*/TRACKDOCK_TIER=l2/' "$TMP_ENV"
+          TRACKDOCK_ENV_FILE="$TMP_ENV" ./deploy/trackdock.sh upgrade l4 --dry-run
+
+          if TRACKDOCK_ENV_FILE="$TMP_ENV" ./deploy/trackdock.sh upgrade l1 --dry-run 2>/dev/null; then
+            echo "Downgrade guard unexpectedly succeeded" >&2
+            exit 1
+          fi
+          echo "[OK] Downgrade guard verified"
+
+  docker:
+    name: Docker Image Build Check
+    runs-on: ubuntu-latest
+    needs: [web, rust]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build production Docker image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          tags: trackdock:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

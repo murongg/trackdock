@@ -18,6 +18,7 @@ deploy/backups/
 node_modules/
 web/dist/
 sdks/*/dist/
+sdks/*/*.tgz
 .pnpm-store/
 *.tsbuildinfo
 
@@ -30,3 +31,10 @@ sdks/*/dist/
 .DS_Store
 .idea/
 .vscode/
+
+# Native SDK build outputs
+sdks/swift/.build/
+sdks/swift/.swiftpm/
+sdks/kotlin/.gradle/
+sdks/kotlin/.kotlin/
+sdks/kotlin/build/

@@ -1019,6 +1019,16 @@ pub async fn ingest_replay(
         &client.cors_origins,
         project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
     )?;
+    let result = store_replay(&state, client.project_id, req, None).await?;
+    Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+pub(super) async fn store_replay(
+    state: &AppState,
+    project_id: Uuid,
+    req: IncomingReplaySegment,
+    recorder_start: Option<i64>,
+) -> Result<Value, ApiError> {
     let now_ms = Utc::now().timestamp_millis();
     let count = req.events.as_array().map(|a| a.len()).unwrap_or(1) as u32;
     let started = clamp_timestamp_ms(req.started_at_ms, now_ms);
@@ -1027,16 +1037,20 @@ pub async fn ingest_replay(
     // Derive deterministic segment_id from (project_id, session_id, seq) so client network retries
     // deduplicate cleanly on `ON CONFLICT (segment_id)` instead of inserting duplicate frames.
     let mut hasher = blake3::Hasher::new();
-    hasher.update(client.project_id.as_bytes());
+    hasher.update(project_id.as_bytes());
     hasher.update(b":replay:");
     hasher.update(req.session_id.as_bytes());
     hasher.update(&req.seq.to_le_bytes());
+    // OpenPanel restarts chunk_index at zero after navigation within the same session.
+    if let Some(start) = recorder_start {
+        hasher.update(&start.to_le_bytes());
+    }
     let mut seg_bytes = [0u8; 16];
     seg_bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
 
     let seg = ReplaySegment {
         segment_id: Uuid::from_bytes(seg_bytes),
-        project_id: client.project_id,
+        project_id,
         session_id: req.session_id,
         profile_id: req.profile_id,
         seq: req.seq,
@@ -1047,10 +1061,7 @@ pub async fn ingest_replay(
         created_at_ms: now_ms,
     };
     state.events.insert_replay_segment(&seg).await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(json!({ "segment_id": seg.segment_id, "event_count": count })),
-    ))
+    Ok(json!({ "segment_id": seg.segment_id, "event_count": count }))
 }
 
 #[derive(Deserialize)]
@@ -1083,10 +1094,14 @@ pub async fn get_replay_segments(
     Path(session_id): Path<String>,
 ) -> Result<Json<Vec<ReplaySegment>>, ApiError> {
     let project_id = resolve_read_project(&state, &headers).await?;
-    let segs = state
+    let mut segs = state
         .events
         .query_replay_segments(project_id, &session_id)
         .await?;
+    // Stores sort by sequence. A repeated sequence signals a recorder restart within this session.
+    if segs.windows(2).any(|pair| pair[0].seq == pair[1].seq) {
+        segs.sort_by_key(|seg| (seg.started_at_ms, seg.seq));
+    }
     Ok(Json(segs))
 }
 

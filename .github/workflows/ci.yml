@@ -37,7 +37,7 @@ jobs:
         run: pnpm --dir web install --frozen-lockfile --ignore-scripts
 
       - name: Typecheck & build web bundle
-        run: pnpm --dir web build
+        run: pnpm --dir web build && node --test web/test/openpanel.test.mjs
 
       - name: Upload embedded web/dist artifact
         uses: actions/upload-artifact@v4
@@ -75,7 +75,7 @@ jobs:
         run: cargo build --release -p trackdock-server
 
   sdks:
-    name: Multi-Platform SDKs (TS, Python & Go)
+    name: Multi-Platform SDKs (TS, Python, Go & Kotlin)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,7 +99,7 @@ jobs:
 
       - name: Build & test TypeScript SDKs
         run: |
-          for sdk in web node nextjs react-native desktop; do
+          for sdk in web react vue solid node nextjs react-native desktop; do
             echo "=== Testing sdks/${sdk} ==="
             (
               cd "sdks/${sdk}"
@@ -123,6 +123,25 @@ jobs:
           cd sdks/go
           go vet ./...
           go test -race -v ./...
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Test Kotlin SDK
+        run: gradle -p sdks/kotlin test
+
+  swift:
+    name: Swift SDK
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --package-path sdks/swift
 
   deploy-lint:
     name: Deploy Script & Compose Validation (L0-L4)

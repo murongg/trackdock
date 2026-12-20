@@ -34,6 +34,12 @@ pub enum WorkerItem {
 
 enum Command {
     Ingest(QueuedWorkerItem),
+    Session(
+        Uuid,
+        String,
+        i64,
+        tokio::sync::oneshot::Sender<Option<String>>,
+    ),
     ForgetAnonymous(Uuid, String),
     Erase(Uuid, Option<String>, tokio::sync::oneshot::Sender<bool>),
 }
@@ -41,6 +47,7 @@ enum Command {
 struct QueuedWorkerItem {
     item: WorkerItem,
     wal_gen: Option<u64>,
+    session_reply: Option<tokio::sync::oneshot::Sender<String>>,
 }
 
 /// Sharded FIFO ingestion dispatcher with optional per-shard disk WAL and graceful drain.
@@ -65,6 +72,56 @@ pub struct IngestPermit<'a> {
 
 impl IngestPermit<'_> {
     pub async fn submit(&self, shard_key: &str, item: WorkerItem) -> TrackdockResult<()> {
+        self.enqueue(shard_key, item, None).await
+    }
+
+    // Cap HTTP wait for worker session replies so a slow DB batch flush cannot stall `/track`
+    // indefinitely; the event itself is already durably enqueued in the shard channel + WAL.
+    const SESSION_REPLY_TIMEOUT: Duration = Duration::from_millis(250);
+
+    // Mutation responses must not create or extend sessions, or reset the client's active ID.
+    pub async fn current_session(
+        &self,
+        project: Uuid,
+        device: &str,
+        now: i64,
+    ) -> TrackdockResult<Option<String>> {
+        let key = format!("{project}:{device}");
+        let idx = xxh3_64(key.as_bytes()) as usize % self.dispatcher.shards.len();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dispatcher.shards[idx]
+            .send(Command::Session(project, device.into(), now, tx))
+            .await
+            .map_err(|_| TrackdockError::Internal("ingest shard channel closed".into()))?;
+        match tokio::time::timeout(Self::SESSION_REPLY_TIMEOUT, rx).await {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(_)) => Err(TrackdockError::Internal("session worker closed".into())),
+            Err(_) => Ok(None),
+        }
+    }
+
+    // Only callers needing the assigned session wait for the worker. Never predict it before FIFO processing.
+    pub async fn submit_with_session(
+        &self,
+        shard_key: &str,
+        event: EnrichedEvent,
+    ) -> TrackdockResult<String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.enqueue(shard_key, WorkerItem::Event(event), Some(tx))
+            .await?;
+        match tokio::time::timeout(Self::SESSION_REPLY_TIMEOUT, rx).await {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(_)) => Err(TrackdockError::Internal("session worker closed".into())),
+            Err(_) => Ok(String::new()),
+        }
+    }
+
+    async fn enqueue(
+        &self,
+        shard_key: &str,
+        item: WorkerItem,
+        session_reply: Option<tokio::sync::oneshot::Sender<String>>,
+    ) -> TrackdockResult<()> {
         let idx = (xxh3_64(shard_key.as_bytes()) as usize) % self.dispatcher.shards.len();
         let slot = self.dispatcher.shards[idx]
             .reserve()
@@ -75,7 +132,11 @@ impl IngestPermit<'_> {
             None => None,
         };
         // No await after appending: cancellation must not strand an unqueued WAL entry.
-        slot.send(Command::Ingest(QueuedWorkerItem { item, wal_gen }));
+        slot.send(Command::Ingest(QueuedWorkerItem {
+            item,
+            wal_gen,
+            session_reply,
+        }));
         Ok(())
     }
 }
@@ -346,6 +407,9 @@ async fn run_shard_loop(
                 if let Some(delta) = session_tracker.process(&mut ev) {
                     sessions_buf.insert((delta.project_id, delta.session_id.clone()), delta);
                 }
+                if let Some(reply) = queued.session_reply {
+                    let _ = reply.send(ev.session_id.clone());
+                }
                 let triggered = alert_engine.evaluate_event(&ev);
                 if !triggered.is_empty() {
                     if let Some(meta_store) = meta.clone() {
@@ -410,6 +474,9 @@ async fn run_shard_loop(
             }
             maybe_item = rx.recv() => {
                 match maybe_item {
+                    Some(Command::Session(project, device, now, reply)) => {
+                        let _ = reply.send(session_tracker.current(project, device, now));
+                    }
                     Some(Command::ForgetAnonymous(project, device)) => {
                         session_tracker.forget_anonymous(project, device);
                     }

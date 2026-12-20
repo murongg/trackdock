@@ -1,6 +1,7 @@
 mod auth;
 pub mod cache;
 pub mod mcp;
+mod openpanel;
 pub mod realtime;
 mod routes_platform;
 
@@ -235,7 +236,18 @@ struct HealthResponse {
     topology: trackdock_core::config::TopologySummary,
 }
 
-async fn serve_tracker_script() -> impl IntoResponse {
+async fn serve_tracker_script(uri: Uri) -> impl IntoResponse {
+    let mut script = std::borrow::Cow::Borrowed(TRACKER_SCRIPT_JS);
+    if uri.path() == "/op1.js" {
+        if let Some(op) = WebAssets::get("op1.js") {
+            // Keep the data-attribute and window.td entry points for existing /op1.js installations.
+            script = std::borrow::Cow::Owned(format!(
+                "{}\nif (!window.openpanel && !window.__tdOpDeferred) {{ {} }}",
+                String::from_utf8_lossy(&op.data),
+                TRACKER_SCRIPT_JS
+            ));
+        }
+    }
     (
         StatusCode::OK,
         [
@@ -243,7 +255,7 @@ async fn serve_tracker_script() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=3600"),
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
-        TRACKER_SCRIPT_JS,
+        script,
     )
 }
 
@@ -351,19 +363,25 @@ async fn ingest_track(
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().copied();
     // Parse raw bytes directly so both `application/json` and `text/plain` (sendBeacon) work
     // without forcing CORS preflight OPTIONS requests.
-    let req: IncomingTrackRequest = serde_json::from_slice(&body)
-        .map_err(|e| TrackdockError::InvalidInput(format!("invalid JSON payload: {e}")))?;
-    let envelopes = req.into_vec();
-    if envelopes.is_empty() || envelopes.len() > 100 {
-        return Err(TrackdockError::InvalidInput(
-            "batch must contain between 1 and 100 events".into(),
-        )
-        .into());
-    }
-
+    let is_openpanel =
+        headers.contains_key("openpanel-client-id") && !headers.contains_key("trackdock-client-id");
+    let native = if is_openpanel {
+        None
+    } else {
+        let req: IncomingTrackRequest = serde_json::from_slice(&body)
+            .map_err(|e| TrackdockError::InvalidInput(format!("invalid JSON payload: {e}")))?;
+        let batch = req.into_vec();
+        if !(1..=100).contains(&batch.len()) {
+            return Err(TrackdockError::InvalidInput(
+                "batch must contain between 1 and 100 events".into(),
+            )
+            .into());
+        }
+        Some(batch)
+    };
     let fallback_cid = query
         .cid
-        .or_else(|| envelopes.first().and_then(|e| e.client_id.clone()));
+        .or_else(|| native.as_ref()?.first()?.client_id.clone());
 
     let client =
         resolve_client_with_scope(&state, &headers, fallback_cid, AccessScope::Write).await?;
@@ -416,8 +434,26 @@ async fn ingest_track(
     let daily_salt = now.format("%Y-%m-%d").to_string();
     let default_device_id = compute_device_id(&ip, ua, client.project_id, &daily_salt);
 
+    let envelopes = match native {
+        Some(events) => events,
+        None => match openpanel::decode(&state, client.project_id, &headers, &body).await? {
+            openpanel::Request::Events(events) => events,
+            openpanel::Request::Handled(mut result) => {
+                result["deviceId"] = json!(default_device_id);
+                if result["sessionId"].is_null() {
+                    result["sessionId"] = json!(
+                        ingest
+                            .current_session(client.project_id, &default_device_id, received_at_ms)
+                            .await?
+                    );
+                }
+                return Ok((StatusCode::ACCEPTED, Json(result)));
+            }
+        },
+    };
     let accepted = envelopes.len();
     let mut pending = Vec::with_capacity(accepted);
+    let mut result = json!({ "accepted": accepted });
     for env in envelopes {
         let p = env.payload;
         let source = match p
@@ -445,6 +481,9 @@ async fn ingest_track(
             .profile_id
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| device_id.clone());
+        if is_openpanel && accepted == 1 {
+            result["deviceId"] = json!(device_id);
+        }
         let ts = clamp_timestamp_ms(p.timestamp, received_at_ms);
         // Route events and alias/identify mutations by (project_id, device_id) so an anonymous
         // device that calls identify mid-session stays on the same worker shard and keeps its
@@ -454,15 +493,16 @@ async fn ingest_track(
         let mut props = sanitize_properties(p.properties);
 
         match env.kind.as_str() {
-            "identify" => {
+            "identify" | "assign_group" if env.kind == "identify" || is_openpanel => {
                 pending.push((
                     device_shard_key,
                     WorkerItem::Mutation(ProfileMutation::Identify {
                         project_id: client.project_id,
                         profile_id,
                         // A backend's shared IP/UA must never become a user's device alias.
-                        device_id: (explicit_device
-                            || !matches!(source, EventSource::Server | EventSource::Webhook))
+                        device_id: (env.kind == "identify"
+                            && (explicit_device
+                                || !matches!(source, EventSource::Server | EventSource::Webhook)))
                         .then_some(device_id),
                         email: p.email,
                         first_name: p.first_name,
@@ -633,10 +673,27 @@ async fn ingest_track(
     }
     // Validate the whole request before committing any prefix to the WAL.
     for (key, item) in pending {
-        ingest.submit(&key, item).await?;
+        match item {
+            WorkerItem::Event(event) if is_openpanel && accepted == 1 => {
+                let session = ingest.submit_with_session(&key, event).await?;
+                if !session.is_empty() {
+                    result["sessionId"] = json!(session);
+                }
+            }
+            item => {
+                ingest.submit(&key, item).await?;
+                if let Some(device) = result["deviceId"].as_str() {
+                    result["sessionId"] = json!(
+                        ingest
+                            .current_session(client.project_id, device, received_at_ms)
+                            .await?
+                    );
+                }
+            }
+        }
     }
 
-    Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": accepted }))))
+    Ok((StatusCode::ACCEPTED, Json(result)))
 }
 
 async fn query_live_stats(

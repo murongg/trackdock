@@ -7,10 +7,12 @@ Thank you for contributing to **Trackdock**! Before opening a pull request, read
 ## 1. Prerequisites
 
 - **Rust**: `1.85+` (MSRV declared in [`Cargo.toml`](./Cargo.toml))
-- **Node.js & pnpm**: Node `20+` and `pnpm 9+` (for `web/`, `sdks/web`, `sdks/node`, `sdks/nextjs`, `sdks/react-native`)
+- **Node.js & pnpm**: Node `20+` and `pnpm 9+` for the dashboard and TypeScript SDKs
 - **Optional (for SDKs & L1–L4 testing)**:
   - Python `3.10+` (`sdks/python`)
   - Go `1.21+` (`sdks/go`)
+  - Swift 5.9+ on macOS (`sdks/swift`)
+  - JDK 17 and Gradle 8.13 (`sdks/kotlin`)
   - Docker + Docker Compose (`deploy/docker-compose.l1..l3.yml`)
 
 ---
@@ -78,6 +80,7 @@ Run the commands that cover your changes and include passing results in your PR 
 ```bash
 # Frontend build & strict TypeScript check
 pnpm --dir web build
+node --test web/test/openpanel.test.mjs
 
 # Rust workspace tests & warning-free binary build
 cargo test --workspace
@@ -85,6 +88,12 @@ cargo build -p trackdock-server
 
 # SDK checks (when touching sdks/* or /track protocol)
 pnpm --dir sdks/web build && node --test sdks/web/test/*.mjs
+# Framework adapters link to the built @trackdock/web package.
+for sdk in react vue solid desktop; do
+  (cd "sdks/$sdk" && pnpm install && pnpm build && pnpm test) || exit 1
+done
+swift test --package-path sdks/swift
+gradle -p sdks/kotlin test
 pnpm --dir sdks/node build && node --test sdks/node/test/*.mjs
 ./web/node_modules/.bin/tsc -p sdks/nextjs/tsconfig.json && node --test sdks/nextjs/test/*.mjs
 ./web/node_modules/.bin/tsc -p sdks/react-native/tsconfig.json && node --test sdks/react-native/test/*.mjs

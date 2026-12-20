@@ -246,6 +246,18 @@ pub trait MetadataStore: Send + Sync {
     async fn revoke_client(&self, project_id: Uuid, client_record_id: Uuid)
         -> TrackdockResult<bool>;
 
+    async fn upsert_analytics_group(
+        &self,
+        project: Uuid,
+        id: &str,
+        data: serde_json::Value,
+    ) -> TrackdockResult<()>;
+    async fn analytics_group(
+        &self,
+        project: Uuid,
+        id: &str,
+    ) -> TrackdockResult<Option<serde_json::Value>>;
+
     async fn get_system_state(&self, key: &str) -> TrackdockResult<Option<String>>;
     async fn set_system_state(&self, key: &str, value: &str) -> TrackdockResult<()>;
     async fn ensure_default_project(&self) -> TrackdockResult<ClientRecord>;

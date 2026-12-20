@@ -83,3 +83,45 @@ test('desktop SDK persists install_id and replays offline-queued events after re
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('desktop associates counters and AI usage with the active profile until logout', async () => {
+  const events = [];
+  const td = createTrackdockDesktop({
+    clientId: 'td_pub_demo', apiUrl: 'https://example.test', deviceId: 'synth_install',
+    flushIntervalMs: 0,
+    fetchImpl: async (_, init) => {
+      events.push(...JSON.parse(init.body));
+      return { ok: true };
+    },
+  });
+  td.setGlobalProperties({ channel: 'synth' });
+  td.alias('synth_u1');
+  td.alias('synth_install');
+  td.increment('exports');
+  td.decrement('credits', 2);
+  td.trackAiGeneration({ model: 'synth_model', inputTokens: 15, latencyMs: 45 });
+  td.clear();
+  td.screenView('Welcome');
+  await td.shutdown();
+
+  assert.deepEqual(events.map(e => e.type), ['alias', 'increment', 'decrement', 'track', 'track']);
+  for (const { payload } of events.slice(0, 4)) {
+    assert.equal(payload.source, 'desktop');
+    assert.equal(payload.profileId, 'synth_u1');
+    assert.equal(payload.deviceId, 'synth_install');
+  }
+  assert.equal(events[1].payload.property, 'exports');
+  assert.equal(events[1].payload.value, 1);
+  assert.equal(events[2].payload.value, 2);
+  const ai = events[3].payload;
+  assert.equal(ai.name, '$ai_generation');
+  assert.equal(ai.properties.channel, 'synth');
+  assert.equal(ai.properties.input_tokens, 15);
+  assert.equal(ai.properties.latency_ms, 45);
+  assert.equal(ai.properties.status, 'ok');
+  const welcome = events[4].payload;
+  assert.equal(welcome.path, '/Welcome');
+  assert.equal(welcome.deviceId, 'synth_install');
+  assert.equal(welcome.profileId, undefined);
+  assert.equal(welcome.properties.channel, undefined);
+});

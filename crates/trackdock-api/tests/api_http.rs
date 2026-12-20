@@ -2416,3 +2416,310 @@ async fn query_sessions_lists_filters_and_paginates_visitor_sessions() {
     assert_eq!(filtered["sessions"][0]["profile_id"], "usr_engaged");
     assert_eq!(filtered["sessions"][0]["is_bounce"], false);
 }
+
+async fn op_send(app: &axum::Router, cid: &str, event: Value) -> (StatusCode, Value) {
+    let req = Request::post("/track")
+        .header("openpanel-client-id", cid)
+        .header("openpanel-sdk-name", "web")
+        .header("openpanel-sdk-version", "1.5.0")
+        .header("content-type", "application/json")
+        .body(Body::from(event.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn openpanel_official_web_session_groups_revenue_and_replay() {
+    let (app, cid, pid) = setup_app().await;
+    let now = chrono::Utc::now();
+    let stamp = (now - chrono::Duration::seconds(20)).to_rfc3339();
+    let range =
+        json!({"start_ms":now.timestamp_millis()-60000,"end_ms":now.timestamp_millis()+60000});
+    let (status, first) = op_send(&app, &cid, json!({"type":"track","payload":{
+        "name":"screen_view", "properties":{"__path":"https://app.example.test/docs?utm_source=synth&utm_campaign=a%20b&token=omit",
+        "__referrer":"https://ref.example.test/", "__deviceId":"synth_dev","__timestamp":stamp, "__title":"Docs"}
+    }})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    assert_eq!(first["deviceId"], "synth_dev");
+    let sid = first["sessionId"].as_str().unwrap();
+    assert!(!sid.is_empty());
+
+    for event in [
+        json!({"type":"group","payload":{"id":"org_demo","name":"Demo","type":"company","properties":{"tier":"demo"}}}),
+        json!({"type":"identify","payload":{"profileId":42,"deviceId":"synth_dev","properties":{"plan":"demo"}}}),
+        json!({"type":"assign_group","payload":{"profileId":42,"groupIds":["org_demo"]}}),
+        json!({"type":"ai","payload":{"kind":"generation","profileId":42,"deviceId":"synth_dev","groups":["org_demo"],
+            "model":"synth_model","traceId":"trace_demo","usage":{"inputTokens":32,"outputTokens":5},
+            "cost":0.002,"latencyMs":300,"timestamp":now.to_rfc3339(),"privacyMode":true,"input":"omit"}}),
+    ] {
+        let (status, result) = op_send(&app, &cid, event).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{result}");
+    }
+    let (_, last) = op_send(&app,&cid,json!({"type":"track","payload":{"name":"revenue",
+        "profileId":42,"groups":["org_demo"],"properties":{"__deviceId":"synth_dev","__revenue":2000}
+    }})).await;
+    assert_eq!(last["sessionId"], sid);
+    let chunk = json!({"type":"replay","payload":{"sessionId":sid,"chunk_index":0,"events_count":1,
+        "started_at":stamp,"ended_at":stamp,"payload":"[{\"type\":2,\"data\":{}}]"}});
+    for _ in 0..2 {
+        assert_eq!(
+            op_send(&app, &cid, chunk.clone()).await.0,
+            StatusCode::ACCEPTED
+        );
+    }
+    let (_, segments) = send_json(
+        &app,
+        Method::GET,
+        &format!("/v1/query/replays/{sid}"),
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(segments.as_array().unwrap().len(), 1);
+    assert_eq!(segments[0]["payload"][0]["type"], 2);
+    // Navigation restarts the recorder counter, even when the browsing session continues.
+    for (index, seconds_ago) in [(1, 15), (0, 10)] {
+        let mut next = chunk.clone();
+        let time = (now - chrono::Duration::seconds(seconds_ago)).to_rfc3339();
+        next["payload"]["chunk_index"] = json!(index);
+        next["payload"]["started_at"] = json!(time);
+        next["payload"]["ended_at"] = json!(time);
+        assert_eq!(op_send(&app, &cid, next).await.0, StatusCode::ACCEPTED);
+    }
+    let (_, segments) = send_json(
+        &app,
+        Method::GET,
+        &format!("/v1/query/replays/{sid}"),
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    let order: Vec<_> = segments
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(order, [0, 1, 0]);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let (_, page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(json!({"project_id":pid,"range":range,"filters":[],"limit":20})),
+    )
+    .await;
+    let rows = page["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let view = rows.iter().find(|e| e["name"] == "screen_view").unwrap();
+    assert_eq!(view["session_id"], sid);
+    assert_eq!(view["path"], "/docs");
+    assert_eq!(view["origin"], "https://app.example.test");
+    assert_eq!(view["utm_source"], "synth");
+    assert_eq!(view["utm_campaign"], "a b");
+    assert_eq!(view["referrer"], "https://ref.example.test/");
+    assert_eq!(view["created_at_ms"], now.timestamp_millis() - 20000);
+    assert!(!view.to_string().contains("token=omit"));
+    let revenue = rows.iter().find(|e| e["name"] == "$revenue").unwrap();
+    assert_eq!(revenue["revenue"], 20.0);
+    assert_eq!(revenue["currency"], "USD");
+    assert_eq!(revenue["properties"]["group_id"], "org_demo");
+    assert_eq!(revenue["properties"]["group_name"], "Demo");
+    let ai = rows.iter().find(|e| e["name"] == "$ai_generation").unwrap();
+    assert_eq!(ai["profile_id"], "42");
+    assert_eq!(ai["properties"]["trace_id"], "trace_demo");
+    assert_eq!(ai["properties"]["input_tokens"], 32);
+    assert_eq!(ai["properties"]["cost_usd"], 0.002);
+    assert!(!ai.to_string().contains("omit"));
+}
+
+#[tokio::test]
+async fn openpanel_rejects_invalid_envelopes_and_preserves_native_contract() {
+    let (app, cid, _) = setup_app().await;
+    for event in [
+        json!({"type":"unknown","payload":{}}),
+        json!({"type":"replay","payload":{"sessionId":"synth","payload":"invalid"}}),
+        json!({"type":"ai","payload":{"kind":"unknown","traceId":"synth"}}),
+        json!({"type":"ai","payload":{"kind":"span","traceId":"synth","latencyMs":-1}}),
+        json!({"type":"ai","payload":{"kind":"trace","traceId":"synth","cost":"invalid"}}),
+        json!({"type":"track","payload":{"name":"revenue","properties":{"__revenue":100,"currency":42}}}),
+        json!({"type":"track","payload":{"name":"revenue","properties":{"__revenue":"bad"}}}),
+        json!({"type":"group","payload":{"id":"","name":"Demo","type":"company"}}),
+    ] {
+        assert_eq!(op_send(&app, &cid, event).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (_, resp) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!({"type":"revenue","payload":{"revenue":20,"currency":"USD"}})),
+    )
+    .await;
+    assert_eq!(resp, json!({"accepted":1}));
+}
+
+#[tokio::test]
+async fn openpanel_ai_uses_trace_fields_without_billing_or_raw_content() {
+    let (app, cid, pid) = setup_app().await;
+    for kind in ["trace", "span", "generation", "embedding"] {
+        let (status, _) = op_send(&app, &cid, json!({"type":"ai","payload":{
+            "kind":kind,"traceId":"synth_trace","spanId":"synth_span","parentId":"synth_parent",
+            "input":"raw_input","output":"raw_output","tools":["raw_tool"],"error":{"message":"raw_error"},
+            "properties":{"__revenue":100}
+        }})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{kind}");
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (_, page) = send_json(&app, Method::POST, "/v1/query/events", &cid, "application/json",
+        Some(json!({"project_id":pid,"range":{"start_ms":now-60000,"end_ms":now+60000},"filters":[],"limit":20}))).await;
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    for event in events {
+        assert!(event["revenue"].is_null());
+        assert_eq!(event["properties"]["parent_id"], "synth_parent");
+        assert_eq!(event["properties"]["span_id"], "synth_span");
+        assert_eq!(event["properties"]["status"], "error");
+        assert!(!event.to_string().contains("raw_"));
+    }
+}
+
+#[tokio::test]
+async fn openpanel_non_event_calls_keep_active_session_and_currency_units() {
+    let (app, cid, pid) = setup_app().await;
+    let (_, first) = op_send(
+        &app,
+        &cid,
+        json!({"type":"track","payload":{"name":"start"}}),
+    )
+    .await;
+    assert!(first["sessionId"].is_string());
+    for event in [
+        json!({"type":"identify","payload":{"profileId":"synth_actor","properties":{"plan":"demo"}}}),
+        json!({"type":"increment","payload":{"profileId":"synth_actor","property":"visits"}}),
+        json!({"type":"group","payload":{"id":"synth_g","type":"org","name":"Synthetic"}}),
+        json!({"type":"assign_group","payload":{"profileId":"synth_actor","groupIds":["synth_g"]}}),
+        json!({"type":"track","payload":{"profileId":"synth_actor","name":"revenue","properties":{"__revenue":300,"__currency":"jpy"}}}),
+        json!({"type":"track","payload":{"profileId":"synth_actor","name":"revenue","properties":{"__revenue":1250,"currency":"KWD"}}}),
+    ] {
+        let (status, result) = op_send(&app, &cid, event.clone()).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(result["sessionId"], first["sessionId"], "{event}");
+        assert_eq!(result["deviceId"], first["deviceId"]);
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (_,metrics) = send_json(&app,Method::POST,"/v1/query/metrics",&cid,"application/json",
+        Some(json!({"project_id":pid,"range":{"start_ms":now-60000,"end_ms":now+60000},"filters":[]}))).await;
+    assert_eq!(
+        metrics["revenue_by_currency"],
+        json!({"JPY":300.0,"KWD":1.25})
+    );
+    assert_eq!(metrics["total_events"], 3);
+}
+
+#[tokio::test]
+async fn openpanel_group_metadata_round_trip_is_project_scoped() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let project = store.ensure_default_project().await.unwrap().project_id;
+    for name in ["first", "latest"] {
+        store
+            .upsert_analytics_group(project, "synth_group", json!({"name":name}))
+            .await
+            .unwrap();
+    }
+    assert!(store
+        .analytics_group(Uuid::nil(), "synth_group")
+        .await
+        .unwrap()
+        .is_none());
+    let snapshot = store.export_metadata_snapshot().await.unwrap();
+    let other = SqliteStore::open_in_memory().await.unwrap();
+    other.import_metadata_snapshot(&snapshot).await.unwrap();
+    assert_eq!(
+        other.analytics_group(project, "synth_group").await.unwrap(),
+        Some(json!({"name":"latest"}))
+    );
+}
+
+#[tokio::test]
+async fn openpanel_assign_group_requires_profile_and_refreshes_cached_group_metadata() {
+    let (app, cid, pid) = setup_app().await;
+
+    // Missing profileId on assign_group must be rejected rather than creating an anonymous profile.
+    let (status, _) = op_send(
+        &app,
+        &cid,
+        json!({"type":"assign_group","payload":{"groupIds":["synth_g"]}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Seed group -> emit event (populates cache) -> rename group (refreshes cache) -> next event sees new name.
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"group","payload":{"id":"synth_g","type":"company","name":"Original Co"}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"track","payload":{"name":"step_one","groups":["synth_g"]}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"group","payload":{"id":"synth_g","type":"company","name":"Renamed Co"}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        op_send(
+            &app,
+            &cid,
+            json!({"type":"track","payload":{"name":"step_two","groups":["synth_g"]}})
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (_, page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(json!({"project_id":pid,"range":{"start_ms":now-60000,"end_ms":now+60000},"filters":[],"limit":10})),
+    )
+    .await;
+    let events = page["events"].as_array().unwrap();
+    let e1 = events.iter().find(|e| e["name"] == "step_one").unwrap();
+    let e2 = events.iter().find(|e| e["name"] == "step_two").unwrap();
+    assert_eq!(e1["properties"]["group_name"], "Original Co");
+    assert_eq!(e2["properties"]["group_name"], "Renamed Co");
+}

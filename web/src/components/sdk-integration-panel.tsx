@@ -25,7 +25,7 @@ interface SdkIntegrationPanelProps {
 
 /**
  * Unified OpenPanel-style SDK Integration Hub covering all three project platforms:
- * - Web: Drop-in `/td.js` script tag, Next.js (`@trackdock/nextjs`), React/Vite (`@trackdock/web`), Vue/Astro
+ * - Web: Drop-in `/td.js` script tag, Next.js, React, Vue, Solid, vanilla Web/Astro and OpenPanel
  * - App: React Native / Expo (`@trackdock/react-native`), Electron & Tauri (`@trackdock/desktop`), Swift (iOS & macOS), Kotlin (Android), Flutter
  * - Backend / API: Node.js (`@trackdock/node`), Python (`trackdock`), Go (`trackdock-go`), Rust, cURL
  */
@@ -73,11 +73,12 @@ export function SdkIntegrationPanel({
 ></script>
 
 <script>
-  // Optional: track custom events, user identity, and revenue
   window.td = window.td || function () { (window.td.q = window.td.q || []).push(arguments); };
-  window.td('identify', { profileId: 'user_42', email: 'user@example.com' });
-  window.td('track', 'signup_completed', { plan: 'pro' });
-  window.td('revenue', 49, 'USD', { plan: 'pro' });
+  function onPurchaseConfirmed(profileId, amount, plan) {
+    window.td('identify', { profileId });
+    window.td('track', 'plan_activated', { plan });
+    window.td('revenue', amount, 'USD', { plan });
+  }
 </script>`,
         },
         {
@@ -85,12 +86,15 @@ export function SdkIntegrationPanel({
           label: 'Next.js',
           badge: 'App Router + GEO',
           installCmd: 'pnpm add @trackdock/nextjs',
-          filename: 'app/layout.tsx',
+          filename: 'app/analytics.tsx',
           language: 'tsx',
           code: `import Script from 'next/script';
-import { buildTrackdockScriptProps, createAiCrawlerReporter } from '@trackdock/nextjs';
+import {
+  buildTrackdockScriptProps, createAiCrawlerReporter,
+  identifyUser, setGlobalProperties, trackRevenue, clear,
+} from '@trackdock/nextjs';
 
-// 1. Drop into app/layout.tsx
+// Render <TrackdockHead /> once in app/layout.tsx
 const tdProps = buildTrackdockScriptProps({
   clientId: '${cid}',
   apiUrl: '${origin}',
@@ -103,7 +107,18 @@ export function TrackdockHead() {
   return <Script {...tdProps} strategy="afterInteractive" />;
 }
 
-// 2. Optional: report GPTBot / PerplexityBot / ClaudeBot hits in middleware.ts
+// Call from client-side event handlers
+export function onPurchaseConfirmed(profileId: string, plan: string, amountUsd: number) {
+  identifyUser(profileId);
+  setGlobalProperties({ plan });
+  trackRevenue(amountUsd, 'USD');
+}
+
+export function onSignOut() {
+  clear();
+}
+
+// Optional: report GPTBot / PerplexityBot / ClaudeBot hits in middleware.ts
 export const reportAiBot = createAiCrawlerReporter({
   clientId: '${cid}',
   apiUrl: '${origin}',
@@ -111,8 +126,83 @@ export const reportAiBot = createAiCrawlerReporter({
         },
         {
           id: 'react',
-          label: 'React / Vite',
-          badge: 'TypeScript',
+          label: 'React',
+          installCmd: 'pnpm add ./trackdock-web-0.1.0.tgz ./trackdock-react-0.1.0.tgz',
+          filename: 'src/main.tsx',
+          language: 'tsx',
+          code: `// Build both tarballs per the Trackdock README and copy them to the app root.
+import { createRoot } from 'react-dom/client';
+import { createTrackdock, TrackdockProvider, useTrackdock } from '@trackdock/react';
+
+const td = createTrackdock({
+  clientId: '${cid}',
+  apiUrl: '${origin}/e',
+  trackScreenViews: true,
+});
+
+function App() {
+  const analytics = useTrackdock();
+  return <button onClick={() => analytics.track('upgrade_clicked')}>Upgrade</button>;
+}
+
+createRoot(document.getElementById('root')!).render(
+  <TrackdockProvider value={td}><App /></TrackdockProvider>
+);`,
+        },
+        {
+          id: 'vue',
+          label: 'Vue 3',
+          installCmd: 'pnpm add ./trackdock-web-0.1.0.tgz ./trackdock-vue-0.1.0.tgz',
+          filename: 'src/main.ts',
+          language: 'typescript',
+          code: `// Build both tarballs per the Trackdock README and copy them to the app root.
+import { createApp, h } from 'vue';
+import { createTrackdock, TrackdockPlugin, useTrackdock } from '@trackdock/vue';
+
+const td = createTrackdock({
+  clientId: '${cid}',
+  apiUrl: '${origin}/e',
+  trackScreenViews: true,
+});
+
+const app = createApp({
+  setup() {
+    const analytics = useTrackdock();
+    return () => h('button', {
+      onClick: () => analytics.track('upgrade_clicked'),
+    }, 'Upgrade');
+  },
+});
+app.use(TrackdockPlugin, td);
+app.mount('#app');`,
+        },
+        {
+          id: 'solid',
+          label: 'SolidJS',
+          installCmd: 'pnpm add ./trackdock-web-0.1.0.tgz ./trackdock-solid-0.1.0.tgz',
+          filename: 'src/index.tsx',
+          language: 'tsx',
+          code: `// Build both tarballs per the Trackdock README and copy them to the app root.
+import { render } from 'solid-js/web';
+import { createTrackdock, TrackdockProvider, useTrackdock } from '@trackdock/solid';
+
+const td = createTrackdock({
+  clientId: '${cid}',
+  apiUrl: '${origin}/e',
+  trackScreenViews: true,
+});
+
+function App() {
+  const analytics = useTrackdock();
+  return <button onClick={() => analytics.track('upgrade_clicked')}>Upgrade</button>;
+}
+
+render(() => <TrackdockProvider value={td}><App /></TrackdockProvider>,
+  document.getElementById('root')!);`,
+        },
+        {
+          id: 'web',
+          label: 'Web / Vite',
           installCmd: 'pnpm add @trackdock/web',
           filename: 'src/lib/analytics.ts',
           language: 'typescript',
@@ -127,13 +217,36 @@ export const td = createTrackdock({
   cookieless: true,
 });
 
-td.identify({ profileId: 'user_42', email: 'user@example.com' });
-td.track('signup_completed', { plan: 'pro', seats: 5 });
-td.revenue(49, 'USD', { plan: 'pro' });`,
+export function onSignup(profileId: string, plan: string) {
+  td.identify({ profileId });
+  td.track('signup_completed', { plan });
+}
+
+export function onPurchaseConfirmed(amountUsd: number, plan: string) {
+  td.revenue(amountUsd, 'USD', { plan });
+}`,
         },
         {
-          id: 'vue',
-          label: 'Vue / Astro',
+          id: 'openpanel',
+          label: 'OpenPanel',
+          installCmd: 'pnpm add @openpanel/web@1.5.0',
+          filename: 'src/lib/analytics.ts',
+          language: 'typescript',
+          code: `import { OpenPanel } from '@openpanel/web';
+
+export function startAfterConsent() {
+  return new OpenPanel({
+    clientId: '${cid}',
+    apiUrl: '${origin}',
+    trackScreenViews: true,
+    trackOutgoingLinks: true,
+    trackAttributes: true,
+  });
+}`,
+        },
+        {
+          id: 'astro',
+          label: 'Astro',
           installCmd: 'pnpm add @trackdock/web',
           filename: 'src/plugins/trackdock.ts',
           language: 'typescript',
@@ -158,23 +271,35 @@ export const td = createTrackdock({
           installCmd: 'pnpm add @trackdock/react-native',
           filename: 'src/analytics.ts',
           language: 'typescript',
-          code: `import { createTrackdockMobile } from '@trackdock/react-native';
+          code: `import { Platform } from 'react-native';
+import { createTrackdockMobile, type AiGenerationInput } from '@trackdock/react-native';
 
 export const td = createTrackdockMobile({
   clientId: '${cid}',
   apiUrl: '${origin}',
   appContext: {
     appVersion: '1.4.0',
-    os: 'ios', // or Platform.OS
+    os: Platform.OS,
   },
   batchSize: 15,
   flushIntervalMs: 3000,
 });
 
-td.identify({ profileId: 'user_42', email: 'user@example.com' });
-td.screenView('/HomeFeed');
-td.track('workout_completed', { duration_sec: 1800 });
-td.revenue(9.99, 'USD', { sku: 'pro_monthly' });`,
+td.appLaunch();
+
+export function onSignIn(profileId: string) {
+  td.identify({ profileId });
+  td.screenView('/HomeFeed');
+}
+
+export function onWorkoutGenerated(usage: AiGenerationInput) {
+  td.trackAiGeneration(usage);
+  td.track('workout_generated');
+}
+
+export function onPurchaseConfirmed(sku: string, amountUsd: number) {
+  td.revenue(amountUsd, 'USD', { sku });
+}`,
         },
         {
           id: 'electron',
@@ -201,9 +326,9 @@ export async function initAnalytics() {
   });
 
   td.appLaunch({ channel: 'stable' });
-  td.identify({ profileId: 'user_42', email: 'user@example.com' });
-  td.screen('/Workspace');
-  td.track('command_palette_opened', { shortcut: 'Cmd+K' });
+  // After sign-in: td.identify({ profileId });
+  // On navigation: td.screenView('/Workspace');
+  // On sign-out: td.clear();
 
   app.on('before-quit', () => {
     void td.shutdown();
@@ -233,8 +358,11 @@ export const td = createTrackdockDesktop({
 });
 
 td.appLaunch();
-td.screen('/Editor');
-td.track('file_exported', { format: 'markdown' });
+
+export function onFileExported(format: string) {
+  td.track('file_exported', { format });
+  td.increment('exports');
+}
 
 window.addEventListener('beforeunload', () => {
   void td.flush();
@@ -243,76 +371,69 @@ window.addEventListener('beforeunload', () => {
         {
           id: 'swift',
           label: 'Swift (iOS & macOS)',
-          filename: 'TrackdockClient.swift',
+          badge: 'SwiftPM',
+          filename: 'Analytics.swift',
           language: 'swift',
-          code: `import Foundation
+          code: `// Add sdks/swift as a local Swift package and link the Trackdock product.
+import Foundation
+import Trackdock
 
-struct Trackdock {
-  static let endpoint = URL(string: "${origin}/track")!
-  static let clientId = "${cid}"
+@MainActor
+final class Analytics {
+    // Persist deviceId in UserDefaults so sessions & retention stay linked across app launches.
+    private static let deviceId: String = {
+        let key = "trackdock.deviceId"
+        if let saved = UserDefaults.standard.string(forKey: key) { return saved }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
 
-  static func track(_ name: String, screen: String = "/Home", properties: [String: Any] = [:]) {
-    var req = URLRequest(url: endpoint)
-    req.httpMethod = "POST"
-    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    req.setValue(clientId, forHTTPHeaderField: "trackdock-client-id")
+    let td = Trackdock(
+        clientId: "${cid}",
+        apiUrl: URL(string: "${origin}")!,
+        deviceId: Analytics.deviceId
+    )
 
-    #if os(macOS)
-    let source = "desktop"
-    let osName = "macOS"
-    #else
-    let source = "mobile"
-    let osName = "iOS"
-    #endif
+    func onSignIn(profileId: String, email: String? = nil) async throws {
+        try await td.identify(profileId, email: email)
+        try await td.screenView("Home")
+    }
 
-    var mergedProps = properties
-    mergedProps["os"] = mergedProps["os"] ?? osName
-
-    let body: [String: Any] = [
-      "type": "track",
-      "payload": [
-        "name": name,
-        "source": source,
-        "path": screen,
-        "properties": mergedProps
-      ]
-    ]
-    req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-    URLSession.shared.dataTask(with: req).resume()
-  }
-}
-
-Trackdock.track("screen_view", screen: "/Onboarding", properties: ["app_version": "1.4.0"])`,
+    func onPurchaseConfirmed(amount: Double) async throws {
+        try await td.revenue(amount, currency: "USD")
+    }
+}`,
         },
         {
           id: 'kotlin',
           label: 'Kotlin (Android)',
-          filename: 'TrackdockClient.kt',
+          badge: 'Gradle',
+          filename: 'Analytics.kt',
           language: 'kotlin',
-          code: `import okhttp3.*
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
+          code: `// settings.gradle.kts: includeBuild("../trackdock/sdks/kotlin")
+// app/build.gradle.kts: dependencies { implementation("io.trackdock:trackdock:0.1.0") }
+// AndroidManifest.xml: <uses-permission android:name="android.permission.INTERNET" />
+import android.content.Context
+import io.trackdock.Trackdock
+import java.util.UUID
 
-object Trackdock {
-  private val http = OkHttpClient()
-  private val json = "application/json; charset=utf-8".toMediaType()
+fun createAnalytics(context: Context): Trackdock {
+    // Persist deviceId in SharedPreferences so sessions & retention stay linked across restarts.
+    val prefs = context.getSharedPreferences("trackdock", Context.MODE_PRIVATE)
+    val deviceId = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
+        prefs.edit().putString("device_id", it).apply()
+    }
+    return Trackdock(clientId = "${cid}", apiUrl = "${origin}", deviceId = deviceId)
+}
 
-  fun track(name: String, screen: String = "/Home", profileId: String? = null) {
-    val pidJson = profileId?.let { '"' + it.replace("\\", "\\\\").replace("\"", "\\\"") + '"' } ?: "null"
-    val payload = """
-      {"type":"track","payload":{"name":"$name","source":"mobile","path":"$screen","profileId":${'$'}pidJson}}
-    """.trimIndent()
+suspend fun onSignIn(td: Trackdock, profileId: String, email: String? = null) {
+    td.identify(profileId, email = email)
+    td.screenView("Home")
+}
 
-    val req = Request.Builder()
-      .url("${origin}/track")
-      .header("trackdock-client-id", "${cid}")
-      .post(payload.toRequestBody(json))
-      .build()
-    http.newCall(req).enqueue(object : Callback {
-      override fun onFailure(call: Call, e: java.io.IOException) {}
-      override fun onResponse(call: Call, response: Response) { response.close() }
-    })
-  }
+suspend fun onPurchaseConfirmed(td: Trackdock, amount: Double) {
+    td.revenue(amount, currency = "USD")
 }`,
         },
         {

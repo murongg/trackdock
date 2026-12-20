@@ -263,6 +263,15 @@ fn deterministic_webhook_event_id(project_id: Uuid, provider: &str, external_id:
     Uuid::from_bytes(bytes)
 }
 
+pub fn currency_unit(currency: &str) -> f64 {
+    match currency {
+        "BIF" | "CLP" | "DJF" | "GNF" | "JPY" | "KMF" | "KRW" | "MGA" | "PYG" | "RWF" | "VND"
+        | "VUV" | "XAF" | "XOF" | "XPF" => 1.0,
+        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 1000.0,
+        _ => 100.0,
+    }
+}
+
 /// Maps Stripe webhook payloads (`checkout.session.completed`, `invoice.paid`, `charge.succeeded`,
 /// and refund reversals `charge.refunded` / `refund.created`) into a canonical `$revenue`
 /// `EnrichedEvent` with `EventSource::Webhook`. Refunds emit negative `revenue` so `SUM(revenue)`
@@ -319,12 +328,7 @@ pub fn parse_stripe_webhook(
         .unwrap_or("USD")
         .to_ascii_uppercase();
 
-    let unit = match currency.as_str() {
-        "BIF" | "CLP" | "DJF" | "GNF" | "JPY" | "KMF" | "KRW" | "MGA" | "PYG" | "RWF" | "VND"
-        | "VUV" | "XAF" | "XOF" | "XPF" => 1.0,
-        "BHD" | "JOD" | "KWD" | "OMR" | "TND" => 1000.0,
-        _ => 100.0,
-    };
+    let unit = currency_unit(&currency);
     let revenue = if is_refund {
         -amount_cents
     } else {

@@ -13,8 +13,8 @@ use crate::{
     MetricsResult, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole,
     OrganizationRecord, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery,
     ProjectRecord, ProjectType, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
-    SessionBreakdownQuery, SessionDelta, ShareLinkRecord, TimelinePage, TrackdockResult,
-    TrendQuery, TrendResult, UserRecord,
+    SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord,
+    TimelinePage, TrackdockResult, TrendQuery, TrendResult, UserRecord,
 };
 
 /// A numeric series or a non-currency dimension has no way to represent mixed units.
@@ -92,6 +92,7 @@ pub trait EventStore: Send + Sync {
         &self,
         q: &SessionBreakdownQuery,
     ) -> TrackdockResult<BreakdownResult>;
+    async fn query_sessions(&self, q: &SessionListQuery) -> TrackdockResult<SessionListPage>;
     async fn query_events(&self, q: &EventListQuery) -> TrackdockResult<EventPage>;
     async fn query_profiles(&self, q: &ProfileListQuery) -> TrackdockResult<ProfileListPage>;
     async fn query_profile_timeline(

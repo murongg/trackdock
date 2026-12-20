@@ -17,7 +17,8 @@ use trackdock_core::{
     FunnelResult, FunnelStepResult, LiveStatsResult, MaintenanceStats, MetricAgg, MetricsQuery,
     MetricsResult, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileSummary,
     ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary, RetentionCohortRow, RetentionQuery,
-    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, StandardColumn,
+    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, SessionListPage,
+    SessionListQuery, SessionListRow, StandardColumn,
     TimeBucket, TimelinePage, TrackdockError, TrackdockResult, TrendPoint, TrendQuery, TrendResult,
     TrendSeriesResult,
 };
@@ -1201,6 +1202,120 @@ impl EventStore for PgStore {
                 })
                 .collect(),
         })
+    }
+
+    async fn query_sessions(&self, q: &SessionListQuery) -> TrackdockResult<SessionListPage> {
+        q.range.validate()?;
+        let limit = q.limit.clamp(1, 200) as i64;
+        let offset = q.offset as i64;
+
+        let push_where = |qb: &mut QueryBuilder<'_, Postgres>| {
+            qb.push(" WHERE project_id = ")
+                .push_bind(q.project_id)
+                .push(" AND started_at >= ")
+                .push_bind(q.range.start_ms)
+                .push(" AND started_at < ")
+                .push_bind(q.range.end_ms);
+            if let Some(bounce) = q.bounce {
+                if bounce {
+                    qb.push(" AND event_count <= 1");
+                } else {
+                    qb.push(" AND event_count > 1");
+                }
+            }
+            if let Some(c) = q.country.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                qb.push(" AND LOWER(country) = LOWER(")
+                    .push_bind(c.to_string())
+                    .push(")");
+            }
+            if let Some(ch) = q.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                qb.push(" AND LOWER(channel) = LOWER(")
+                    .push_bind(ch.to_string())
+                    .push(")");
+            }
+            if let Some(os) = q.os.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                qb.push(" AND LOWER(os) = LOWER(")
+                    .push_bind(os.to_string())
+                    .push(")");
+            }
+            if let Some(br) = q.browser.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                qb.push(" AND LOWER(browser) = LOWER(")
+                    .push_bind(br.to_string())
+                    .push(")");
+            }
+            if let Some(search) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = format!("%{}%", search.to_lowercase());
+                qb.push(" AND (LOWER(session_id) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(profile_id) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(entry_path) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(exit_path) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(referrer) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(ai_engine) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(country) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(os) LIKE ")
+                    .push_bind(pat.clone())
+                    .push(" OR LOWER(browser) LIKE ")
+                    .push_bind(pat)
+                    .push(")");
+            }
+        };
+
+        let mut count_qb = QueryBuilder::<Postgres>::new("SELECT COUNT(*) AS cnt FROM sessions");
+        push_where(&mut count_qb);
+
+        let mut list_qb = QueryBuilder::<Postgres>::new(
+            "SELECT session_id, profile_id, device_id, started_at, ended_at, duration_ms, \
+             event_count, pageview_count, entry_path, exit_path, referrer, channel, ai_engine, \
+             utm_source, country, device, browser, os FROM sessions",
+        );
+        push_where(&mut list_qb);
+        list_qb
+            .push(" ORDER BY started_at DESC, session_id DESC LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
+
+        let (count_row, rows) = tokio::try_join!(
+            async { count_qb.build().fetch_one(&self.pool).await.map_err(map_sqlx) },
+            async { list_qb.build().fetch_all(&self.pool).await.map_err(map_sqlx) },
+        )?;
+
+        let total = count_row.get::<i64, _>("cnt").max(0) as u64;
+        let sessions = rows
+            .into_iter()
+            .map(|r| {
+                let event_count = r.get::<i32, _>("event_count").max(0) as u32;
+                SessionListRow {
+                    session_id: r.get("session_id"),
+                    profile_id: r.get("profile_id"),
+                    device_id: r.get("device_id"),
+                    started_at_ms: r.get("started_at"),
+                    ended_at_ms: r.get("ended_at"),
+                    duration_ms: r.get::<i64, _>("duration_ms").max(0) as u64,
+                    event_count,
+                    pageview_count: r.get::<i32, _>("pageview_count").max(0) as u32,
+                    is_bounce: event_count <= 1,
+                    entry_path: r.get("entry_path"),
+                    exit_path: r.get("exit_path"),
+                    referrer: r.get("referrer"),
+                    channel: r.get("channel"),
+                    ai_engine: r.get("ai_engine"),
+                    utm_source: r.get("utm_source"),
+                    country: r.get("country"),
+                    device: r.get("device"),
+                    browser: r.get("browser"),
+                    os: r.get("os"),
+                }
+            })
+            .collect();
+        Ok(SessionListPage { sessions, total })
     }
 
     async fn query_events(&self, q: &EventListQuery) -> TrackdockResult<EventPage> {

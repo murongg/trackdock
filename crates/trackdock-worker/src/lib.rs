@@ -609,6 +609,7 @@ mod tests {
         async fn query_retention(&self, _q: &RetentionQuery) -> TrackdockResult<RetentionResult> { Ok(RetentionResult { cohorts: vec![] }) }
         async fn query_breakdown(&self, _q: &BreakdownQuery) -> TrackdockResult<BreakdownResult> { Ok(BreakdownResult { rows: vec![] }) }
         async fn query_session_breakdown(&self, _q: &SessionBreakdownQuery) -> TrackdockResult<BreakdownResult> { Ok(BreakdownResult { rows: vec![] }) }
+        async fn query_sessions(&self, _q: &trackdock_core::SessionListQuery) -> TrackdockResult<trackdock_core::SessionListPage> { Ok(Default::default()) }
         async fn query_events(&self, _q: &EventListQuery) -> TrackdockResult<EventPage> { Ok(EventPage { events: vec![], next_cursor: None }) }
         async fn query_profiles(&self, _q: &ProfileListQuery) -> TrackdockResult<ProfileListPage> { Ok(Default::default()) }
         async fn query_profile_timeline(&self, _q: &ProfileTimelineQuery) -> TrackdockResult<TimelinePage> { Ok(TimelinePage { events: vec![], counters: vec![], next_cursor: None }) }

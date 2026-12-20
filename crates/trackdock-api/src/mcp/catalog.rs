@@ -257,6 +257,24 @@ pub(crate) fn mcp_tool_definitions(can_write: bool) -> Value {
             }),
             &[],
         ),
+        read_tool(
+            "list_sessions",
+            "List visitor sessions with entry/exit pages, duration, bounce status, referrer, location, OS, and browser, with optional search and filters.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" },
+                "search": { "type": "string", "description": "Search by path, referrer, session_id, profile_id, country, OS, or browser" },
+                "bounce": { "type": "boolean", "description": "Filter bounced (true) or engaged (false) sessions" },
+                "country": { "type": "string" },
+                "channel": { "type": "string" },
+                "os": { "type": "string" },
+                "browser": { "type": "string" },
+                "limit": { "type": "integer", "description": "Default 50, max 200" },
+                "offset": { "type": "integer", "description": "Default 0" }
+            }),
+            &[],
+        ),
         // --- C. Revenue & Attribution ---
         read_tool(
             "query_revenue_summary",

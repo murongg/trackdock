@@ -415,6 +415,62 @@ pub struct SessionBreakdownQuery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionListQuery {
+    #[serde(default)]
+    pub project_id: Uuid,
+    pub range: DateRange,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub bounce: Option<bool>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub os: Option<String>,
+    #[serde(default)]
+    pub browser: Option<String>,
+    #[serde(default = "default_session_limit")]
+    pub limit: u32,
+    #[serde(default)]
+    pub offset: u32,
+}
+
+fn default_session_limit() -> u32 {
+    50
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionListRow {
+    pub session_id: String,
+    pub profile_id: String,
+    pub device_id: String,
+    pub started_at_ms: i64,
+    pub ended_at_ms: i64,
+    pub duration_ms: u64,
+    pub event_count: u32,
+    pub pageview_count: u32,
+    pub is_bounce: bool,
+    pub entry_path: String,
+    pub exit_path: String,
+    pub referrer: String,
+    pub channel: String,
+    pub ai_engine: String,
+    pub utm_source: String,
+    pub country: String,
+    pub device: String,
+    pub browser: String,
+    pub os: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionListPage {
+    pub sessions: Vec<SessionListRow>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileListQuery {
     #[serde(default)]
     pub project_id: Uuid,

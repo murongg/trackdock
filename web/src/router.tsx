@@ -36,6 +36,7 @@ import {
   LayoutList,
   LayoutPanelTop,
   LogOut,
+  PlayCircle,
   Plus,
   Radar,
   Repeat,
@@ -116,6 +117,7 @@ import { RealtimePage } from '@/pages/realtime-page';
 import { ReplaysPage } from '@/pages/replays-page';
 import { RetentionPage } from '@/pages/retention-page';
 import { RevenuePage } from '@/pages/revenue-page';
+import { SessionsPage } from '@/pages/sessions-page';
 
 // ---------------------------------------------------------------------------
 // TanStack Query Client & Shared Workspace Context
@@ -912,6 +914,20 @@ function OrgLayoutShell() {
                         <AnimatedSidebarMenuItem>
                           <AnimatedSidebarMenuButton
                             icon={<Users className="size-4" />}
+                            isActive={isPath(`${projectBase}/sessions`)}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/$projectSlug/sessions',
+                                params: { orgSlug, projectSlug },
+                              })
+                            }
+                          >
+                            {t('nav.sessions')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<UserCircle className="size-4" />}
                             isActive={isPath(`${projectBase}/profiles`)}
                             onSelect={() =>
                               void navigate({
@@ -926,7 +942,7 @@ function OrgLayoutShell() {
                         {(activeProject?.project_type ?? 'web') === 'web' && (
                           <AnimatedSidebarMenuItem>
                             <AnimatedSidebarMenuButton
-                              icon={<UserCircle className="size-4" />}
+                              icon={<PlayCircle className="size-4" />}
                               isActive={isPath(`${projectBase}/replays`)}
                               onSelect={() =>
                                 void navigate({
@@ -1748,6 +1764,33 @@ const projectEventsRoute = createRoute({
   },
 });
 
+const projectSessionsRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/sessions',
+  component: function ProjectSessionsView() {
+    const t = useT();
+    const ws = useWorkspace();
+    const navigate = useNavigate();
+    const pslug = ws.projectSlug ?? '';
+    return (
+      <ProjectPageFrame title={t('nav.sessions')} showRange>
+        <SessionsPage
+          clientId={ws.clientId}
+          range={ws.range}
+          refreshTick={ws.refreshTick}
+          onOpenProfile={(profileId) =>
+            void navigate({
+              to: '/$orgSlug/$projectSlug/profiles',
+              params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+              search: { profile: profileId },
+            })
+          }
+        />
+      </ProjectPageFrame>
+    );
+  },
+});
+
 const projectProfilesRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/profiles',
@@ -1889,6 +1932,7 @@ const routeTree = rootRoute.addChildren([
       projectRetentionRoute,
       projectRevenueRoute,
       projectEventsRoute,
+      projectSessionsRoute,
       projectProfilesRoute,
       projectReplaysRoute,
       projectGeoRoute,

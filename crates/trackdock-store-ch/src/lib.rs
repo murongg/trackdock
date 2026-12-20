@@ -15,7 +15,8 @@ use trackdock_core::{
     FunnelResult, FunnelStepResult, LiveStatsResult, MaintenanceStats, MetricAgg, MetricsQuery,
     MetricsResult, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileSummary,
     ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary, RetentionCohortRow, RetentionQuery,
-    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, StandardColumn,
+    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, SessionListPage,
+    SessionListQuery, SessionListRow, StandardColumn,
     TimeBucket, TimelinePage, TrackdockError, TrackdockResult, TrendPoint, TrendQuery, TrendResult,
     TrendSeriesResult,
 };
@@ -1554,6 +1555,125 @@ impl EventStore for ClickHouseStore {
                 })
                 .collect(),
         })
+    }
+
+    async fn query_sessions(&self, q: &SessionListQuery) -> TrackdockResult<SessionListPage> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let limit = q.limit.clamp(1, 200);
+        let offset = q.offset;
+
+        let mut params = ChParams::new();
+        let mut where_sql = format!(
+            "WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {}",
+            q.range.start_ms, q.range.end_ms
+        );
+        if let Some(bounce) = q.bounce {
+            if bounce {
+                where_sql.push_str(" AND event_count <= 1");
+            } else {
+                where_sql.push_str(" AND event_count > 1");
+            }
+        }
+        if let Some(c) = q.country.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let p = params.bind_str(c);
+            where_sql.push_str(&format!(" AND lowerUTF8(country) = lowerUTF8({p})"));
+        }
+        if let Some(ch) = q.channel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let p = params.bind_str(ch);
+            where_sql.push_str(&format!(" AND lowerUTF8(channel) = lowerUTF8({p})"));
+        }
+        if let Some(os) = q.os.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let p = params.bind_str(os);
+            where_sql.push_str(&format!(" AND lowerUTF8(os) = lowerUTF8({p})"));
+        }
+        if let Some(br) = q.browser.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let p = params.bind_str(br);
+            where_sql.push_str(&format!(" AND lowerUTF8(browser) = lowerUTF8({p})"));
+        }
+        if let Some(search) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let p = params.bind_str(search);
+            where_sql.push_str(&format!(
+                " AND (positionCaseInsensitiveUTF8(session_id, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(profile_id, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(entry_path, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(exit_path, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(referrer, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(ai_engine, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(country, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(os, {p}) > 0 \
+                 OR positionCaseInsensitiveUTF8(browser, {p}) > 0)"
+            ));
+        }
+
+        let count_sql = format!("SELECT toUInt64(count()) AS cnt FROM sessions FINAL {where_sql}");
+        let list_sql = format!(
+            "SELECT session_id, profile_id, device_id, started_at, ended_at, duration_ms, \
+             event_count, pageview_count, entry_path, exit_path, referrer, channel, ai_engine, \
+             utm_source, country, device, browser, os \
+             FROM sessions FINAL {where_sql} \
+             ORDER BY started_at DESC, session_id DESC LIMIT {limit} OFFSET {offset}"
+        );
+
+        #[derive(Deserialize)]
+        struct CountRow {
+            cnt: Value,
+        }
+        #[derive(Deserialize)]
+        struct RawSessionRow {
+            session_id: String,
+            profile_id: String,
+            device_id: String,
+            started_at: Value,
+            ended_at: Value,
+            duration_ms: Value,
+            event_count: Value,
+            pageview_count: Value,
+            entry_path: String,
+            exit_path: String,
+            referrer: String,
+            channel: String,
+            ai_engine: String,
+            utm_source: String,
+            country: String,
+            device: String,
+            browser: String,
+            os: String,
+        }
+
+        let (count_rows, raw_rows) = tokio::try_join!(
+            self.query_json_params::<CountRow>(&count_sql, &params),
+            self.query_json_params::<RawSessionRow>(&list_sql, &params),
+        )?;
+        let total = count_rows.first().map(|r| val_u64(&r.cnt)).unwrap_or(0);
+        let sessions = raw_rows
+            .into_iter()
+            .map(|r| {
+                let event_count = val_u64(&r.event_count) as u32;
+                SessionListRow {
+                    session_id: r.session_id,
+                    profile_id: r.profile_id,
+                    device_id: r.device_id,
+                    started_at_ms: val_i64(&r.started_at),
+                    ended_at_ms: val_i64(&r.ended_at),
+                    duration_ms: val_u64(&r.duration_ms),
+                    event_count,
+                    pageview_count: val_u64(&r.pageview_count) as u32,
+                    is_bounce: event_count <= 1,
+                    entry_path: r.entry_path,
+                    exit_path: r.exit_path,
+                    referrer: r.referrer,
+                    channel: r.channel,
+                    ai_engine: r.ai_engine,
+                    utm_source: r.utm_source,
+                    country: r.country,
+                    device: r.device,
+                    browser: r.browser,
+                    os: r.os,
+                }
+            })
+            .collect();
+        Ok(SessionListPage { sessions, total })
     }
 
     async fn query_events(&self, q: &EventListQuery) -> TrackdockResult<EventPage> {

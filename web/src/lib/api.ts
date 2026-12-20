@@ -59,6 +59,33 @@ export interface BreakdownResultDto {
   rows: BreakdownRowDto[];
 }
 
+export interface SessionListRowDto {
+  session_id: string;
+  profile_id: string;
+  device_id: string;
+  started_at_ms: number;
+  ended_at_ms: number;
+  duration_ms: number;
+  event_count: number;
+  pageview_count: number;
+  is_bounce: boolean;
+  entry_path: string;
+  exit_path: string;
+  referrer: string;
+  channel: string;
+  ai_engine: string;
+  utm_source: string;
+  country: string;
+  device: string;
+  browser: string;
+  os: string;
+}
+
+export interface SessionListPageDto {
+  sessions: SessionListRowDto[];
+  total: number;
+}
+
 export interface FunnelStepResultDto {
   label: string;
   users: number;
@@ -585,6 +612,38 @@ export const trackdockApi = {
       method: 'POST',
       signal,
       body: JSON.stringify({ project_id: NIL_UUID, range, dimension, limit }),
+    }),
+
+  querySessions: (
+    cid: string,
+    params: {
+      range: DateRangeDto;
+      search?: string;
+      bounce?: boolean;
+      country?: string;
+      channel?: string;
+      os?: string;
+      browser?: string;
+      limit?: number;
+      offset?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
+    apiFetch<SessionListPageDto>('/v1/query/sessions', cid, {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({
+        project_id: NIL_UUID,
+        range: params.range,
+        search: params.search?.trim() || null,
+        bounce: params.bounce ?? null,
+        country: params.country?.trim() || null,
+        channel: params.channel?.trim() || null,
+        os: params.os?.trim() || null,
+        browser: params.browser?.trim() || null,
+        limit: params.limit ?? 50,
+        offset: params.offset ?? 0,
+      }),
     }),
 
   queryFunnel: (

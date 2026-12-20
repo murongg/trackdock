@@ -7,7 +7,7 @@ use trackdock_core::{
     BreakdownQuery, ChartReportRecord, DateRange, EventListQuery, EventStore, FieldRef, FilterOp,
     FilterRule, FunnelOrder, FunnelQuery, FunnelStep, MetadataStore, MetricAgg, MetricsQuery,
     ProfileListQuery, ProfileTimelineQuery, RetentionQuery, SeriesSpec, SessionBreakdownQuery,
-    SessionDimension, StandardColumn, TimeBucket, TrackdockError, TrendQuery,
+    SessionDimension, SessionListQuery, StandardColumn, TimeBucket, TrackdockError, TrendQuery,
 };
 use trackdock_worker::validate_outbound_webhook_url;
 use uuid::Uuid;
@@ -276,6 +276,7 @@ pub(crate) async fn execute_tool(
                     "retention": format!("{prefix}/retention"),
                     "revenue": format!("{prefix}/revenue"),
                     "events": format!("{prefix}/events"),
+                    "sessions": format!("{prefix}/sessions"),
                     "profiles": format!("{prefix}/profiles"),
                     "replays": format!("{prefix}/replays"),
                     "ai_geo": format!("{prefix}/geo"),
@@ -603,6 +604,34 @@ pub(crate) async fn execute_tool(
                     range,
                     dimension,
                     limit,
+                })
+                .await?;
+            Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+        }
+        "list_sessions" => {
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 168)?;
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 200) as u32;
+            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let opt_str = |k: &str| {
+                args.get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            };
+            let res = events
+                .query_sessions(&SessionListQuery {
+                    project_id: project.id,
+                    range,
+                    search: opt_str("search"),
+                    bounce: args.get("bounce").and_then(Value::as_bool),
+                    country: opt_str("country"),
+                    channel: opt_str("channel"),
+                    os: opt_str("os"),
+                    browser: opt_str("browser"),
+                    limit,
+                    offset,
                 })
                 .await?;
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))

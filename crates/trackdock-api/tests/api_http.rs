@@ -2061,7 +2061,7 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     .await;
     assert_eq!(st, StatusCode::OK, "list_read={list_read}");
     let read_tools = list_read["result"]["tools"].as_array().unwrap();
-    assert_eq!(read_tools.len(), 30, "read client should expose exactly 30 read tools");
+    assert_eq!(read_tools.len(), 31, "read client should expose exactly 31 read tools");
     assert!(!read_tools.iter().any(|t| t["name"] == "create_dashboard"));
 
     // Read client attempting write tool directly -> denied
@@ -2113,7 +2113,7 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 40);
+    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 41);
 
     // Root client sees both projects and can query second project by project_slug
     let (_, lp_root) = call_mcp(
@@ -2314,4 +2314,105 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     )
     .await;
     assert!(prompt_get["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("query_crawler_summary"));
+}
+
+#[tokio::test]
+async fn query_sessions_lists_filters_and_paginates_visitor_sessions() {
+    let (app, cid, _pid) = setup_app().await;
+
+    // Session 1: engaged multi-event session (not bounce) from Google
+    for (path, name) in [("/landing", "screen_view"), ("/pricing", "screen_view")] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/track")
+            .header("trackdock-client-id", &cid)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::USER_AGENT, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36")
+            .body(Body::from(
+                json!({
+                    "type": "track",
+                    "payload": {
+                        "name": name,
+                        "deviceId": "synth_sess_dev_1",
+                        "profileId": "usr_engaged",
+                        "path": path,
+                        "referrer": "https://www.google.com/search?q=trackdock"
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::ACCEPTED);
+    }
+
+    // Session 2: single-event anonymous bounce session
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/track")
+        .header("trackdock-client-id", &cid)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/129.0")
+        .body(Body::from(
+            json!({
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "deviceId": "synth_sess_dev_2",
+                    "path": "/docs/quickstart"
+                }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::ACCEPTED);
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let range = json!({ "start_ms": now_ms - 60_000, "end_ms": now_ms + 60_000, "timezone": "UTC" });
+
+    // Full list returns both sessions
+    let (st, all) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/sessions",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "limit": 20, "offset": 0 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "all={all}");
+    assert_eq!(all["total"], 2);
+    assert_eq!(all["sessions"].as_array().unwrap().len(), 2);
+
+    // Bounce=true returns only the single-event anonymous session
+    let (st, bounced) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/sessions",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "bounce": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bounced={bounced}");
+    assert_eq!(bounced["total"], 1);
+    assert_eq!(bounced["sessions"][0]["entry_path"], "/docs/quickstart");
+    assert_eq!(bounced["sessions"][0]["is_bounce"], true);
+
+    // Search by entry_path + OS filter returns engaged session
+    let (st, filtered) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/sessions",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "bounce": false, "search": "pricing" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "filtered={filtered}");
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["sessions"][0]["entry_path"], "/landing");
+    assert_eq!(filtered["sessions"][0]["exit_path"], "/pricing");
+    assert_eq!(filtered["sessions"][0]["profile_id"], "usr_engaged");
+    assert_eq!(filtered["sessions"][0]["is_bounce"], false);
 }

@@ -131,6 +131,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/query/metrics", post(query_metrics))
         .route("/v1/query/trends", post(query_trends))
         .route("/v1/query/breakdown", post(query_breakdown))
+        .route("/v1/query/sessions", post(query_sessions))
         .route("/v1/query/sessions/breakdown", post(query_session_breakdown))
         .route("/v1/query/events", post(query_events))
         .route("/v1/query/funnel", post(query_funnel))
@@ -745,6 +746,16 @@ async fn query_events(
 ) -> Result<Json<trackdock_core::EventPage>, ApiError> {
     q.project_id = resolve_read_project(&state, &headers).await?;
     let res = state.events.query_events(&q).await?;
+    Ok(Json(res))
+}
+
+async fn query_sessions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<trackdock_core::SessionListQuery>,
+) -> Result<Json<trackdock_core::SessionListPage>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let res = state.events.query_sessions(&q).await?;
     Ok(Json(res))
 }
 

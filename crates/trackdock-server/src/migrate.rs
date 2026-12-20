@@ -121,6 +121,13 @@ impl EventStore for DualEventStore {
         self.reader().query_session_breakdown(q).await
     }
 
+    async fn query_sessions(
+        &self,
+        q: &trackdock_core::SessionListQuery,
+    ) -> TrackdockResult<trackdock_core::SessionListPage> {
+        self.reader().query_sessions(q).await
+    }
+
     async fn query_events(&self, q: &EventListQuery) -> TrackdockResult<EventPage> {
         self.reader().query_events(q).await
     }

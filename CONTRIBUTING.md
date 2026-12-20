@@ -67,7 +67,7 @@ docker compose -f deploy/docker-compose.l3.yml up -d
 
 ### Updating SDKs (`sdks/*`)
 - SDKs under `sdks/*` are dual-licensed under **MIT** so users can ship them in proprietary apps. Do not copy AGPL server code into `sdks/`.
-- If changing browser SDK behavior in `sdks/web/`, rebuild `sdks/web/dist/td.js` (`pnpm --dir sdks/web build`) so the embedded `/td.js` served by `trackdock-api` stays in sync.
+The server embeds `web/dist` via `rust-embed` and `crates/trackdock-api/assets/td.js` via `include_str!`. Rebuild the dashboard before compiling the server. The browser SDK build is separate and does not update the embedded script. Verify `/td.js` independently.
 
 ---
 
@@ -86,9 +86,9 @@ cargo build -p trackdock-server
 # SDK checks (when touching sdks/* or /track protocol)
 pnpm --dir sdks/web build && node --test sdks/web/test/*.mjs
 pnpm --dir sdks/node build && node --test sdks/node/test/*.mjs
-./web/node_modules/.bin/tsc -p sdks/nextjs/tsconfig.json --noEmit && node --test sdks/nextjs/test/*.mjs
-./web/node_modules/.bin/tsc -p sdks/react-native/tsconfig.json --noEmit && node --test sdks/react-native/test/*.mjs
-python3 -m unittest discover -s sdks/python/tests -v
+./web/node_modules/.bin/tsc -p sdks/nextjs/tsconfig.json && node --test sdks/nextjs/test/*.mjs
+./web/node_modules/.bin/tsc -p sdks/react-native/tsconfig.json && node --test sdks/react-native/test/*.mjs
+(cd sdks/python && python3 -B -m unittest discover -s tests -v)
 (cd sdks/go && go test -v ./...)
 # macOS Go 1.21.x workaround if dyld reports missing LC_UUID:
 # (cd sdks/go && go test -ldflags=-linkmode=external -v ./...)
@@ -102,3 +102,13 @@ python3 -m unittest discover -s sdks/python/tests -v
 - Keep PRs focused on one logical change; avoid bundling unrelated formatting sweeps.
 - **Synthetic Data Only**: Never include real user emails, tokens, domains, or production payloads in tests or screenshots.
 - **License Agreement**: By contributing to `crates/`, `migrations/`, `web/`, or `deploy/`, you agree to license your contributions under **AGPL-3.0-only**. By contributing to `sdks/*`, you agree to license your contributions under **MIT**.
+
+## Verifying a deployment backup
+
+For L2–L4, apply the ClickHouse configuration in `deploy/clickhouse/trackdock_tuning.xml` before running the first backup. Keep both the PostgreSQL dump and the ClickHouse ZIP from the same run. The script checks gzip and ZIP integrity and requires `unzip` on the host. Schedule retention for the server-side copies in the backup disk as well as the exported files. Pause writes for a coordinated recovery point.
+
+Test restoration in isolated, empty databases. Restore the PostgreSQL dump with `psql -v ON_ERROR_STOP=1`. Copy the ZIP to the test server’s backup disk and run `RESTORE DATABASE trackdock FROM Disk('backups', 'synthetic-l2.zip')` with the actual archive name. Compare project IDs, event counts, replay session counts and latest timestamps against the source snapshot before cutover. See the [ClickHouse backup and restore guide](https://clickhouse.com/docs/operations/backup).
+
+## Cross-engine integration tests
+
+Use isolated, disposable databases containing only synthetic test data. With `TRACKDOCK_TEST_PG_URL` and `TRACKDOCK_TEST_CH_URL` set, run `cargo test --workspace --locked -- --include-ignored`. These suites apply migrations, insert records, run retention and deletion, and exercise owner concurrency. The default workspace run does not require external databases.

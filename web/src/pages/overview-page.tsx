@@ -19,7 +19,6 @@ import {
   TrendingDown,
   TrendingUp,
   Users,
-  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -44,7 +43,6 @@ import { NumberTicker } from '@/components/motion/number-ticker';
 import { RefreshButton } from '@/components/motion/refresh-button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import {
-  BeSelect,
   DeltaChip,
   OpWidget,
   OpWidgetBody,
@@ -53,6 +51,10 @@ import {
   PageStickyHeader,
   SidebarToggle,
 } from '@/components/openpanel-layout';
+import {
+  OverviewActiveFilterChips,
+  OverviewFilterPanel,
+} from '@/components/overview-filter-bar';
 import { ProjectOnboardingCard } from '@/components/project-onboarding-card';
 import { SaasKpiStrip, SaasPillBarChart, type SaasKpiTile } from '@/components/saas-kpi-strip';
 import {
@@ -70,6 +72,13 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import {
+  invertFilterOp,
+  isDimensionValueFiltered,
+  toBackendFilterRules,
+  toggleDimensionValueFilter,
+  type OverviewFilterRule,
+} from '@/lib/overview-filters';
 import { cn } from '@/lib/utils';
 
 type MetricTabKey =
@@ -80,17 +89,6 @@ type MetricTabKey =
   | 'bounce_rate'
   | 'duration'
   | 'revenue';
-
-interface ActiveFilter {
-  dimension: string;
-  value: string;
-}
-
-interface ActiveFilter {
-  dimension: string;
-  value: string;
-  op?: 'eq' | 'contains';
-}
 
 interface OverviewPageProps {
   clientId: string;
@@ -173,10 +171,9 @@ export function OverviewPage({
   const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('line');
   const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
   const [comparePeriod, setComparePeriod] = useState(false);
-  const [filters, setFilters] = useState<ActiveFilter[]>([]);
+  const [filters, setFilters] = useState<OverviewFilterRule[]>([]);
   const [showAddFilter, setShowAddFilter] = useState(false);
-  const [draftField, setDraftField] = useState('props.plan');
-  const [draftValue, setDraftValue] = useState('');
+  const [editingFilter, setEditingFilter] = useState<OverviewFilterRule | null>(null);
 
   const [sourceTab, setSourceTab] = useState<SourceDimensionTab>('refs');
   const [sourceSort, setSourceSort] = useState<'views' | 'secondary'>('views');
@@ -215,6 +212,8 @@ export function OverviewPage({
   useEffect(() => {
     setShareUrl('');
     setFilters([]);
+    setEditingFilter(null);
+    setShowAddFilter(false);
     setSourceSearch('');
     setPageSearch('');
     setActiveMetric('visitors');
@@ -222,28 +221,26 @@ export function OverviewPage({
   }, [clientId]);
 
   const filterRules = useMemo<FilterRuleDto[]>(
-    () =>
-      filters.map((f) => ({
-        field: toFieldRef(f.dimension),
-        op: f.op ?? 'eq',
-        value: f.value,
-      })),
+    () => toBackendFilterRules(filters),
     [filters],
   );
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
-    if (!value || value === '(none)' || value === '(direct)') return;
-    setFilters((prev) => {
-      const exists = prev.find((f) => f.dimension === dimension && f.value === value);
-      if (exists) {
-        return prev.filter((f) => !(f.dimension === dimension && f.value === value));
-      }
-      return [...prev.filter((f) => f.dimension !== dimension), { dimension, value, op }];
-    });
+    setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
   };
 
   const isFiltered = (dimension: string, value: string) =>
-    filters.some((f) => f.dimension === dimension && f.value === value);
+    isDimensionValueFiltered(filters, dimension, value);
+
+  const handleInvertFilterOp = (ruleId: string) => {
+    setFilters((prev) =>
+      prev.map((rule) => {
+        if (rule.id !== ruleId) return rule;
+        const inverted = invertFilterOp(rule.op);
+        return inverted ? { ...rule, op: inverted } : rule;
+      }),
+    );
+  };
 
   const loadOverview = useCallback(async (signal: AbortSignal) => {
     if (!clientId) return;
@@ -936,11 +933,23 @@ export function OverviewPage({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 text-xs"
-              onClick={() => setShowAddFilter((v) => !v)}
+              className={cn(
+                'h-8 gap-1.5 text-xs',
+                (showAddFilter || filters.length > 0) &&
+                  'border-blue-500/50 bg-blue-500/10 text-blue-400 hover:bg-blue-500/15 hover:text-blue-300',
+              )}
+              onClick={() => {
+                setEditingFilter(null);
+                setShowAddFilter((v) => !v);
+              }}
             >
               <Filter className="size-3.5" />
-              {t('common.filter')}
+              <span>{t('common.filter')}</span>
+              {filters.length > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-500 px-1 font-mono text-[10px] font-semibold text-white tabular-nums">
+                  {filters.length}
+                </span>
+              )}
             </Button>
           </div>
 
@@ -980,75 +989,35 @@ export function OverviewPage({
           </div>
         </div>
 
-        {/* Inline Filter Picker + Active Filter Chips */}
+        {/* Structured Overview Filter Builder + Interactive Filter Chips */}
         {showAddFilter && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-md border border-border bg-card p-2.5 text-xs">
-            <BeSelect
-              value={draftField}
-              onValueChange={setDraftField}
-              className="w-40"
-              triggerClassName="h-7 font-mono text-xs"
-              options={[
-                { value: 'props.plan', label: 'props.plan' },
-                { value: 'channel', label: 'channel' },
-                { value: 'ai_engine', label: 'ai_engine' },
-                { value: 'country', label: 'country' },
-                { value: 'path', label: 'path' },
-                { value: 'browser', label: 'browser' },
-                { value: 'os', label: 'os' },
-                { value: 'device', label: 'device' },
-                { value: 'utm_source', label: 'utm_source' },
-              ]}
-            />
-            <span className="font-mono text-muted-foreground">is</span>
-            <div className="w-44">
-              <Input
-                size="xs"
-                value={draftValue}
-                onChange={setDraftValue}
-                placeholder="e.g. pro, US, chatgpt..."
-              />
-            </div>
-            <Button
-              size="sm"
-              variant="primary"
-              className="h-7 text-xs"
-              disabled={!draftValue.trim()}
-              onClick={() => {
-                toggleFilter(draftField, draftValue.trim());
-                setDraftValue('');
-                setShowAddFilter(false);
-              }}
-            >
-              {t('common.apply')}
-            </Button>
-          </div>
+          <OverviewFilterPanel
+            clientId={clientId}
+            range={range}
+            filters={filters}
+            editingRule={editingFilter}
+            onChangeFilters={setFilters}
+            onClose={() => {
+              setShowAddFilter(false);
+              setEditingFilter(null);
+            }}
+          />
         )}
 
-        {filters.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {filters.map((f) => (
-              <button
-                key={`${f.dimension}:${f.value}`}
-                type="button"
-                onClick={() => toggleFilter(f.dimension, f.value)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 font-mono text-[11px] text-blue-400"
-              >
-                <span>
-                  {f.dimension} = {f.value}
-                </span>
-                <X className="size-3" />
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setFilters([])}
-              className="cursor-pointer px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-            >
-              {t('common.clearAll')}
-            </button>
-          </div>
-        )}
+        <OverviewActiveFilterChips
+          filters={filters}
+          onEdit={(rule) => {
+            setEditingFilter(rule);
+            setShowAddFilter(true);
+          }}
+          onInvertOp={handleInvertFilterOp}
+          onRemove={(id) => setFilters((prev) => prev.filter((f) => f.id !== id))}
+          onClearAll={() => setFilters([])}
+          onAddMore={() => {
+            setEditingFilter(null);
+            setShowAddFilter(true);
+          }}
+        />
       </PageStickyHeader>
 
       {/* 2. Exact OpenPanel 6-Column Grid (`grid grid-cols-6 gap-4 p-4`) */}

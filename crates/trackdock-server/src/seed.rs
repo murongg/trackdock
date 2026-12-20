@@ -81,6 +81,7 @@ pub async fn seed_synthetic_data(
             seen_at_ms: seen_at,
         });
         mutations.push(ProfileMutation::Increment {
+            operation_id: Uuid::now_v7(),
             project_id,
             profile_id,
             metric_key: "events_sent".into(),
@@ -442,7 +443,9 @@ mod tests {
     async fn seeds_expected_synthetic_counts() {
         let store: Arc<dyn EventStore> = Arc::new(SqliteStore::open_in_memory().await.unwrap());
         let project_id = Uuid::now_v7();
+        assert!(!store.has_events().await.unwrap());
         let report = seed_synthetic_data(&store, project_id, 60).await.unwrap();
+        assert!(store.has_events().await.unwrap());
         assert_eq!(report.events, 60);
         assert_eq!(report.crawler_hits, 48);
 

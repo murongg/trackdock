@@ -137,6 +137,9 @@ export const frApp: AppDictionary = {
   'auth.inviteExpired': 'Cette invitation a expiré. Demandez un nouveau lien à un administrateur.',
   'auth.invitedEmail': 'E-mail invité : {email}',
 
+  'share.dashboardFields': 'Le lien affiche le nom du projet, le titre et la description du tableau et les noms et types de graphiques. Les mesures et requêtes restent privées.',
+  'share.invalidPassword': 'Mot de passe incorrect. Réessayez.',
+  'share.expired': 'Ce lien de partage a expiré.',
   'share.protectedTitle': 'Tableau de bord partagé protégé',
   'share.protectedDesc': 'Saisissez le mot de passe pour consulter ce rapport en direct',
   'share.passwordPlaceholder': 'Mot de passe...',

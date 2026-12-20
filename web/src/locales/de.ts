@@ -137,6 +137,9 @@ export const deApp: AppDictionary = {
   'auth.inviteExpired': 'Diese Einladung ist abgelaufen. Bitte einen Administrator um einen neuen Link.',
   'auth.invitedEmail': 'Eingeladene E-Mail: {email}',
 
+  'share.dashboardFields': 'Der Link zeigt Projektname, Dashboard-Titel und Beschreibung sowie Diagrammnamen und -typen. Kennzahlen und Abfragen bleiben privat.',
+  'share.invalidPassword': 'Falsches Passwort. Bitte erneut versuchen.',
+  'share.expired': 'Dieser Link ist abgelaufen.',
   'share.protectedTitle': 'Geschütztes geteiltes Dashboard',
   'share.protectedDesc': 'Passwort eingeben, um diesen Live-Bericht anzuzeigen',
   'share.passwordPlaceholder': 'Passwort...',

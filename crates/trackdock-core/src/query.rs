@@ -203,7 +203,9 @@ pub struct MetricsResult {
     pub pageviews: u64,
     pub bounce_rate: f64,
     pub avg_session_duration_ms: f64,
+    /// Compatibility scalar for a single currency only. Use the map for mixed periods.
     pub total_revenue: f64,
+    pub revenue_by_currency: std::collections::BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Box<MetricsResult>>,
 }

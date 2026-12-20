@@ -944,13 +944,19 @@ export function DashboardsPage({
 
           {canWrite && showShareForm && !activeShare && (
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/20 p-3 text-xs">
+              <div className="w-full break-words">
+                <p>{t('share.dashboardFields')}</p>
+                <p className="text-muted-foreground">
+                  {active.name} · {active.description} · {active.charts.map(chart => chart.name + ' (' + chart.chart_type + ')').join(', ')}
+                </p>
+              </div>
               <Link2 className="size-3.5 text-muted-foreground" />
-              <span className="text-muted-foreground">Optional share password:</span>
               <div className="w-52">
                 <Input
                   value={sharePassword}
                   onChange={setSharePassword}
-                  placeholder="Leave blank for open link"
+                  placeholder={t('share.passwordPlaceholder')}
+                  aria-label={t('share.passwordPlaceholder')}
                 />
               </div>
               <Button size="sm" variant="primary" disabled={sharing} onClick={handleCreateShare}>

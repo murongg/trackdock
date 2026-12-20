@@ -17,8 +17,60 @@ use crate::{
     TrendQuery, TrendResult, UserRecord,
 };
 
+/// A numeric series or a non-currency dimension has no way to represent mixed units.
+pub async fn validate_revenue_aggregation(
+    store: &dyn EventStore,
+    project_id: Uuid,
+    range: &DateRange,
+    agg: crate::MetricAgg,
+    field: Option<&crate::FieldRef>,
+    dimension: Option<&crate::FieldRef>,
+    event: Option<&str>,
+    filters: &[crate::FilterRule],
+) -> TrackdockResult<()> {
+    use crate::{
+        FieldRef::Column,
+        FilterOp, FilterRule, MetricAgg,
+        StandardColumn::{Currency, Name, Revenue},
+    };
+    if !matches!(
+        agg,
+        MetricAgg::Sum | MetricAgg::Avg | MetricAgg::Min | MetricAgg::Max | MetricAgg::P95
+    ) || !matches!(field, None | Some(Column(Revenue)))
+        || matches!(dimension, Some(Column(Currency)))
+        || filters
+            .iter()
+            .any(|f| matches!(f.field, Column(Currency)) && matches!(f.op, FilterOp::Eq))
+    {
+        return Ok(());
+    }
+    let mut filters = filters.to_vec();
+    if let Some(name) = event.filter(|s| !s.is_empty() && *s != "$all") {
+        filters.push(FilterRule {
+            field: Column(Name),
+            op: FilterOp::Eq,
+            value: Some(name.into()),
+        });
+    }
+    let metrics = store
+        .query_metrics(&MetricsQuery {
+            project_id,
+            range: range.clone(),
+            filters,
+            compare_previous: false,
+        })
+        .await?;
+    if metrics.revenue_by_currency.len() > 1 {
+        return Err(crate::TrackdockError::InvalidInput(
+            "multiple revenue currencies: filter or group by currency".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait]
 pub trait EventStore: Send + Sync {
+    async fn has_events(&self) -> TrackdockResult<bool>;
     async fn insert_events(&self, batch: &[EnrichedEvent], idempotent: bool)
         -> TrackdockResult<()>;
     async fn upsert_sessions(&self, batch: &[SessionDelta]) -> TrackdockResult<()>;
@@ -70,6 +122,53 @@ pub trait EventStore: Send + Sync {
         cursor: Option<(i64, Uuid)>,
         limit: u32,
     ) -> TrackdockResult<(Vec<AiCrawlerHit>, Option<(i64, Uuid)>)>;
+    async fn alias_page(
+        &self,
+        project_id: Uuid,
+        after: &str,
+        profile: Option<&str>,
+    ) -> TrackdockResult<Vec<ProfileMutation>> {
+        let _ = (project_id, after, profile);
+        Err(crate::TrackdockError::NotImplemented(
+            "identity migration".into(),
+        ))
+    }
+
+    async fn session_page(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<SessionDelta>> {
+        let _ = (project, range, after);
+        Err(crate::TrackdockError::NotImplemented(
+            "session migration".into(),
+        ))
+    }
+
+    async fn replay_session_ids(
+        &self,
+        project: Uuid,
+        range: &DateRange,
+        after: &str,
+    ) -> TrackdockResult<Vec<String>> {
+        let _ = (project, range, after);
+        Err(crate::TrackdockError::NotImplemented(
+            "replay migration".into(),
+        ))
+    }
+
+    async fn run_project_maintenance(
+        &self,
+        project: Uuid,
+        days: u32,
+    ) -> TrackdockResult<MaintenanceStats> {
+        let _ = (project, days);
+        Err(crate::TrackdockError::NotImplemented(
+            "project retention".into(),
+        ))
+    }
+
     async fn list_replay_sessions(
         &self,
         project_id: Uuid,
@@ -236,6 +335,21 @@ pub trait MetadataStore: Send + Sync {
     async fn delete_share_link(&self, project_id: Uuid, share_id: Uuid) -> TrackdockResult<bool>;
 
     async fn count_users(&self) -> TrackdockResult<u64>;
+    async fn register_user(
+        &self,
+        email: &str,
+        name: &str,
+        password_hash: &str,
+        invite: Option<&OrgInviteRecord>,
+        allow: bool,
+        org_name: Option<&str>,
+    ) -> TrackdockResult<(UserRecord, bool)>;
+    async fn accept_invite(
+        &self,
+        inv: &OrgInviteRecord,
+        user: &UserRecord,
+    ) -> TrackdockResult<OrgRole>;
+    async fn upgrade_password(&self, id: Uuid, old: &str, new: &str) -> TrackdockResult<()>;
     async fn create_user(
         &self,
         email: &str,
@@ -314,13 +428,21 @@ pub trait MetadataStore: Send + Sync {
 
 #[async_trait]
 pub trait RealtimeBroker: Send + Sync {
+    fn backend(&self) -> &'static str {
+        "local"
+    }
     async fn publish(&self, project_id: Uuid, event: LiveEventDto) -> TrackdockResult<()>;
-    async fn subscribe(&self, project_id: Uuid)
-        -> TrackdockResult<BoxStream<'static, LiveEventDto>>;
+    async fn subscribe(
+        &self,
+        project_id: Uuid,
+    ) -> TrackdockResult<BoxStream<'static, LiveEventDto>>;
 }
 
 #[async_trait]
 pub trait CacheStore: Send + Sync {
+    fn backend(&self) -> &'static str {
+        "moka"
+    }
     async fn get_bytes(&self, key: &str) -> TrackdockResult<Option<Vec<u8>>>;
     async fn set_bytes(&self, key: &str, val: Vec<u8>, ttl: Duration) -> TrackdockResult<()>;
     async fn invalidate_prefix(&self, prefix: &str) -> TrackdockResult<()>;

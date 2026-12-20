@@ -137,6 +137,9 @@ export const zhTwApp: AppDictionary = {
   'auth.inviteExpired': '此邀請連結已過期，請向組織管理員索取新連結。',
   'auth.invitedEmail': '受邀信箱：{email}',
 
+  'share.dashboardFields': '連結會公開專案名稱、看板標題與描述，以及圖表名稱和類型。指標和查詢條件保持私密。',
+  'share.invalidPassword': '密碼錯誤，請重試。',
+  'share.expired': '分享連結已過期。',
   'share.protectedTitle': '受密碼保護的分享儀表板',
   'share.protectedDesc': '請輸入分享密碼以檢視即時報表',
   'share.passwordPlaceholder': '輸入分享密碼...',

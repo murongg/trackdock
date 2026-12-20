@@ -203,7 +203,19 @@ export class TrackdockMobileClient {
     });
   }
 
+  private readonly inFlight = new Set<Promise<number>>();
+
   async flush(): Promise<number> {
+    const request = this.sendBatch();
+    this.inFlight.add(request);
+    try {
+      return await request;
+    } finally {
+      this.inFlight.delete(request);
+    }
+  }
+
+  private async sendBatch(): Promise<number> {
     if (this.disabled || this.queue.length === 0) return 0;
     const batch = this.queue.splice(0, 100);
     let resp: Response;
@@ -238,6 +250,9 @@ export class TrackdockMobileClient {
       clearInterval(this.timer);
       this.timer = null;
     }
+    const settled = await Promise.allSettled(this.inFlight);
+    const failure = settled.find(result => result.status === 'rejected');
+    if (failure?.status === 'rejected') throw failure.reason;
     while (this.queue.length > 0) {
       await this.flush();
     }

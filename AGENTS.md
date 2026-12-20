@@ -70,14 +70,14 @@ cargo build -p trackdock-server
 # 4. SDK verification (run when touching sdks/* or ingestion protocol)
 pnpm --dir sdks/web build && node --test sdks/web/test/*.mjs
 pnpm --dir sdks/node build && node --test sdks/node/test/*.mjs
-./web/node_modules/.bin/tsc -p sdks/nextjs/tsconfig.json --noEmit && node --test sdks/nextjs/test/*.mjs
-./web/node_modules/.bin/tsc -p sdks/react-native/tsconfig.json --noEmit && node --test sdks/react-native/test/*.mjs
-python3 -m unittest discover -s sdks/python/tests -v
+./web/node_modules/.bin/tsc -p sdks/nextjs/tsconfig.json && node --test sdks/nextjs/test/*.mjs
+./web/node_modules/.bin/tsc -p sdks/react-native/tsconfig.json && node --test sdks/react-native/test/*.mjs
+(cd sdks/python && python3 -B -m unittest discover -s tests -v)
 (cd sdks/go && go test -v ./...)
 # Note: on macOS with Go 1.21.x, use: (cd sdks/go && go test -ldflags=-linkmode=external -v ./...)
 ```
 
-> **Important**: `crates/trackdock-api` embeds `web/dist` via `rust-embed` and `sdks/web/dist/td.js` via `include_str!`. Always rebuild `web/` (or `sdks/web/`) **before** running `cargo build -p trackdock-server` whenever frontend or browser SDK code changes.
+The server embeds `web/dist` via `rust-embed` and `crates/trackdock-api/assets/td.js` via `include_str!`. Rebuild the dashboard before compiling the server. The browser SDK build is separate and does not update the embedded script. Verify `/td.js` independently.
 
 ---
 

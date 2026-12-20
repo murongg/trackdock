@@ -635,6 +635,7 @@ async fn openpanel_parity_projects_clients_shares_alerts_webhooks_replay_ai_and_
     // Verify alert was automatically triggered by the $revenue webhook event
     let (status, alerts_list) = send_json(&app, Method::GET, "/v1/alerts", &cid, "", None).await;
     assert_eq!(status, StatusCode::OK);
+    assert!(!alerts_list.to_string().contains("hooks.example.test"));
     assert!(
         !alerts_list["deliveries"].as_array().unwrap().is_empty(),
         "expected realtime alert delivery, got {alerts_list}"
@@ -911,6 +912,15 @@ async fn default_config_enforces_auth_before_first_owner_setup() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "reg={reg}");
     let token = reg["token"].as_str().unwrap().to_string();
+
+    let query_request = Request::get(format!("/v1/live/stream?cid={default_cid}&token={token}"))
+        .body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(query_request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    let header_request = Request::get("/v1/live/stream")
+        .header("trackdock-client-id", &default_cid)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(header_request).await.unwrap().status(), StatusCode::OK);
 
     let (status, projects) =
         send_authed_json(&app, Method::GET, "/v1/projects", Some(&token), None, None).await;
@@ -1604,5 +1614,247 @@ async fn security_hardening_read_key_scope_ssrf_mcp_and_analytics_regressions() 
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"type":"track","payload":{"name":"screen_view"}}"#))
         .unwrap();
-    assert_eq!(app.clone().oneshot(bad_origin_req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        app.clone().oneshot(bad_origin_req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn rejected_batch_does_not_commit_a_prefix() {
+    let (app, cid, _) = setup_app().await;
+    let body = json!([
+        {"type":"track","payload":{"profileId":"synth_a","name":"first"}},
+        {"type":"track","payload":{"path":"x".repeat(66000)}}
+    ]);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (_, result) = send_json(&app, Method::DELETE, "/v1/profiles/synth_a", &cid, "", None).await;
+    assert_eq!(result["deleted_events"], 0);
+}
+
+#[tokio::test]
+async fn shared_transport_or_device_preserves_other_identified_users() {
+    for device in [None, Some("synth_shared")] {
+        let (app, cid, _) = setup_app().await;
+        for id in ["synth_a", "synth_b"] {
+            let body = json!([
+                {"type":"identify","payload":{"profileId":id,"deviceId":device}},
+                {"type":"track","payload":{"profileId":id,"deviceId":device,"source":"server","name":"first"}}
+            ]);
+            let (status, _) = send_json(
+                &app,
+                Method::POST,
+                "/track",
+                &cid,
+                "application/json",
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for id in ["synth_b", "synth_a"] {
+            let (_, result) = send_json(
+                &app,
+                Method::DELETE,
+                &format!("/v1/profiles/{id}"),
+                &cid,
+                "",
+                None,
+            )
+            .await;
+            assert_eq!(result["deleted_events"], 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn erase_flushes_pending_events_and_forgets_session() {
+    let (app, cid, _) = setup_app().await;
+    for path in ["/before", "/after"] {
+        let body = json!({"type":"track","payload":{"name":"screen_view","deviceId":"synth_dev","profileId":"synth_a","path":path}});
+        send_json(
+            &app,
+            Method::POST,
+            "/track",
+            &cid,
+            "application/json",
+            Some(body),
+        )
+        .await;
+        if path == "/before" {
+            let (_, result) =
+                send_json(&app, Method::DELETE, "/v1/profiles/synth_a", &cid, "", None).await;
+            assert_eq!(result["deleted_events"], 1);
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (_, m) = send_json(&app, Method::POST, "/v1/query/metrics", &cid, "application/json",
+        Some(json!({"project_id":Uuid::nil(),"range":{"start_ms":now-10000,"end_ms":now,"timezone":"UTC"},"filters":[],"compare_previous":false}))).await;
+    assert_eq!(m["total_events"], 1);
+    assert_eq!(m["bounce_rate"], 100.0);
+}
+
+#[tokio::test]
+async fn dashboard_share_does_not_disclose_project_metrics_or_query_spec() {
+    let (app, cid, _) = setup_app().await;
+    let post = |path: &'static str, body| {
+        send_json(
+            &app,
+            Method::POST,
+            path,
+            &cid,
+            "application/json",
+            Some(body),
+        )
+    };
+    let (_, dash) = post(
+        "/v1/dashboards",
+        json!({"name":"Synthetic","description":""}),
+    )
+    .await;
+    let path = format!("/v1/dashboards/{}/charts", dash["id"].as_str().unwrap());
+    let (status, _) = send_json(&app, Method::POST, &path, &cid, "application/json",
+        Some(json!({"name":"Synthetic","chart_type":"metric","query_spec":{"filter":"synth_private"}}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, share) = post("/v1/shares", json!({"dashboard_id":dash["id"]})).await;
+    let path = format!("/v1/public/share/{}", share["token"].as_str().unwrap());
+    let (status, view) = send_json(&app, Method::GET, &path, "", "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(view.get("metrics").is_none() && view.get("trends").is_none());
+    assert_eq!(view["dashboard_view"]["charts"][0]["name"], "Synthetic");
+    assert!(!view.to_string().contains("synth_private"));
+}
+
+#[tokio::test]
+async fn metadata_guards_owner_and_expired_invites() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let user = store
+        .create_user("synth@example.test", "Synthetic", "test")
+        .await
+        .unwrap();
+    let (org, _, _) = store.create_org("Synthetic", user.id).await.unwrap();
+    let inv = store
+        .create_org_invite(
+            org.id,
+            "test@example.test",
+            trackdock_core::OrgRole::Read,
+            None,
+            1,
+        )
+        .await
+        .unwrap();
+    assert!(!store.mark_org_invite_accepted(inv.id).await.unwrap());
+    assert!(store.remove_org_member(org.id, user.id).await.is_err());
+}
+
+#[tokio::test]
+async fn project_origins_restrict_default_client() {
+    let (app, cid, project) = setup_app().await;
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &format!("/v1/projects/{project}"),
+        &cid,
+        "application/json",
+        Some(json!({"name":"Synthetic","cors_origins":["https://allowed.example.test"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let req = Request::post("/track")
+        .header("origin", "https://other.example.test")
+        .header("trackdock-client-id", cid)
+        .body(Body::from(r#"{"type":"track","payload":{"name":"synth"}}"#))
+        .unwrap();
+    assert_eq!(
+        app.oneshot(req).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_and_invitation_are_transactional() {
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    store.ensure_default_project().await.unwrap();
+    let (a, b) = tokio::join!(
+        store.register_user("one@example.test", "One", "hash", None, false, None),
+        store.register_user("two@example.test", "Two", "hash", None, false, None)
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let (user, personal) = a.or(b).unwrap();
+    assert!(!personal);
+    let org = store.list_all_orgs().await.unwrap().remove(0);
+    let inv = store
+        .create_org_invite(
+            org.id,
+            &user.email,
+            trackdock_core::OrgRole::Read,
+            None,
+            chrono::Utc::now().timestamp_millis() + 60000,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .register_user(&user.email, "Duplicate", "hash", Some(&inv), false, None)
+        .await
+        .is_err());
+    assert_eq!(
+        store.accept_invite(&inv, &user).await.unwrap(),
+        trackdock_core::OrgRole::Owner
+    );
+    assert!(store.accept_invite(&inv, &user).await.is_err());
+}
+
+#[tokio::test]
+async fn erase_forgets_sessions_for_devices_with_an_existing_alias() {
+    let (app, cid, _) = setup_app().await;
+    let view = json!({"type":"track","payload":{"name":"screen_view","deviceId":"synth_anon"}});
+    let identify =
+        json!({"type":"identify","payload":{"profileId":"synth_user","deviceId":"synth_anon"}});
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!([identify, view])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (_, deleted) = send_json(
+        &app,
+        Method::DELETE,
+        "/v1/profiles/synth_user",
+        &cid,
+        "",
+        None,
+    )
+    .await;
+    assert_eq!(deleted["deleted_events"], 1);
+    send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(view),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let (_,m)=send_json(&app,Method::POST,"/v1/query/metrics",&cid,"application/json",
+      Some(json!({"project_id":Uuid::nil(),"range":{"start_ms":now-10000,"end_ms":now,"timezone":"UTC"},"filters":[],"compare_previous":false}))).await;
+    assert_eq!(m["total_events"], 1);
+    assert_eq!(m["bounce_rate"], 100.0);
 }

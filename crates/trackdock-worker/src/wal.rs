@@ -111,6 +111,15 @@ impl ShardWal {
         }
     }
 
+    pub fn has_failed_segments(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .expect("wal mutex poisoned")
+            .retained_failed_gens
+            .is_empty()
+    }
+
     /// Records generations whose DB flush failed after retries so their WAL segment files remain
     /// on disk for recovery while freeing `pending_by_gen` memory.
     pub fn mark_failed(&self, failed_gens: &[u64]) {

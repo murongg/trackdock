@@ -80,7 +80,7 @@ enum Command {
         #[arg(long)]
         meta: Option<String>,
         /// Number of historical days to backfill
-        #[arg(long, default_value_t = 365)]
+        #[arg(long, default_value_t = 3650)]
         days: i64,
     },
     /// Import historical metadata, events, and sessions from OpenPanel, Plausible CE, or Umami
@@ -185,7 +185,7 @@ async fn open_meta_by_url(url: &str) -> Result<Arc<dyn MetadataStore>> {
         let store = PgStore::connect(url).await?;
         Ok(Arc::new(store))
     } else {
-        bail!("unsupported metadata store URL: {url}")
+        bail!("unsupported metadata store URL scheme")
     }
 }
 
@@ -203,7 +203,7 @@ async fn open_event_by_url(url: &str) -> Result<Arc<dyn EventStore>> {
         let store = ClickHouseStore::connect(url).await?;
         Ok(Arc::new(store))
     } else {
-        bail!("unsupported event store URL: {url}")
+        bail!("unsupported event store URL scheme")
     }
 }
 
@@ -282,7 +282,7 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
     let default_client = meta.ensure_default_project().await?;
     let auth_secret = resolve_or_create_auth_secret(&meta).await?;
 
-    if seed_if_empty {
+    if seed_if_empty && !events.has_events().await? {
         let report = seed::seed_synthetic_data(&events, default_client.project_id, 240).await?;
         seed::seed_default_metadata(&meta, default_client.project_id).await?;
         info!(
@@ -335,24 +335,30 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
             interval.tick().await; // skip immediate run at boot
             loop {
                 interval.tick().await;
-                let retention_days = meta_bg
-                    .list_projects()
-                    .await
-                    .ok()
-                    .and_then(|ps| ps.into_iter().map(|p| p.retention_days).max())
-                    .unwrap_or(365)
-                    .clamp(7, 3650);
-                match events_bg.run_maintenance(retention_days).await {
-                    Ok(stats) if stats.deleted_events > 0 || stats.dropped_partitions > 0 => {
-                        info!(
-                            retention_days,
-                            deleted_events = stats.deleted_events,
-                            dropped_partitions = stats.dropped_partitions,
-                            "scheduled event store maintenance completed"
-                        );
+                let projects = match meta_bg.list_projects().await {
+                    Ok(projects) => projects,
+                    Err(err) => {
+                        warn!(%err, "skipping maintenance without retention policies");
+                        continue;
                     }
-                    Err(err) => warn!(%err, "scheduled event store maintenance failed"),
-                    _ => {}
+                };
+                for project in projects {
+                    let retention_days = project.retention_days.clamp(7, 3650);
+                    match events_bg
+                        .run_project_maintenance(project.id, retention_days)
+                        .await
+                    {
+                        Ok(stats) if stats.deleted_events > 0 || stats.dropped_partitions > 0 => {
+                            info!(
+                                retention_days,
+                                deleted_events = stats.deleted_events,
+                                dropped_partitions = stats.dropped_partitions,
+                                "scheduled event store maintenance completed"
+                            );
+                        }
+                        Err(err) => warn!(%err, "scheduled event store maintenance failed"),
+                        _ => {}
+                    }
                 }
             }
         });
@@ -363,6 +369,11 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
     let realtime = build_realtime_broker(&config.queue, &dispatcher).await;
     let shutdown_dispatcher = dispatcher.clone();
 
+    let topology = trackdock_core::config::TopologySummary {
+        cache: cache.backend(),
+        realtime: realtime.backend(),
+        ..config.topology_summary()
+    };
     let state = AppState {
         config: Arc::clone(&config),
         meta,
@@ -379,7 +390,7 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
 
     info!(
         bind = %config.bind_addr,
-        topology = ?config.topology_summary(),
+        topology = ?topology,
         default_client_id = %default_client.client_id,
         "Trackdock server listening"
     );
@@ -431,7 +442,7 @@ async fn run_migrate_meta(from: &str, to: &str) -> Result<()> {
     let src = open_meta_by_url(from).await?;
     let dst = open_meta_by_url(to).await?;
     let migrated = migrate_metadata_store(&src, &dst).await?;
-    info!(from, to, migrated_projects = migrated, "metadata migration succeeded");
+    info!(migrated_projects = migrated, "metadata migration succeeded");
     Ok(())
 }
 
@@ -457,11 +468,9 @@ async fn run_migrate_store(
     let dst = open_event_by_url(to).await?;
     let report = backfill_event_store(&meta, &src, &dst, days).await?;
     info!(
-        from,
-        to,
         projects = report.projects,
         events = report.events_copied,
-        sessions = report.sessions_rebuilt,
+        sessions = report.sessions_copied,
         profiles = report.profiles_copied,
         replays = report.replay_segments_copied,
         crawler_hits = report.crawler_hits_copied,

@@ -53,8 +53,8 @@ impl NatsRealtimeBroker {
     pub async fn connect(url: &str) -> TrackdockResult<Self> {
         let client = async_nats::connect(url)
             .await
-            .map_err(|e| TrackdockError::Storage(format!("connect NATS failed: {e}")))?;
-        info!(url, "connected L3 NATS realtime broker");
+            .map_err(|_| TrackdockError::Storage("connect NATS failed".into()))?;
+        info!("connected L3 NATS realtime broker");
         Ok(Self { client })
     }
 
@@ -65,6 +65,9 @@ impl NatsRealtimeBroker {
 
 #[async_trait]
 impl RealtimeBroker for NatsRealtimeBroker {
+    fn backend(&self) -> &'static str {
+        "nats"
+    }
     async fn publish(&self, project_id: Uuid, event: LiveEventDto) -> TrackdockResult<()> {
         let payload = serde_json::to_vec(&event)
             .map_err(|e| TrackdockError::Internal(format!("serialize live event: {e}")))?;

@@ -264,8 +264,8 @@ export function AuthPage({
                 <form onSubmit={handleSubmit} className="space-y-3 text-xs">
                   {mode === 'register' && (
                     <div>
-                      <label className="mb-1 block text-muted-foreground">{t('auth.fullName')}</label>
-                      <Input
+                      <label htmlFor="auth-name" className="mb-1 block text-muted-foreground">{t('auth.fullName')}</label>
+                      <Input id="auth-name"
                         value={name}
                         onChange={setName}
                         placeholder="Alex Chen"
@@ -274,8 +274,8 @@ export function AuthPage({
                   )}
 
                   <div>
-                    <label className="mb-1 block text-muted-foreground">{t('auth.email')}</label>
-                    <Input
+                    <label htmlFor="auth-email" className="mb-1 block text-muted-foreground">{t('auth.email')}</label>
+                    <Input id="auth-email"
                       value={email}
                       onChange={setEmail}
                       leftIcon={<Mail className="size-3.5" />}
@@ -284,8 +284,8 @@ export function AuthPage({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-muted-foreground">{t('auth.password')}</label>
-                    <Input
+                    <label htmlFor="auth-password" className="mb-1 block text-muted-foreground">{t('auth.password')}</label>
+                    <Input id="auth-password"
                       value={password}
                       onChange={setPassword}
                       type="password"
@@ -296,10 +296,10 @@ export function AuthPage({
 
                   {mode === 'register' && !inviteToken && (
                     <div>
-                      <label className="mb-1 block text-muted-foreground">
+                      <label htmlFor="auth-orgName" className="mb-1 block text-muted-foreground">
                         {t('auth.orgName')} <span className="opacity-60">({t('common.optional')})</span>
                       </label>
-                      <Input
+                      <Input id="auth-orgName"
                         value={orgName}
                         onChange={setOrgName}
                         leftIcon={<Building2 className="size-3.5" />}

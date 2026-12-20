@@ -16,7 +16,7 @@ This document covers Trackdock's security controls, production hardening checkli
 | **Proxy Spoofing Protection** | Client IP comes from TCP peer `ConnectInfo<SocketAddr>`. Forwarded headers (`cf-connecting-ip`, `x-forwarded-for`, `cf-ipcountry`) are ignored unless `TRACKDOCK_TRUST_PROXY=true`. |
 | **Webhook SSRF Protection** | Outbound alert webhooks enforce HTTP(S) schemes, resolve DNS and block loopback, RFC1918 private, link-local, CGNAT, and cloud metadata IPs (`169.254.169.254`, IPv6 ULA/link-local), and disable HTTP redirects. |
 | **Billing Webhook Integrity** | Stripe webhooks verify HMAC-SHA256 signatures with a `±300s` timestamp replay window and idempotent event/refund deduplication. Polar webhooks verify Standard Webhooks (`webhook-id`, `webhook-timestamp`, `webhook-signature`). |
-| **Per-Client CORS** | Ingestion endpoints enforce each client's configured `cors_origins` allowlist when present. |
+| **Per-Client CORS** | Browser event and replay requests must satisfy both project and client `cors_origins` lists. Empty and wildcard client lists inherit the project restrictions. |
 | **CSV Formula Escaping** | Exported CSV cells escape leading formula characters (`=`, `+`, `-`, `@`, `\t`, `\r`) and embedded carriage returns/newlines. |
 | **Privacy & GDPR Erasure** | Cookieless anonymous tracking uses daily-salted BLAKE3 hashing; `DELETE /api/v1/projects/:id/profiles/:profile_id` purges events, sessions, profile snapshots, identity aliases, and `replay_segments` across all 3 engines. |
 
@@ -58,3 +58,7 @@ If you discover a security vulnerability in Trackdock:
    - Reproduction steps or proof-of-concept using synthetic inputs
    - Assessed impact and suggested mitigation (if known)
 3. We aim to acknowledge reports within **48 hours** and coordinate a fix and advisory before public disclosure.
+
+## Upgrading existing installations
+
+Compose now passes `TRACKDOCK_AUTH_SECRET` to the server. Older deployments using only the ignored `TRACKDOCK_JWT_SECRET` continue to use their persisted signing key. Setting or rotating the new variable invalidates existing bearer sessions. New user passwords use salted PBKDF2-HMAC-SHA256 with 600,000 iterations. Legacy password hashes are upgraded at successful login. Live subscriptions require the same authentication headers as analytics queries.

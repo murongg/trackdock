@@ -7,7 +7,7 @@ This document summarizes Trackdock's runtime architecture, crate boundaries, dat
 ## 1. Design Goals
 
 1. **Zero-Config L0 Entry**: A single Rust binary (`trackdock`) boots with zero external infrastructure (embedded React SPA + `/td.js` + SQLite WAL + in-process durable WAL queue + Moka cache + local object storage).
-2. **Orthogonal Progressive Upgrades (L0 → L4)**: Plug in PostgreSQL, ClickHouse v25.3+, NATS JetStream, Valkey/Redis, or S3/R2 purely via environment variables — with zero frontend or SDK changes.
+2. **Orthogonal Progressive Upgrades (L0 → L4)**: Plug in PostgreSQL, ClickHouse v25.3+, NATS realtime broadcast, or Valkey/Redis purely via environment variables — with zero frontend or SDK changes.
 3. **Strict Hexagonal Isolation**: Analytical queries compile from a single `QuerySpec` AST across SQLite, PostgreSQL, and ClickHouse; metadata uses a single SeaORM layer (`trackdock-meta-orm`).
 4. **OpenPanel Parity + Native GEO**: Full product analytics (trends, breakdowns, funnels, retention, profiles, revenue attribution, session replays, alerts, public shares, MCP) plus first-class AI crawler/citation analytics (GEO).
 
@@ -15,15 +15,15 @@ This document summarizes Trackdock's runtime architecture, crate boundaries, dat
 
 ## 2. Progressive Scaling Matrix (L0 → L4)
 
-| Tier | Trigger Env Vars | Metadata Store | Event Store | Ingest Queue & Live Bus | Query Cache | Object Storage | Compose File |
+| Tier | Trigger Env Vars | Metadata Store | Event Store | Ingest Queue & Live Bus | Query Cache | Replay Storage | Compose File |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **L0** | *(none)* | SQLite (SeaORM) | SQLite (WAL, split pools) | In-process WAL + Broadcast | Moka (in-process) | Local FS | [`deploy/docker-compose.l0.yml`](./deploy/docker-compose.l0.yml) |
-| **L1** | `DATABASE_URL=postgres://...` | PostgreSQL (SeaORM) | PostgreSQL (daily partitions + `COPY`) | In-process WAL + Broadcast | Moka (in-process) | Local FS | [`deploy/docker-compose.l1.yml`](./deploy/docker-compose.l1.yml) |
-| **L2** | `+ EVENT_STORE_URL=clickhouse://...` | SQLite or PostgreSQL | ClickHouse v25.3+ (native `JSON`) | In-process WAL + Broadcast | Moka (in-process) | Local FS | [`deploy/docker-compose.l2.yml`](./deploy/docker-compose.l2.yml) |
-| **L3** | `+ QUEUE_URL=nats://...` | PostgreSQL | ClickHouse v25.3+ | NATS JetStream + Core Pub/Sub | Moka or Valkey/Redis | Local FS / S3 | [`deploy/docker-compose.l3.yml`](./deploy/docker-compose.l3.yml) |
-| **L4** | `+ CACHE_URL` / `STORAGE_URL` | PostgreSQL | ClickHouse v25.3+ | NATS JetStream | Valkey / Redis (`SCAN+DEL`) | S3 / R2 | L3 + Cache/S3 |
+| **L0** | *(none)* | SQLite (SeaORM) | SQLite (WAL, split pools) | In-process WAL + Broadcast | Moka (in-process) | Event store | [`deploy/docker-compose.l0.yml`](./deploy/docker-compose.l0.yml) |
+| **L1** | `DATABASE_URL=postgres://...` | PostgreSQL (SeaORM) | PostgreSQL (daily partitions + `COPY`) | In-process WAL + Broadcast | Moka (in-process) | Event store | [`deploy/docker-compose.l1.yml`](./deploy/docker-compose.l1.yml) |
+| **L2** | `+ EVENT_STORE_URL=clickhouse://...` | SQLite or PostgreSQL | ClickHouse v25.3+ (native `JSON`) | In-process WAL + Broadcast | Moka (in-process) | Event store | [`deploy/docker-compose.l2.yml`](./deploy/docker-compose.l2.yml) |
+| **L3** | `+ QUEUE_URL=nats://...` | PostgreSQL | ClickHouse v25.3+ | In-process WAL + NATS pub/sub | Moka or Valkey/Redis | Event store | [`deploy/docker-compose.l3.yml`](./deploy/docker-compose.l3.yml) |
+| **L4** | `+ CACHE_URL` | PostgreSQL | ClickHouse v25.3+ | In-process WAL + NATS pub/sub | Valkey / Redis (`SCAN+DEL`) | Event store | [`deploy/docker-compose.l4.yml`](./deploy/docker-compose.l4.yml) |
 
-> Metadata and event engines are **orthogonal**: you can run SQLite metadata + ClickHouse events (ultra-lightweight L2) or split a single binary into dedicated horizontal roles with `TRACKDOCK_MODE=all|ingest|worker|api`.
+> SQLite metadata can be combined with ClickHouse events. The binary runs all roles together. Split process modes and S3 replay storage are not active. Check `/healthz` for the running queue, realtime bus, cache and replay storage.
 
 ---
 
@@ -71,7 +71,7 @@ flowchart TD
 ### Crate Responsibilities
 - **`trackdock-core`**: Shared domain DTOs (`NormalizedEvent`, `Profile`, `Session`, `Project`, `Organization`, `Dashboard`, `SavedChart`, `AlertRule`, `PublicShare`, `ReplaySegment`, `RevenueSummary`), `QuerySpec` AST, `TrackdockConfig`, and async port traits (`MetadataStore`, `EventStore`, `RealtimeBroker`, `CacheStore`).
 - **`trackdock-ingest`**: Validates & normalizes `/track` payloads (`track`, `identify`, `increment`, `decrement`, `alias`, `revenue`), performs privacy-preserving daily-salted BLAKE3 `device_id` derivation, User-Agent parsing, offline MaxMind GeoIP2 lookup, UTM/referrer parsing, and 18-engine AI crawler & AI-referral classification (GEO).
-- **`trackdock-worker`**: Routes normalized events by `xxh3(project_id, identity_key)` to sharded FIFO workers so per-user ordering (`anonymous → identify → track`) is preserved. Persists an append-only local WAL (or NATS JetStream in L3) before acknowledging ingestion, flushes batches with bounded exponential backoff, retains failed batches via `mark_failed`, broadcasts live events, and evaluates both event-driven and 30-second scheduled alerts (`metric_threshold`, `funnel_drop`, `digest`).
+- **`trackdock-worker`**: Routes normalized events by `xxh3(project_id, identity_key)` to sharded FIFO workers so per-user ordering (`anonymous → identify → track`) is preserved. Persists an append-only local WAL before acknowledging ingestion, flushes batches with bounded exponential backoff, retains failed batches via `mark_failed`, broadcasts live events, and evaluates both event-driven and 30-second scheduled alerts (`metric_threshold`, `funnel_drop`, `digest`).
 - **`trackdock-meta-orm`**: Unified SeaORM 1.1 implementation of `MetadataStore` over both SQLite and PostgreSQL (12 entities: organizations, memberships, invites, users, auth sessions, projects, clients, dashboards, saved charts, alerts, public shares, `system_state`), plus full lossless `MetaSnapshot` export/import.
 - **`trackdock-store-sqlite` / `trackdock-store-pg` / `trackdock-store-ch`**: Engine-specific `EventStore` implementations compiling `QuerySpec` into parameterized SQLite SQL, PostgreSQL SQL (`COPY` bulk ingest + daily range partitions + regex-guarded JSONB `#>>`), or ClickHouse HTTP parameterized queries (native `JSON`, `windowFunnel`, `identity_map` joins).
 - **`trackdock-store-conformance`**: Synthetic contract test suite verifying behavioral parity across engines.
@@ -87,7 +87,7 @@ flowchart LR
     SDK["SDKs (web/node/nextjs/rn/python/go) & /td.js"]
     IngestAPI["POST /track | /e | /ingest"]
     Norm["trackdock-ingest (Auth + CORS + GeoIP + UA + GEO AI Bot)"]
-    WAL["Durable Queue (Local WAL or NATS JetStream)"]
+    WAL["Durable Queue (Local WAL)"]
     Shards["Sharded FIFO Workers (hash by project + profile)"]
     Store["EventStore (SQLite / Postgres / ClickHouse)"]
     Live["RealtimeBroker (Broadcast or NATS Core) -> SSE"]
@@ -152,3 +152,9 @@ Trackdock supports moving across tiers without losing historical data or UUIDs:
 - [`docs/specs/trackdock-ddl.md`](./docs/specs/trackdock-ddl.md) — SQLite, PostgreSQL & ClickHouse schemas and indexing strategy
 - [`docs/specs/trackdock-protocols-and-traits.md`](./docs/specs/trackdock-protocols-and-traits.md) — Ingestion protocol, `QuerySpec`, and Rust traits
 - [`docs/specs/trackdock-geo.md`](./docs/specs/trackdock-geo.md) — GEO (AI bot detection, citation attribution & scoring)
+
+## Revenue and retry semantics
+
+Metrics and profiles return `revenue_by_currency` in major units. `total_revenue` is a compatibility scalar and is zero when multiple currencies are present. Use a currency filter or group by currency for revenue charts. `XXX` denotes an unknown unit. The default ClickHouse read path uses `FINAL` because incremental materialized views count retried inserts before deduplication. `TRACKDOCK_CH_SELECT_FINAL=false` enables rollups for pipelines that guarantee single writes.
+
+Deletion drains each local worker shard and forgets active sessions before erasing records. Independent server processes have separate WALs. Coordinate writers when erasing records across instances. The counter operation ledger is retained with its profile for retry deduplication.

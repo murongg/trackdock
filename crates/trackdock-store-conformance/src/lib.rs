@@ -49,7 +49,23 @@ fn synthetic_event(
 /// Every `EventStore` implementation (SQLite, PostgreSQL, ClickHouse) must pass this suite
 /// using synthetic fixtures to guarantee identical analytics semantics across tiers.
 pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    for project in [a, b] {
+        store
+            .insert_events(
+                &[synthetic_event(project, "old", "synth", "s", 1, None)],
+                true,
+            )
+            .await
+            .unwrap();
+    }
+    store.run_project_maintenance(a, 7).await.unwrap();
+    assert_eq!(store.delete_profile_data(a, "synth").await.unwrap(), 0);
+    assert_eq!(store.delete_profile_data(b, "synth").await.unwrap(), 1);
     test_insert_idempotency_and_metrics(store).await;
+    test_multiple_currencies(store).await;
+    test_shared_device_erasure(store).await;
     test_keyset_pagination_order(store).await;
     test_profile_mutations_and_timeline(store).await;
     test_filters_with_json_properties(store).await;
@@ -204,38 +220,51 @@ async fn test_profile_mutations_and_timeline<S: EventStore>(store: &S) {
     let project_id = Uuid::now_v7();
     let ts = 1_766_020_000_000_i64;
 
-    store
-        .apply_profile_mutations(&[
-            ProfileMutation::Identify {
-                project_id,
-                profile_id: "usr_synth_1".into(),
-                device_id: Some("dev_anon_1".into()),
-                email: Some("user@example.test".into()),
-                first_name: Some("Alex".into()),
-                last_name: None,
-                avatar: None,
-                properties: json!({ "tier": "starter" }),
-                seen_at_ms: ts,
-            },
-            ProfileMutation::Increment {
-                project_id,
-                profile_id: "usr_synth_1".into(),
-                metric_key: "credits_used".into(),
-                delta: 10.0,
-                updated_at_ms: ts + 100,
-            },
-            ProfileMutation::Increment {
-                project_id,
-                profile_id: "usr_synth_1".into(),
-                metric_key: "credits_used".into(),
-                delta: 5.0,
-                updated_at_ms: ts + 200,
-            },
-        ])
-        .await
-        .expect("apply mutations");
+    let mutations = [
+        ProfileMutation::Identify {
+            project_id,
+            profile_id: "usr_synth_1".into(),
+            device_id: Some("dev_anon_1".into()),
+            email: Some("user@example.test".into()),
+            first_name: Some("Alex".into()),
+            last_name: None,
+            avatar: None,
+            properties: json!({ "tier": "starter" }),
+            seen_at_ms: ts,
+        },
+        ProfileMutation::Increment {
+            operation_id: Uuid::now_v7(),
+            project_id,
+            profile_id: "usr_synth_1".into(),
+            metric_key: "credits_used".into(),
+            delta: 10.0,
+            updated_at_ms: ts + 100,
+        },
+        ProfileMutation::Increment {
+            operation_id: Uuid::now_v7(),
+            project_id,
+            profile_id: "usr_synth_1".into(),
+            metric_key: "credits_used".into(),
+            delta: 5.0,
+            updated_at_ms: ts + 200,
+        },
+    ];
+    // A replay after a partial dual-write must not apply counter deltas twice.
+    for _ in 0..2 {
+        store
+            .apply_profile_mutations(&mutations)
+            .await
+            .expect("apply mutations");
+    }
 
-    let mut anon_ev = synthetic_event(project_id, "screen_view", "dev_anon_1", "s_a", ts - 500, None);
+    let mut anon_ev = synthetic_event(
+        project_id,
+        "screen_view",
+        "dev_anon_1",
+        "s_a",
+        ts - 500,
+        None,
+    );
     anon_ev.device_id = "dev_anon_1".into();
     let authed_ev = synthetic_event(project_id, "signup", "usr_synth_1", "s_a", ts, None);
 
@@ -489,12 +518,23 @@ async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {
 
     // GDPR delete must remove events, profile, and counters for target profile_id
     let ev = synthetic_event(project_id, "signup", "gdpr_user", "s_g", ts, None);
-    store.insert_events(&[ev], true).await.unwrap();
+    let mut other = synthetic_event(project_id, "signup", "other_user", "s_o", ts, None);
+    other.device_id = ev.device_id.clone();
+    store
+        .apply_profile_mutations(&[ProfileMutation::Alias {
+            project_id,
+            device_id: ev.device_id.clone(),
+            profile_id: ev.profile_id.clone(),
+            updated_at_ms: ts,
+        }])
+        .await
+        .unwrap();
+    store.insert_events(&[ev, other], true).await.unwrap();
     let deleted = store
         .delete_profile_data(project_id, "gdpr_user")
         .await
         .expect("gdpr delete");
-    assert!(deleted >= 1);
+    assert_eq!(deleted, 1);
 
     let timeline = store
         .query_profile_timeline(&ProfileTimelineQuery {
@@ -583,6 +623,17 @@ async fn test_live_sessions_profiles_replay_and_ai_observability<S: EventStore>(
         }])
         .await
         .unwrap();
+
+    let session_range = DateRange {
+        start_ms: now_ms - 60_000,
+        end_ms: now_ms,
+        timezone: "UTC".into(),
+    };
+    let snapshots = store.session_page(project_id, &session_range, "").await.unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].duration_ms, 25_000);
+    assert_eq!(snapshots[0].exit_path, "/checkout");
+    assert!(store.session_page(project_id, &session_range, "cmp_s2").await.unwrap().is_empty());
 
     let entry_bd = store
         .query_session_breakdown(&SessionBreakdownQuery {
@@ -682,4 +733,136 @@ async fn test_live_sessions_profiles_replay_and_ai_observability<S: EventStore>(
     assert_eq!(ai.total_input_tokens, 420);
     assert_eq!(ai.total_output_tokens, 180);
     assert_eq!(ai.by_model[0].model, "gpt-4o-mini");
+}
+
+async fn test_multiple_currencies<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let ts = 1_766_000_000_000;
+    let a = synthetic_event(project_id, "$revenue", "synth", "s1", ts, Some(20.0));
+    let mut b = synthetic_event(project_id, "$revenue", "synth", "s2", ts + 100, Some(10.0));
+    b.currency = Some("EUR".into());
+    store.insert_events(&[a, b], true).await.unwrap();
+    let m = store
+        .query_metrics(&MetricsQuery {
+            project_id,
+            range: DateRange {
+                start_ms: ts,
+                end_ms: ts + 1000,
+                timezone: "UTC".into(),
+            },
+            filters: vec![],
+            compare_previous: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(m.total_revenue, 0.0);
+    assert_eq!(m.revenue_by_currency["USD"], 20.0);
+    assert_eq!(m.revenue_by_currency["EUR"], 10.0);
+    store
+        .apply_profile_mutations(&[ProfileMutation::Identify {
+            project_id,
+            profile_id: "synth".into(),
+            device_id: None,
+            email: None,
+            first_name: None,
+            last_name: None,
+            avatar: None,
+            properties: json!({}),
+            seen_at_ms: ts,
+        }])
+        .await
+        .unwrap();
+    let page = store
+        .query_profiles(&ProfileListQuery {
+            project_id,
+            search: None,
+            limit: 10,
+            offset: 0,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.profiles[0].revenue_by_currency, m.revenue_by_currency);
+    let q = BreakdownQuery {
+        project_id,
+        range: DateRange {
+            start_ms: ts,
+            end_ms: ts + 1000,
+            timezone: "UTC".into(),
+        },
+        event_name: Some("$revenue".into()),
+        dimension: FieldRef::Column(StandardColumn::Country),
+        agg: MetricAgg::Sum,
+        agg_field: None,
+        filters: vec![],
+        limit: 10,
+    };
+    assert!(store.query_breakdown(&q).await.is_err());
+    assert_eq!(
+        store
+            .query_breakdown(&BreakdownQuery {
+                dimension: FieldRef::Column(StandardColumn::Currency),
+                ..q
+            })
+            .await
+            .unwrap()
+            .rows
+            .len(),
+        2
+    );
+}
+
+async fn test_shared_device_erasure<S: EventStore>(store: &S) {
+    let pid = Uuid::now_v7();
+    let start = 1_766_000_000_000;
+    let events = ["synth_anon", "synth_one", "synth_two"]
+        .into_iter()
+        .map(|id| {
+            let mut event = synthetic_event(pid, "screen_view", id, id, start, None);
+            event.device_id = "synth_anon".into();
+            event
+        })
+        .collect::<Vec<_>>();
+    store.insert_events(&events, true).await.unwrap();
+    store
+        .apply_profile_mutations(&[ProfileMutation::Alias {
+            project_id: pid,
+            device_id: "synth_anon".into(),
+            profile_id: "synth_two".into(),
+            updated_at_ms: start,
+        }])
+        .await
+        .unwrap();
+    assert!(store
+        .alias_page(pid, "", Some("synth_one"))
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .alias_page(pid, "", Some("synth_two"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let q = MetricsQuery {
+        project_id: pid,
+        range: DateRange {
+            start_ms: start,
+            end_ms: start + 1000,
+            timezone: "UTC".into(),
+        },
+        filters: vec![],
+        compare_previous: false,
+    };
+    assert_eq!(store.query_metrics(&q).await.unwrap().unique_visitors, 2);
+    assert_eq!(
+        store.delete_profile_data(pid, "synth_two").await.unwrap(),
+        2
+    );
+    assert_eq!(store.query_metrics(&q).await.unwrap().total_events, 1);
+    assert_eq!(
+        store.delete_profile_data(pid, "synth_one").await.unwrap(),
+        1
+    );
 }

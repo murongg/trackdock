@@ -249,7 +249,11 @@ async fn healthz(State(state): State<AppState>) -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
-        topology: state.config.topology_summary(),
+        topology: trackdock_core::config::TopologySummary {
+            cache: state.cache.backend(),
+            realtime: state.realtime.backend(),
+            ..state.config.topology_summary()
+        },
     })
 }
 
@@ -301,7 +305,6 @@ async fn bootstrap(
 #[derive(Deserialize)]
 struct TrackQueryParams {
     cid: Option<String>,
-    token: Option<String>,
 }
 
 pub(crate) fn enforce_cors_origin(
@@ -316,18 +319,15 @@ pub(crate) fn enforce_cors_origin(
     if origin.is_empty() {
         return Ok(());
     }
-    let allowed = if !client_origins.is_empty() {
-        client_origins
-    } else {
-        project_origins
-    };
-    if allowed.is_empty() || allowed.iter().any(|o| o.trim() == "*") {
-        return Ok(());
-    }
     let normalized = origin.trim_end_matches('/');
-    let matched = allowed.iter().any(|o| {
-        let pat = o.trim().trim_end_matches('/');
-        pat.eq_ignore_ascii_case(normalized)
+    let matched = [client_origins, project_origins].iter().all(|allowed| {
+        allowed.is_empty()
+            || allowed.iter().any(|o| {
+                o.trim() == "*"
+                    || o.trim()
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(normalized)
+            })
     });
     if !matched {
         return Err(TrackdockError::Unauthorized(format!(
@@ -345,6 +345,7 @@ async fn ingest_track(
     Query(query): Query<TrackQueryParams>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ingest = state.dispatcher.begin_ingest().await;
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().copied();
     // Parse raw bytes directly so both `application/json` and `text/plain` (sendBeacon) work
     // without forcing CORS preflight OPTIONS requests.
@@ -413,9 +414,24 @@ async fn ingest_track(
     let daily_salt = now.format("%Y-%m-%d").to_string();
     let default_device_id = compute_device_id(&ip, ua, client.project_id, &daily_salt);
 
-    let mut accepted = 0usize;
+    let accepted = envelopes.len();
+    let mut pending = Vec::with_capacity(accepted);
     for env in envelopes {
         let p = env.payload;
+        let source = match p
+            .source
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("mobile" | "app" | "ios" | "android") => EventSource::Mobile,
+            Some("server" | "backend" | "api") => EventSource::Server,
+            Some("webhook") => EventSource::Webhook,
+            Some("web" | "browser") => EventSource::Web,
+            _ => default_source,
+        };
+
+        let explicit_device = p.device_id.as_ref().is_some_and(|s| !s.is_empty());
         let device_id = p
             .device_id
             .filter(|s| !s.is_empty())
@@ -434,55 +450,56 @@ async fn ingest_track(
 
         match env.kind.as_str() {
             "identify" => {
-                state
-                    .dispatcher
-                    .submit(
-                        &device_shard_key,
-                        WorkerItem::Mutation(ProfileMutation::Identify {
-                            project_id: client.project_id,
-                            profile_id,
-                            device_id: Some(device_id),
-                            email: p.email,
-                            first_name: p.first_name,
-                            last_name: p.last_name,
-                            avatar: p.avatar,
-                            properties: props,
-                            seen_at_ms: ts,
-                        }),
-                    )
-                    .await?;
+                pending.push((
+                    device_shard_key,
+                    WorkerItem::Mutation(ProfileMutation::Identify {
+                        project_id: client.project_id,
+                        profile_id,
+                        // A backend's shared IP/UA must never become a user's device alias.
+                        device_id: (explicit_device
+                            || !matches!(source, EventSource::Server | EventSource::Webhook))
+                        .then_some(device_id),
+                        email: p.email,
+                        first_name: p.first_name,
+                        last_name: p.last_name,
+                        avatar: p.avatar,
+                        properties: props,
+                        seen_at_ms: ts,
+                    }),
+                ));
             }
             "increment" | "decrement" => {
                 let metric_key = p.property.unwrap_or_else(|| "count".into());
                 let raw = p.value.unwrap_or(1.0);
                 let delta = if env.kind == "decrement" { -raw } else { raw };
-                state
-                    .dispatcher
-                    .submit(
-                        &profile_shard_key,
-                        WorkerItem::Mutation(ProfileMutation::Increment {
-                            project_id: client.project_id,
-                            profile_id,
-                            metric_key,
-                            delta,
-                            updated_at_ms: ts,
-                        }),
-                    )
-                    .await?;
+                pending.push((
+                    profile_shard_key,
+                    WorkerItem::Mutation(ProfileMutation::Increment {
+                        operation_id: Uuid::now_v7(),
+                        project_id: client.project_id,
+                        profile_id,
+                        metric_key,
+                        delta,
+                        updated_at_ms: ts,
+                    }),
+                ));
             }
             "alias" => {
-                state
-                    .dispatcher
-                    .submit(
-                        &device_shard_key,
-                        WorkerItem::Mutation(ProfileMutation::Alias {
-                            project_id: client.project_id,
-                            device_id,
-                            profile_id,
-                            updated_at_ms: ts,
-                        }),
+                if !explicit_device || profile_id == device_id {
+                    return Err(TrackdockError::InvalidInput(
+                        "alias requires distinct device and profile IDs".into(),
                     )
-                    .await?;
+                    .into());
+                }
+                pending.push((
+                    device_shard_key,
+                    WorkerItem::Mutation(ProfileMutation::Alias {
+                        project_id: client.project_id,
+                        device_id,
+                        profile_id,
+                        updated_at_ms: ts,
+                    }),
+                ));
             }
             _ => {
                 let mut name = if env.kind == "revenue" {
@@ -503,28 +520,28 @@ async fn ingest_track(
                     }
                 }
 
-                let revenue = p.revenue.or_else(|| {
-                    props.get("__revenue").and_then(Value::as_f64)
-                });
-                let currency = p.currency.or_else(|| {
-                    props
-                        .get("__currency")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                });
-
-                let source = match p
-                    .source
-                    .as_deref()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .as_deref()
-                {
-                    Some("mobile" | "app" | "ios" | "android") => EventSource::Mobile,
-                    Some("server" | "backend" | "api") => EventSource::Server,
-                    Some("webhook") => EventSource::Webhook,
-                    Some("web" | "browser") => EventSource::Web,
-                    _ => default_source,
-                };
+                let revenue = p
+                    .revenue
+                    .or_else(|| props.get("__revenue").and_then(Value::as_f64));
+                let currency = p
+                    .currency
+                    .or_else(|| {
+                        props
+                            .get("__currency")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                    })
+                    .map(|code| code.trim().to_ascii_uppercase())
+                    .filter(|code| !code.is_empty());
+                if currency.as_ref().is_some_and(|code| {
+                    code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase())
+                }) {
+                    return Err(TrackdockError::InvalidInput(
+                        "expected a three-letter currency code".into(),
+                    )
+                    .into());
+                }
+                let currency = currency.or_else(|| revenue.map(|_| "XXX".to_string()));
 
                 let event = EnrichedEvent {
                     event_id: Uuid::now_v7(),
@@ -558,13 +575,13 @@ async fn ingest_track(
                     return Err(TrackdockError::InvalidInput("single event exceeds 64KB limit".into()).into());
                 }
 
-                state
-                    .dispatcher
-                    .submit(&device_shard_key, WorkerItem::Event(event))
-                    .await?;
+                pending.push((device_shard_key, WorkerItem::Event(event)));
             }
         }
-        accepted += 1;
+    }
+    // Validate the whole request before committing any prefix to the WAL.
+    for (key, item) in pending {
+        ingest.submit(&key, item).await?;
     }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": accepted }))))
@@ -760,6 +777,10 @@ async fn delete_profile(
         return Err(TrackdockError::InvalidInput("profile_id must not be empty".into()).into());
     }
     let project_id = resolve_admin_project(&state, &headers).await?;
+    let _guard = state
+        .dispatcher
+        .prepare_profile_erasure(state.events.as_ref(), project_id, &profile_id)
+        .await?;
     let deleted_events = state
         .events
         .delete_profile_data(project_id, &profile_id)
@@ -929,6 +950,7 @@ async fn ingest_crawlers(
     Query(query): Query<TrackQueryParams>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
+    let ingest = state.dispatcher.begin_ingest().await;
     let req: IncomingCrawlerRequest = serde_json::from_slice(&body)
         .map_err(|e| TrackdockError::InvalidInput(format!("invalid crawler payload: {e}")))?;
     let hits = req.into_vec();
@@ -991,8 +1013,7 @@ async fn ingest_crawlers(
             created_at_ms: clamp_timestamp_ms(h.timestamp, received_at_ms),
         };
 
-        state
-            .dispatcher
+        ingest
             .submit(&shard_key, WorkerItem::CrawlerHit(hit))
             .await?;
         accepted += 1;
@@ -1186,18 +1207,11 @@ async fn delete_chart(
 
 async fn live_stream(
     State(state): State<AppState>,
-    mut headers: HeaderMap,
+    headers: HeaderMap,
     Query(query): Query<TrackQueryParams>,
 ) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
-    // Browser EventSource cannot set custom headers, so allow `?cid=` and `?token=` fallbacks.
-    if !headers.contains_key(header::AUTHORIZATION) {
-        if let Some(tok) = query.token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Ok(val) = header::HeaderValue::from_str(&format!("Bearer {tok}")) {
-                headers.insert(header::AUTHORIZATION, val);
-            }
-        }
-    }
-    let client = resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Read).await?;
+    let client =
+        resolve_client_with_scope(&state, &headers, query.cid.clone(), AccessScope::Read).await?;
     let project_id = client.project_id;
     let rx_stream = state.realtime.subscribe(project_id).await?;
 
@@ -1207,6 +1221,15 @@ async fn live_stream(
             .map(|data| Ok(SseEvent::default().event("track").data(data)))
     });
 
+    let stream = futures_util::StreamExt::take_until(stream, async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            if !matches!(resolve_client_with_scope(&state,&headers,query.cid.clone(),AccessScope::Read).await, Ok(c) if c.project_id==project_id)
+            {
+                break;
+            }
+        }
+    });
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 

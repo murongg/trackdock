@@ -216,18 +216,18 @@ impl TrackdockConfig {
                 EventBackend::Postgres(_) => "postgres",
                 EventBackend::ClickHouse(_) => "clickhouse",
             },
-            queue: match &self.queue {
-                QueueBackend::InProcessWal => "in_process_wal",
-                QueueBackend::Nats { .. } => "nats",
+            queue: "in_process_wal",
+            mode: "all",
+            realtime: if matches!(self.queue, QueueBackend::Nats { .. }) {
+                "nats"
+            } else {
+                "local"
             },
             cache: match &self.cache {
                 CacheBackend::InProcessMoka => "moka",
                 CacheBackend::Redis { .. } => "redis",
             },
-            storage: match &self.storage {
-                StorageBackend::LocalFs { .. } => "local_fs",
-                StorageBackend::S3 { .. } => "s3",
-            },
+            storage: "event_store",
         }
     }
 }
@@ -237,6 +237,8 @@ pub struct TopologySummary {
     pub meta: &'static str,
     pub events: &'static str,
     pub queue: &'static str,
+    pub mode: &'static str,
+    pub realtime: &'static str,
     pub cache: &'static str,
     pub storage: &'static str,
 }
@@ -254,7 +256,7 @@ mod tests {
         assert_eq!(topo.events, "sqlite");
         assert_eq!(topo.queue, "in_process_wal");
         assert_eq!(topo.cache, "moka");
-        assert_eq!(topo.storage, "local_fs");
+        assert_eq!(topo.storage, "event_store");
         assert_eq!(cfg.ingest_paths, vec!["/track", "/e", "/ingest"]);
         assert!(cfg.require_auth, "auth must be enforced by default");
     }
@@ -264,6 +266,15 @@ mod tests {
         let map = HashMap::from([("TRACKDOCK_REQUIRE_AUTH", "false".to_string())]);
         let cfg = TrackdockConfig::from_lookup(|k| map.get(k).cloned()).unwrap();
         assert!(!cfg.require_auth);
+    }
+
+    #[test]
+    fn reports_ingestion_independently_of_broadcast() {
+        let cfg = TrackdockConfig::from_lookup(|k| {
+            (k == "QUEUE_URL").then(|| "nats://localhost:4222".into())
+        })
+        .unwrap();
+        assert_eq!(cfg.topology_summary().queue, "in_process_wal");
     }
 
     #[test]

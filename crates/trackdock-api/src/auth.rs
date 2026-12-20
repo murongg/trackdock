@@ -281,13 +281,12 @@ pub async fn resolve_or_create_auth_secret(
             return Ok(existing);
         }
     }
-    let generated = format!(
-        "{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    );
+    let generated = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     meta.set_system_state(KEY, &generated).await?;
-    Ok(generated)
+    meta.get_system_state(KEY)
+        .await?
+        .filter(|v| v.len() >= 32)
+        .ok_or_else(|| TrackdockError::Internal("invalid persisted auth secret".into()))
 }
 
 /// Picks the best default client for UI bootstrapping (Root > Read > Write).
@@ -348,4 +347,60 @@ pub fn verify_session_token(token: &str, secret: &str) -> Option<Uuid> {
         return None;
     }
     Uuid::parse_str(uid_str).ok()
+}
+
+const PASSWORD_ROUNDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(600_000).unwrap();
+
+pub(crate) fn hash_password(password: &str) -> String {
+    let salt = Uuid::new_v4();
+    let mut bytes = [0; 32];
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        PASSWORD_ROUNDS,
+        salt.as_bytes(),
+        password.as_bytes(),
+        &mut bytes,
+    );
+    format!(
+        "pbkdf2-sha256:{PASSWORD_ROUNDS}:{}:{}",
+        salt.simple(),
+        hex::encode(bytes)
+    )
+}
+
+pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
+    let Some(params) = stored.strip_prefix("pbkdf2-sha256:") else {
+        return verify_secret(password, stored);
+    };
+    let mut parts = params.split(':');
+    let (Some(rounds), Some(salt), Some(hash), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let (Ok(salt), Ok(bytes)) = (Uuid::parse_str(salt), hex::decode(hash)) else {
+        return false;
+    };
+    rounds == PASSWORD_ROUNDS.to_string()
+        && bytes.len() == 32
+        && ring::pbkdf2::verify(
+            ring::pbkdf2::PBKDF2_HMAC_SHA256,
+            PASSWORD_ROUNDS,
+            salt.as_bytes(),
+            password.as_bytes(),
+            &bytes,
+        )
+        .is_ok()
+}
+
+#[test]
+fn versioned_password_storage() {
+    let hash = hash_password("synthetic_password");
+    assert!(hash.starts_with("pbkdf2-sha256:"));
+    assert!(verify_password("synthetic_password", &hash));
+    assert!(!verify_password("other", &hash));
+    assert!(verify_password(
+        "synthetic_password",
+        &trackdock_ingest::hash_secret("synthetic_password")
+    ));
 }

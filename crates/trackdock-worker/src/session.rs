@@ -20,6 +20,23 @@ impl ShardSessionTracker {
         }
     }
 
+    pub fn forget_anonymous(&mut self, project: Uuid, device: String) {
+        let key = (project, device);
+        if self
+            .active
+            .get(&key)
+            .is_some_and(|s| s.profile_id == s.device_id)
+        {
+            self.active.remove(&key);
+        }
+    }
+
+    pub fn forget(&mut self, project: Uuid, profile: Option<&str>) {
+        self.active.retain(|(pid, device), session| {
+            *pid != project || profile.is_some_and(|id| id != session.profile_id && id != device)
+        });
+    }
+
     /// Assigns/renews `session_id` on browser/mobile events and returns the updated `SessionDelta`.
     /// Server and webhook events keep `session_id` empty so backend events never distort bounce rate.
     pub fn process(&mut self, ev: &mut EnrichedEvent) -> Option<SessionDelta> {
@@ -38,7 +55,8 @@ impl ShardSessionTracker {
 
         let updated = match self.active.get_mut(&key) {
             Some(sess)
-                if ev.created_at_ms >= sess.started_at_ms
+                if (sess.profile_id == sess.device_id || sess.profile_id == ev.profile_id)
+                    && ev.created_at_ms >= sess.started_at_ms
                     && ev.created_at_ms - sess.ended_at_ms <= SESSION_IDLE_TIMEOUT_MS
                     && (ev.session_id.is_empty() || ev.session_id == sess.session_id) =>
             {

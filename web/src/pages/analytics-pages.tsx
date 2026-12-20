@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
@@ -24,7 +24,6 @@ import {
   CardTitle,
 } from '@/components/motion/card';
 import { DeleteButton } from '@/components/motion/delete-button';
-import { DownloadButton } from '@/components/motion/download-button';
 import { Input } from '@/components/motion/input';
 import { Table } from '@/components/motion/table';
 import type { TableColumn } from '@/components/motion/table/types';
@@ -32,7 +31,9 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { Timeline } from '@/components/motion/timeline';
 import {
   buildDateRange,
-  getStoredAuthToken,
+  subscribeLive,
+  formatAmount,
+  formatRevenue,
   trackdockApi,
   type EnrichedEventDto,
   type ProfileSummaryDto,
@@ -42,10 +43,11 @@ import { useT } from '@/lib/app-i18n';
 
 function formatAgo(ts: number): string {
   const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (sec < 60) return `${sec}s ago`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
-  if (sec < 86_400) return `${Math.floor(sec / 3600)}h ago`;
-  return `${Math.floor(sec / 86_400)}d ago`;
+  const fmt = new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, { style: 'short' });
+  if (sec < 60) return fmt.format(-sec, 'second');
+  if (sec < 3600) return fmt.format(-Math.floor(sec / 60), 'minute');
+  if (sec < 86_400) return fmt.format(-Math.floor(sec / 3600), 'hour');
+  return fmt.format(-Math.floor(sec / 86_400), 'day');
 }
 
 // ---------------------------------------------------------------------------
@@ -70,7 +72,9 @@ export function EventsPage({
   const [sseConnected, setSseConnected] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
 
+  const request = useRef(0);
   const loadEvents = useCallback(async () => {
+    const current = ++request.current;
     if (!clientId) return;
     try {
       const range = buildDateRange('7d');
@@ -90,14 +94,20 @@ export function EventsPage({
         filters,
         limit: 120,
       });
-      setEvents(res.events);
+      if (current === request.current) setEvents(res.events);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to query events');
     }
   }, [clientId, filterTab]);
 
   useEffect(() => {
+    setEvents([]);
+    setSelectedEvent(null);
+  }, [clientId, filterTab]);
+
+  useEffect(() => {
     void loadEvents();
+    return () => { request.current++; };
   }, [loadEvents, refreshTick]);
 
   useEffect(() => {
@@ -105,67 +115,19 @@ export function EventsPage({
       setSseConnected(false);
       return;
     }
-    const token = getStoredAuthToken();
-    const qs = new URLSearchParams({ cid: clientId });
-    if (token) qs.set('token', token);
-    const es = new EventSource(`/v1/live/stream?${qs.toString()}`);
-    es.onopen = () => setSseConnected(true);
-    es.onerror = () => setSseConnected(false);
-    es.addEventListener('track', (ev) => {
-      try {
-        const dto = JSON.parse((ev as MessageEvent).data) as {
-          event_id: string;
-          project_id: string;
-          name: string;
-          profile_id: string;
-          path: string;
-          channel: string;
-          ai_engine: string;
-          country: string;
-          created_at_ms: number;
-        };
-        const liveRow: EnrichedEventDto = {
-          ...dto,
-          source: 'web',
-          device_id: dto.profile_id,
-          session_id: '',
-          origin: '',
-          referrer: '',
-          utm_source: '',
-          utm_medium: '',
-          utm_campaign: '',
-          region: '',
-          city: '',
-          device: '',
-          browser: '',
-          os: '',
-          revenue: null,
-          currency: null,
-          properties: {},
-        };
-        const matchesTab =
-          filterTab === 'all'
-            ? true
-            : filterTab === 'ai_search'
-              ? dto.channel === 'ai_search' || Boolean(dto.ai_engine)
-              : filterTab === 'revenue'
-                ? dto.name === '$revenue'
-                : filterTab === 'ai_llm'
-                  ? dto.name === '$ai_generation'
-                  : true;
-        if (!matchesTab) return;
-        setEvents((prev) =>
-          [liveRow, ...prev.filter((e) => e.event_id !== liveRow.event_id)].slice(0, 150),
-        );
-      } catch {
-        // ignore malformed sse payload
-      }
+    let refresh: number | undefined;
+    const close = subscribeLive(clientId, setSseConnected, () => {
+      // Fetch committed event details once per burst, including source, device and revenue.
+      refresh ??= window.setTimeout(() => {
+        refresh = undefined;
+        void loadEvents();
+      }, 1000);
     });
     return () => {
-      es.close();
-      setSseConnected(false);
+      close();
+      window.clearTimeout(refresh);
     };
-  }, [clientId, ssePaused, filterTab]);
+  }, [clientId, ssePaused, loadEvents]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -196,23 +158,27 @@ export function EventsPage({
     }
   };
 
-  const handleExport = async (format: 'ndjson' | 'csv') => {
-    if (!clientId) return;
+  const handleExport = (format: 'ndjson' | 'csv') => {
+    if (!filtered.length) return;
     try {
-      const range = buildDateRange('7d');
-      const url = `/v1/export/events?start_ms=${range.start_ms}&end_ms=${range.end_ms}&format=${format}&limit=2000`;
-      const token = getStoredAuthToken();
-      const headers: Record<string, string> = { 'trackdock-client-id': clientId };
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const resp = await fetch(url, { headers });
-      if (!resp.ok) throw new Error(`Export failed (${resp.status})`);
-      const blob = await resp.blob();
+      const keys = Object.keys(filtered[0]) as (keyof EnrichedEventDto)[];
+      const cell = (value: unknown) => {
+        const raw = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
+        const safe = typeof value === 'string' && /^[=+\-@\t\r\n]/.test(raw) ? "'" + raw : raw;
+        return '"' + safe.replace(/"/g, '""').replace(/[\r\n]+/g, ' ') + '"';
+      };
+      const rows = format === 'csv'
+        ? [keys.join(','), ...filtered.map(row => keys.map(key => cell(row[key])).join(','))]
+        : filtered.map(row => JSON.stringify(row));
+      const blob = new Blob([rows.join('\n') + '\n'], {
+        type: format === 'csv' ? 'text/csv;charset=utf-8' : 'application/x-ndjson',
+      });
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
       link.download = `trackdock-events.${format}`;
       link.click();
       URL.revokeObjectURL(link.href);
-      toast.success(`Exported events as ${format.toUpperCase()}`);
+      toast.success(t('common.saved'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Export failed');
     }
@@ -281,7 +247,7 @@ export function EventsPage({
       width: '85px',
       cell: (r) => (
         <span className="font-mono text-xs tabular-nums">
-          {r.revenue ? `$${r.revenue.toFixed(2)}` : '—'}
+          {r.revenue != null ? formatAmount(r.revenue, r.currency) : '—'}
         </span>
       ),
     },
@@ -297,8 +263,8 @@ export function EventsPage({
   ];
 
   return (
-    <div className={`grid gap-5 ${selectedEvent ? 'lg:grid-cols-[1fr_360px]' : ''}`}>
-      <Card size="compact">
+    <div className={`grid min-w-0 grid-cols-1 gap-5 ${selectedEvent ? 'lg:grid-cols-[minmax(0,1fr)_360px]' : ''}`}>
+      <Card size="compact" className="min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
             <Activity className="size-4 text-muted-foreground" />
@@ -315,38 +281,26 @@ export function EventsPage({
           <CardDescription>
             {t('events.desc')}
           </CardDescription>
-          <CardAction>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button size="sm" variant="outline" onClick={() => setSsePaused((v) => !v)}>
-                {ssePaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                {ssePaused ? t('common.resume') : t('common.pause')}
-              </Button>
-              <Button size="sm" variant="outline" disabled={sendingTest} onClick={handleSendTest}>
-                <Send className="size-3.5" />
-                {t('events.testEvent')}
-              </Button>
-              <DownloadButton
-                labels={{ download: 'CSV', downloading: 'Exporting', downloaded: 'Saved' }}
-                onDownload={async (report) => {
-                  report(0.35);
-                  await handleExport('csv');
-                  report(1);
-                }}
-              />
-              <DownloadButton
-                labels={{ download: 'NDJSON', downloading: 'Exporting', downloaded: 'Saved' }}
-                onDownload={async (report) => {
-                  report(0.35);
-                  await handleExport('ndjson');
-                  report(1);
-                }}
-              />
-            </div>
-          </CardAction>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="outline" onClick={() => setSsePaused((v) => !v)}>
+              {ssePaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+              {ssePaused ? t('common.resume') : t('common.pause')}
+            </Button>
+            <Button size="sm" variant="outline" disabled={sendingTest} onClick={handleSendTest}>
+              <Send className="size-3.5" />
+              {t('events.testEvent')}
+            </Button>
+            {(['csv', 'ndjson'] as const).map(format => (
+              <Button key={format} size="sm" variant="outline" disabled={!filtered.length} onClick={() => handleExport(format)}>
+                {format.toUpperCase()} ({filtered.length})
+              </Button>
+            ))}
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Tabs
+              className="min-w-0 max-w-full"
               value={filterTab}
               onValueChange={(v) => setFilterTab(v as typeof filterTab)}
               variant="segment"
@@ -358,7 +312,7 @@ export function EventsPage({
                 <TabsTrigger value="ai_llm">{t('events.tab.llm')}</TabsTrigger>
               </TabsList>
             </Tabs>
-            <div className="w-60">
+            <div className="w-60 max-w-full">
               <Input
                 value={query}
                 onChange={setQuery}
@@ -495,6 +449,7 @@ export function ProfilesPage({
           last_seen_ms: Date.now(),
           event_count: 0,
           total_revenue: 0,
+          revenue_by_currency: {},
           counters: [],
         };
         list = [stub, ...list];
@@ -615,8 +570,8 @@ export function ProfilesPage({
                     </div>
                     <div className="shrink-0 text-right font-mono text-[11px] tabular-nums">
                       <div>{p.event_count} ev</div>
-                      {p.total_revenue > 0 && (
-                        <div className="text-blue-400">${p.total_revenue.toFixed(0)}</div>
+                      {Object.keys(p.revenue_by_currency).length > 0 && (
+                        <div className="text-blue-400">{formatRevenue(p.revenue_by_currency)}</div>
                       )}
                     </div>
                   </button>
@@ -635,8 +590,7 @@ export function ProfilesPage({
                 {selectedProfile.email || selectedProfile.profile_id}
               </CardTitle>
               <CardDescription className="font-mono text-[11px]">
-                id={selectedProfile.profile_id} · {selectedProfile.event_count ?? 0} stitched events · $
-                {(selectedProfile.total_revenue ?? 0).toFixed(2)} LTV
+                id={selectedProfile.profile_id} · {selectedProfile.event_count ?? 0} stitched events · {formatRevenue(selectedProfile.revenue_by_currency)} LTV
               </CardDescription>
               {canManageOrg && (
                 <CardAction>
@@ -709,7 +663,7 @@ export function ProfilesPage({
                       id: e.event_id,
                       // beUI Timeline parses `date` with `new Date()` + Intl.DateTimeFormat; pass a real Date.
                       date: new Date(e.created_at_ms),
-                      title: `${e.name}${e.path ? ` · ${e.path}` : ''}${e.revenue ? ` ($${e.revenue})` : ''}`,
+                      title: `${e.name}${e.path ? ` · ${e.path}` : ''}${e.revenue ? ` (${formatAmount(e.revenue, e.currency)})` : ''}`,
                       meta: [e.ai_engine || e.channel, e.browser, e.country]
                         .filter(Boolean)
                         .join(' · '),

@@ -186,9 +186,9 @@ export function FunnelsPage({
       : '0.0';
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
+    <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
       {/* Left Funnel Step Builder */}
-      <Card size="compact" className="h-fit">
+      <Card size="compact" className="h-fit min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
             <Filter className="size-4 text-muted-foreground" />
@@ -217,6 +217,7 @@ export function FunnelsPage({
                   {steps.length > 2 && (
                     <button
                       type="button"
+                      aria-label={t('common.delete') + ' ' + (idx + 1)}
                       onClick={() => removeStep(step.id)}
                       className="cursor-pointer text-muted-foreground hover:text-rose-500"
                     >

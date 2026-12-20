@@ -18,6 +18,7 @@ import { LanguageSwitcher } from '@/components/language-switcher';
 import { ThemeToggle } from '@/components/motion/theme-toggle';
 import {
   trackdockApi,
+  formatRevenue,
   type ChartReportDto,
   type DashboardDto,
   type MetricsResultDto,
@@ -27,9 +28,9 @@ import { useT } from '@/lib/app-i18n';
 
 interface ShareData {
   project_name: string;
-  dashboard_view: { dashboard: DashboardDto; charts: ChartReportDto[] } | null;
-  metrics: MetricsResultDto;
-  trends: TrendResultDto;
+  dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
+  metrics?: MetricsResultDto;
+  trends?: TrendResultDto;
 }
 
 export function PublicSharePage({ token }: { token: string }) {
@@ -57,10 +58,10 @@ export function PublicSharePage({ token }: { token: string }) {
         setNeedsPassword(true);
       } else if (err instanceof Error && err.message === 'INVALID_PASSWORD') {
         setNeedsPassword(true);
-        setPasswordError('Incorrect password. Please try again.');
+        setPasswordError(t('share.invalidPassword'));
       } else if (err instanceof Error && err.message === 'SHARE_EXPIRED') {
         setNeedsPassword(false);
-        setError('This public share link has expired.');
+        setError(t('share.expired'));
       } else {
         setNeedsPassword(false);
         setError(err instanceof Error ? err.message : 'Unable to load shared dashboard');
@@ -68,7 +69,7 @@ export function PublicSharePage({ token }: { token: string }) {
     } finally {
       setLoading(false);
     }
-  }, [token, hours, submittedPassword, submitNonce]);
+  }, [token, hours, submittedPassword, submitNonce, t]);
 
   useEffect(() => {
     void loadShare();
@@ -125,14 +126,14 @@ export function PublicSharePage({ token }: { token: string }) {
     );
   }
 
-  const pts = data?.trends.series[0]?.points ?? [];
+  const pts = data?.trends?.series[0]?.points ?? [];
   const categories = pts.map((p) => {
     const d = new Date(p.bucket_ms);
     return hours === '24'
       ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
       : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
   });
-  const series = (data?.trends.series ?? []).map((s, idx) => ({
+  const series = (data?.trends?.series ?? []).map((s, idx) => ({
     id: s.id,
     name: s.id === 'visitors' ? t('common.visitors') : t('common.events'),
     color: idx === 0 ? '#3b82f6' : '#64748b',
@@ -158,13 +159,13 @@ export function PublicSharePage({ token }: { token: string }) {
           </div>
 
           <div className="flex items-center gap-2.5">
-            <Tabs value={hours} onValueChange={(v) => setHours(v as typeof hours)} variant="segment">
+            {!data?.dashboard_view && <Tabs value={hours} onValueChange={(v) => setHours(v as typeof hours)} variant="segment">
               <TabsList>
                 <TabsTrigger value="24">{t('range.24h')}</TabsTrigger>
                 <TabsTrigger value="168">{t('range.7d')}</TabsTrigger>
                 <TabsTrigger value="720">{t('range.30d')}</TabsTrigger>
               </TabsList>
-            </Tabs>
+            </Tabs>}
             <LanguageSwitcher compact align="end" />
             <ThemeToggle variant="circle-blur" />
           </div>
@@ -184,6 +185,7 @@ export function PublicSharePage({ token }: { token: string }) {
           </div>
         ) : data ? (
           <>
+            {data.metrics && <>
             <section className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
               <Card size="compact">
                 <CardHeader className="pb-1">
@@ -225,7 +227,7 @@ export function PublicSharePage({ token }: { token: string }) {
                 </CardHeader>
                 <CardContent>
                   <div className="font-mono text-2xl font-semibold tabular-nums">
-                    <NumberTicker value={Math.round(data.metrics.total_revenue)} prefix="$" />
+                    {formatRevenue(data.metrics.revenue_by_currency)}
                   </div>
                 </CardContent>
               </Card>
@@ -253,7 +255,8 @@ export function PublicSharePage({ token }: { token: string }) {
               </CardContent>
             </Card>
 
-            {data.dashboard_view && data.dashboard_view.charts.length > 0 && (
+            </>}
+            {data.dashboard_view && (
               <Card size="compact">
                 <CardHeader>
                   <CardTitle className="text-sm">

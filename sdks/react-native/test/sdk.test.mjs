@@ -56,3 +56,40 @@ test('mobile SDK re-queues batch on transient network/HTTP failure', async () =>
   const flushed = await td.flush();
   assert.equal(flushed, 1);
 });
+
+test('shutdown waits for an automatic flush', async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const client = createTrackdockMobile({
+    clientId: 'td_pub_demo', apiUrl: 'https://example.test', batchSize: 1,
+    flushIntervalMs: 0, fetchImpl: () => pending,
+  });
+  client.track('synth_event');
+  let closed = false;
+  const done = client.shutdown().then(() => { closed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  release(new Response(null, { status: 202 }));
+  await done;
+  assert.equal(closed, true);
+});
+
+test('shutdown waits for remaining requests on failure and preserves the retry batch', async () => {
+  let release;
+  let calls = 0;
+  const pending = new Promise(resolve => { release = resolve; });
+  const client = createTrackdockMobile({
+    clientId: 'td_pub_demo', apiUrl: 'https://example.test', batchSize: 1,
+    flushIntervalMs: 0, fetchImpl: async () => ++calls === 2 ? pending : new Response(null, { status: calls === 1 ? 503 : 202 }),
+  });
+  client.track('synth_event');
+  client.track('synth_second');
+  let closed = false;
+  const done = assert.rejects(client.shutdown(), /503/).then(() => { closed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  release(new Response(null, { status: 202 }));
+  await done;
+  await client.shutdown();
+  assert.equal(calls, 3);
+});

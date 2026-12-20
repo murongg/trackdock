@@ -2,7 +2,7 @@
 
 **Trackdock** is a high-performance, self-hostable product analytics and GEO (Generative Engine Optimization) platform built in **Rust**.
 
-Start with a **single zero-dependency binary + SQLite (L0)** on a 512MB VPS, then progressively plug in **PostgreSQL (L1)**, **ClickHouse v25.3+ (L2)**, **NATS JetStream (L3)**, and **Valkey / S3 (L4)** as your traffic scales — with zero frontend or SDK changes.
+Start with a **single zero-dependency binary + SQLite (L0)** on a 512MB VPS, then progressively plug in **PostgreSQL (L1)**, **ClickHouse v25.3+ (L2)**, **NATS realtime broadcast (L3)**, and **Valkey / Redis (L4)** as your traffic scales — with zero frontend or SDK changes.
 
 ## Progressive Architecture (L0 → L4)
 
@@ -11,8 +11,8 @@ Start with a **single zero-dependency binary + SQLite (L0)** on a 512MB VPS, the
 | **L0** | Zero config (`trackdock serve`) | SQLite (WAL) + in-process WAL / Moka | < 50K events/day |
 | **L1** | `DATABASE_URL=postgres://...` | PostgreSQL (SeaORM meta + daily partitioned events + `COPY`) | < 500K events/day |
 | **L2** | `+ EVENT_STORE_URL=clickhouse://...` | SQLite/PG (meta) + ClickHouse v25.3+ (native `JSON`) | 500K – 30M+ events/day |
-| **L3** | `+ QUEUE_URL=nats://...` | + NATS JetStream + split `ingest/worker/api` | Multi-node cluster |
-| **L4** | `+ CACHE_URL` / `STORAGE_URL` | + Valkey/Redis + S3/R2 Session Replay | High-concurrency SaaS |
+| **L3** | `+ QUEUE_URL=nats://...` | + NATS realtime fan-out, local ingest WAL | Shared live updates |
+| **L4** | `+ CACHE_URL` | + Valkey/Redis query cache | High-concurrency SaaS |
 
 ## Core Capabilities
 

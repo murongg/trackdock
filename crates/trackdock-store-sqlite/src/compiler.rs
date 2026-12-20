@@ -60,7 +60,7 @@ pub fn field_num_expr(field: &FieldRef) -> TrackdockResult<String> {
 /// Resolves an anonymous `device_id` to its canonical identified `profile_id` via
 /// `identity_map`'s primary key so KPIs, trends, funnels, and retention never double-count
 /// visitors who identify mid-session.
-pub const RESOLVED_PROFILE_EXPR: &str = "COALESCE((SELECT im.profile_id FROM identity_map im WHERE im.project_id = events.project_id AND im.device_id = events.device_id), profile_id)";
+pub const RESOLVED_PROFILE_EXPR: &str = "COALESCE((SELECT im.profile_id FROM identity_map im WHERE events.profile_id = events.device_id AND im.project_id = events.project_id AND im.device_id = events.device_id), profile_id)";
 
 pub fn agg_sql_expr(agg: MetricAgg, agg_field: Option<&FieldRef>) -> TrackdockResult<String> {
     Ok(match agg {

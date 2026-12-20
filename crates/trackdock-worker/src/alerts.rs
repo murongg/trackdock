@@ -73,7 +73,7 @@ impl AlertEngine {
             if self.try_claim_cooldown(rule.id, rule.cooldown_seconds, now_ms) {
                 let rev_suffix = ev
                     .revenue
-                    .map(|r| format!(" (${r:.2})"))
+                    .map(|r| format!(" ({} {r:.2})", ev.currency.as_deref().unwrap_or("XXX")))
                     .unwrap_or_default();
                 fired.push(TriggeredAlert {
                     alert_id: rule.id,
@@ -169,6 +169,7 @@ pub async fn evaluate_scheduled_alerts(
                     "total_sessions" | "sessions" => m.total_sessions as f64,
                     "pageviews" => m.pageviews as f64,
                     "bounce_rate" => m.bounce_rate,
+                    "total_revenue" | "revenue" if m.revenue_by_currency.len() > 1 => continue,
                     "total_revenue" | "revenue" => m.total_revenue,
                     _ => m.total_events as f64,
                 };
@@ -265,8 +266,8 @@ pub async fn evaluate_scheduled_alerts(
                     continue;
                 };
                 Some(format!(
-                    "Scheduled digest '{}': {} visitors, {} events, {} sessions, ${:.2} revenue ({}m window)",
-                    rule.name, m.unique_visitors, m.total_events, m.total_sessions, m.total_revenue, window_minutes
+                    "Scheduled digest '{}': {} visitors, {} events, {} sessions, {} revenue ({}m window)",
+                    rule.name, m.unique_visitors, m.total_events, m.total_sessions, if m.revenue_by_currency.is_empty() {"0".to_string()} else {m.revenue_by_currency.iter().map(|(unit,amount)|format!("{unit} {amount:.2}")).collect::<Vec<_>>().join(", ")}, window_minutes
                 ))
             }
             _ => None,
@@ -543,7 +544,7 @@ async fn send_with_retry(
                 }
             }
             Err(err) => {
-                last_err = err.to_string();
+                last_err = err.without_url().to_string();
             }
         }
         if attempt == 0 {
@@ -584,6 +585,27 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        loop {
+            assert!(socket.read_buf(&mut buf).await.unwrap() > 0 && buf.len() <= 65536);
+            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let size: usize = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                if buf.len() >= end + 4 + size {
+                    return String::from_utf8(buf).unwrap();
+                }
+            }
+        }
+    }
+
     use trackdock_core::EventSource;
 
     fn sample_event(project_id: Uuid, name: &str, rev: Option<f64>, ts: i64) -> EnrichedEvent {
@@ -680,9 +702,7 @@ mod tests {
 
         let server_task = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = socket.read(&mut buf).await.unwrap();
-            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req_text = read_request(&mut socket).await;
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                 .await

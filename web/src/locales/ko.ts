@@ -320,6 +320,13 @@ export const koApp: AppDictionary = {
   'pages.col.entries': '유입 세션',
   'pages.col.exits': '종료 세션',
   'pages.col.share': '트래픽 비중',
+  'pages.desc': '모든 페이지의 성과를 한눈에 확인하세요',
+  'pages.col.page': '페이지',
+  'pages.col.trend': '추세',
+  'pages.col.sessions': '세션',
+  'pages.col.bounce': '이탈률',
+  'pages.col.duration': '체류 시간',
+  'pages.viewColumns': '보기',
 
   'realtime.onlineNow': '현재 접속 중',
   'realtime.fromAi': 'AI 검색 {ai} · 활성 세션 {sessions}',

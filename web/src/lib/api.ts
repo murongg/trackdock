@@ -59,6 +59,22 @@ export interface BreakdownResultDto {
   rows: BreakdownRowDto[];
 }
 
+export interface PageStatDto {
+  path: string;
+  title?: string | null;
+  views: number;
+  sessions: number;
+  prev_sessions: number;
+  entries: number;
+  exits: number;
+  bounce_rate: number;
+  avg_duration_ms: number;
+}
+
+export interface PagesResultDto {
+  pages: PageStatDto[];
+}
+
 export interface SessionListRowDto {
   session_id: string;
   profile_id: string;
@@ -618,6 +634,22 @@ export const trackdockApi = {
         filters: params.filters ?? [],
         limit: params.limit ?? 12,
         range: params.range,
+      }),
+    }),
+
+  queryPages: (
+    cid: string,
+    range: DateRangeDto,
+    limit = 100,
+    signal?: AbortSignal,
+  ) =>
+    apiFetch<PagesResultDto>('/v1/query/pages', cid, {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({
+        project_id: NIL_UUID,
+        range,
+        limit,
       }),
     }),
 

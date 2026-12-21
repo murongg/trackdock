@@ -204,6 +204,10 @@ impl EventStore for DualEventStore {
             .await
     }
 
+    async fn query_pages(&self, q: &trackdock_core::PagesQuery) -> TrackdockResult<trackdock_core::PagesResult> {
+        self.reader().query_pages(q).await
+    }
+
     async fn delete_profile_data(
         &self,
         project_id: Uuid,

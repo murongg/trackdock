@@ -320,6 +320,13 @@ export const esApp: AppDictionary = {
   'pages.col.entries': 'Sesiones de entrada',
   'pages.col.exits': 'Sesiones de salida',
   'pages.col.share': 'Cuota de tráfico',
+  'pages.desc': 'Consulta todas tus páginas aquí',
+  'pages.col.page': 'Página',
+  'pages.col.trend': 'Tendencia',
+  'pages.col.sessions': 'Sesiones',
+  'pages.col.bounce': 'Rebote',
+  'pages.col.duration': 'Duración',
+  'pages.viewColumns': 'Vista',
 
   'realtime.onlineNow': 'en línea ahora',
   'realtime.fromAi': '{ai} desde búsqueda IA · {sessions} sesiones activas',

@@ -320,6 +320,13 @@ export const jaApp: AppDictionary = {
   'pages.col.entries': '開始セッション',
   'pages.col.exits': '離脱セッション',
   'pages.col.share': 'トラフィック割合',
+  'pages.desc': 'すべてのページのパフォーマンスを確認',
+  'pages.col.page': 'ページ',
+  'pages.col.trend': 'トレンド',
+  'pages.col.sessions': 'セッション',
+  'pages.col.bounce': '直帰率',
+  'pages.col.duration': '平均滞在',
+  'pages.viewColumns': '表示',
 
   'realtime.onlineNow': '現在オンライン',
   'realtime.fromAi': 'AI検索から {ai} · アクティブセッション {sessions}',

@@ -328,6 +328,13 @@ export const enApp = {
   'pages.col.entries': 'Entry Sessions',
   'pages.col.exits': 'Exit Sessions',
   'pages.col.share': 'Traffic Share',
+  'pages.desc': 'Access all your pages here',
+  'pages.col.page': 'Page',
+  'pages.col.trend': 'Trend',
+  'pages.col.sessions': 'Sessions',
+  'pages.col.bounce': 'Bounce',
+  'pages.col.duration': 'Duration',
+  'pages.viewColumns': 'View',
 
   // Realtime Page
   'realtime.onlineNow': 'online now',

@@ -811,7 +811,7 @@ impl EventStore for PgStore {
                     })
                     .collect();
                 dims.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                for (bval, _, map) in dims.into_iter().take(q.breakdown_limit.clamp(1, 25) as usize) {
+                for (bval, _, map) in dims.into_iter().take(q.breakdown_limit.clamp(1, 50) as usize) {
                     series_results.push(TrendSeriesResult {
                         id: s.id.clone(),
                         breakdown_value: Some(bval),
@@ -1168,6 +1168,129 @@ impl EventStore for PgStore {
                 })
                 .collect(),
         })
+    }
+
+    async fn query_pages(&self, q: &trackdock_core::PagesQuery) -> TrackdockResult<trackdock_core::PagesResult> {
+        q.range.validate()?;
+        let limit = q.limit.clamp(1, 200) as i64;
+        let span_ms = q.range.end_ms - q.range.start_ms;
+        let prev_start = q.range.start_ms.saturating_sub(span_ms);
+        let prev_end = q.range.start_ms;
+
+        let curr_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, \
+                    COUNT(*)::BIGINT AS views, \
+                    COUNT(DISTINCT session_id)::BIGINT AS sessions, \
+                    MAX(COALESCE(NULLIF(properties->>'title', ''), NULLIF(properties->>'__title', ''))) AS title \
+             FROM events \
+             WHERE project_id = $1 AND name = 'screen_view' AND created_at >= $2 AND created_at < $3 \
+             GROUP BY p \
+             ORDER BY sessions DESC, views DESC \
+             LIMIT $4",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .bind(limit)
+        .fetch_all(&self.pool);
+
+        let prev_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, COUNT(DISTINCT session_id)::BIGINT AS sessions \
+             FROM events \
+             WHERE project_id = $1 AND name = 'screen_view' AND created_at >= $2 AND created_at < $3 \
+             GROUP BY p",
+        )
+        .bind(q.project_id)
+        .bind(prev_start)
+        .bind(prev_end)
+        .fetch_all(&self.pool);
+
+        let entry_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, \
+                    COUNT(*)::BIGINT AS entries, \
+                    SUM(CASE WHEN event_count <= 1 THEN 1 ELSE 0 END)::BIGINT AS bounces, \
+                    COALESCE(AVG(duration_ms), 0.0)::DOUBLE PRECISION AS avg_dur \
+             FROM sessions \
+             WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
+             GROUP BY p",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let exit_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(exit_path, ''), '/') AS p, COUNT(*)::BIGINT AS exits \
+             FROM sessions \
+             WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
+             GROUP BY p",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let (curr_rows, prev_rows, entry_rows, exit_rows) =
+            tokio::try_join!(curr_fut, prev_fut, entry_fut, exit_fut).map_err(map_sqlx)?;
+
+        let prev_map: HashMap<String, u64> = prev_rows
+            .into_iter()
+            .map(|r| (r.get::<String, _>("p"), r.get::<i64, _>("sessions").max(0) as u64))
+            .collect();
+        let entry_map: HashMap<String, (u64, u64, f64)> = entry_rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get::<String, _>("p"),
+                    (
+                        r.get::<i64, _>("entries").max(0) as u64,
+                        r.get::<i64, _>("bounces").max(0) as u64,
+                        r.get::<f64, _>("avg_dur").max(0.0),
+                    ),
+                )
+            })
+            .collect();
+        let exit_map: HashMap<String, u64> = exit_rows
+            .into_iter()
+            .map(|r| (r.get::<String, _>("p"), r.get::<i64, _>("exits").max(0) as u64))
+            .collect();
+
+        let pages = curr_rows
+            .into_iter()
+            .map(|r| {
+                let path: String = r.get("p");
+                let views = r.get::<i64, _>("views").max(0) as u64;
+                let sessions = r.get::<i64, _>("sessions").max(0) as u64;
+                let title: Option<String> = r
+                    .try_get::<Option<String>, _>("title")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let prev_sessions = prev_map.get(&path).copied().unwrap_or(0);
+                let (entries, bounces, avg_duration_ms) =
+                    entry_map.get(&path).copied().unwrap_or((0, 0, 0.0));
+                let exits = exit_map.get(&path).copied().unwrap_or(0);
+                let bounce_rate = if entries > 0 {
+                    (bounces as f64 / entries as f64) * 100.0
+                } else {
+                    0.0
+                };
+                trackdock_core::PageStatRow {
+                    path,
+                    title,
+                    views,
+                    sessions,
+                    prev_sessions,
+                    entries,
+                    exits,
+                    bounce_rate,
+                    avg_duration_ms,
+                }
+            })
+            .collect();
+
+        Ok(trackdock_core::PagesResult { pages })
     }
 
     async fn query_session_breakdown(

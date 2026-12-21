@@ -320,6 +320,13 @@ export const frApp: AppDictionary = {
   'pages.col.entries': 'Sessions d’entrée',
   'pages.col.exits': 'Sessions de sortie',
   'pages.col.share': 'Part du trafic',
+  'pages.desc': 'Accédez à toutes vos pages ici',
+  'pages.col.page': 'Page',
+  'pages.col.trend': 'Tendance',
+  'pages.col.sessions': 'Sessions',
+  'pages.col.bounce': 'Rebond',
+  'pages.col.duration': 'Durée',
+  'pages.viewColumns': 'Vue',
 
   'realtime.onlineNow': 'en ligne',
   'realtime.fromAi': '{ai} depuis recherche IA · {sessions} sessions actives',

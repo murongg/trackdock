@@ -320,6 +320,13 @@ export const deApp: AppDictionary = {
   'pages.col.entries': 'Einstiegssitzungen',
   'pages.col.exits': 'Ausstiegssitzungen',
   'pages.col.share': 'Traffic-Anteil',
+  'pages.desc': 'Alle Seiten im Überblick',
+  'pages.col.page': 'Seite',
+  'pages.col.trend': 'Trend',
+  'pages.col.sessions': 'Sitzungen',
+  'pages.col.bounce': 'Absprungrate',
+  'pages.col.duration': 'Dauer',
+  'pages.viewColumns': 'Ansicht',
 
   'realtime.onlineNow': 'jetzt online',
   'realtime.fromAi': '{ai} aus KI-Suche · {sessions} aktive Sitzungen',

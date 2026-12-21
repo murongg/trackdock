@@ -320,6 +320,13 @@ export const zhTwApp: AppDictionary = {
   'pages.col.entries': '進入工作階段',
   'pages.col.exits': '離開工作階段',
   'pages.col.share': '流量佔比',
+  'pages.desc': '查看並分析所有頁面表現',
+  'pages.col.page': '頁面',
+  'pages.col.trend': '趨勢',
+  'pages.col.sessions': '工作階段',
+  'pages.col.bounce': '跳出率',
+  'pages.col.duration': '平均停留',
+  'pages.viewColumns': '檢視',
 
   'realtime.onlineNow': '人目前在線',
   'realtime.fromAi': '{ai} 來自 AI 搜尋 · {sessions} 個活躍工作階段',

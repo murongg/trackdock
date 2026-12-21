@@ -320,6 +320,13 @@ export const zhCnApp: AppDictionary = {
   'pages.col.entries': '入口会话',
   'pages.col.exits': '跳出会话',
   'pages.col.share': '流量占比',
+  'pages.desc': '查看并分析所有页面表现',
+  'pages.col.page': '页面',
+  'pages.col.trend': '趋势',
+  'pages.col.sessions': '会话数',
+  'pages.col.bounce': '跳出率',
+  'pages.col.duration': '平均停留',
+  'pages.viewColumns': '视图',
 
   'realtime.onlineNow': '人当前在线',
   'realtime.fromAi': '{ai} 来自 AI 搜索 · {sessions} 个活跃会话',

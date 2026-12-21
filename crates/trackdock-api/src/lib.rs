@@ -143,6 +143,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/query/metrics", post(query_metrics))
         .route("/v1/query/trends", post(query_trends))
         .route("/v1/query/breakdown", post(query_breakdown))
+        .route("/v1/query/pages", post(query_pages))
         .route("/v1/query/sessions", post(query_sessions))
         .route("/v1/query/sessions/breakdown", post(query_session_breakdown))
         .route("/v1/query/events", post(query_events))
@@ -849,6 +850,25 @@ async fn query_breakdown(
         &q,
         &range,
         || state.events.query_breakdown(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_pages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<trackdock_core::PagesQuery>,
+) -> Result<Json<trackdock_core::PagesResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "pages",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_pages(&q),
     )
     .await?;
     Ok(Json(res))

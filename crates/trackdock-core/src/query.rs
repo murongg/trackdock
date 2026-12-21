@@ -386,6 +386,37 @@ pub struct BreakdownResult {
     pub rows: Vec<BreakdownRow>,
 }
 
+fn default_pages_limit() -> u32 {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PagesQuery {
+    #[serde(default)]
+    pub project_id: Uuid,
+    pub range: DateRange,
+    #[serde(default = "default_pages_limit")]
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PageStatRow {
+    pub path: String,
+    pub title: Option<String>,
+    pub views: u64,
+    pub sessions: u64,
+    pub prev_sessions: u64,
+    pub entries: u64,
+    pub exits: u64,
+    pub bounce_rate: f64,
+    pub avg_duration_ms: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PagesResult {
+    pub pages: Vec<PageStatRow>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventListQuery {
     #[serde(default)]

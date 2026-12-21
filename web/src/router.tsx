@@ -1649,12 +1649,20 @@ const projectPagesRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/pages',
   component: function ProjectPagesView() {
-    const t = useT();
     const ws = useWorkspace();
+    const activeProj = ws.projects.find((p) => p.id === ws.projectId);
     return (
-      <ProjectPageFrame title={t('nav.pages')} showRange>
-        <PagesPage clientId={ws.clientId} range={ws.range} refreshTick={ws.refreshTick} />
-      </ProjectPageFrame>
+      <PagesPage
+        clientId={ws.clientId}
+        projectDomain={activeProj?.domain}
+        range={ws.range}
+        onChangeRange={ws.setRange}
+        refreshTick={ws.refreshTick}
+        onRefresh={async () => {
+          await ws.refreshProjects();
+          ws.bumpRefresh();
+        }}
+      />
     );
   },
 });

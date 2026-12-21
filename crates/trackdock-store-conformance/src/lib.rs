@@ -612,6 +612,97 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
     // Today's cohort only has D0 mature (len 1), so it cannot dilute D1 or D2.
     assert_eq!(live_ret.cohorts[1].cohort_size, 5);
     assert_eq!(live_ret.cohorts[1].retained, vec![5]);
+
+    // Verify per-page analytics query aggregates views, sessions, prev_sessions, title, bounce & duration.
+    let pages_pid = Uuid::now_v7();
+    let p_start = 1_766_300_000_000_i64;
+    let p_end = p_start + day_ms;
+    let mut e1 = synthetic_event(pages_pid, "screen_view", "pu1", "ps1", p_start + 10_000, None);
+    e1.path = "/pricing".into();
+    e1.properties = json!({ "title": "Pricing - Trackdock" });
+    let mut e2 = synthetic_event(pages_pid, "screen_view", "pu2", "ps2", p_start + 20_000, None);
+    e2.path = "/pricing".into();
+    e2.properties = json!({ "title": "Pricing - Trackdock" });
+    let mut e_prev = synthetic_event(pages_pid, "screen_view", "pu0", "ps0", p_start - 10_000, None);
+    e_prev.path = "/pricing".into();
+    store.insert_events(&[e1, e2, e_prev], true).await.unwrap();
+    store
+        .upsert_sessions(&[
+            SessionDelta {
+                project_id: pages_pid,
+                session_id: "ps1".into(),
+                profile_id: "pu1".into(),
+                device_id: "dev_pu1".into(),
+                started_at_ms: p_start + 10_000,
+                ended_at_ms: p_start + 40_000,
+                duration_ms: 30_000,
+                event_count: 3,
+                pageview_count: 2,
+                entry_path: "/pricing".into(),
+                exit_path: "/checkout".into(),
+                referrer: String::new(),
+                channel: "direct".into(),
+                ai_engine: String::new(),
+                utm_source: String::new(),
+                utm_medium: String::new(),
+                utm_campaign: String::new(),
+                country: "US".into(),
+                device: "desktop".into(),
+                browser: "Chrome".into(),
+                os: "macOS".into(),
+                updated_at_ms: p_start + 40_000,
+            },
+            SessionDelta {
+                project_id: pages_pid,
+                session_id: "ps2".into(),
+                profile_id: "pu2".into(),
+                device_id: "dev_pu2".into(),
+                started_at_ms: p_start + 20_000,
+                ended_at_ms: p_start + 20_000,
+                duration_ms: 0,
+                event_count: 1,
+                pageview_count: 1,
+                entry_path: "/pricing".into(),
+                exit_path: "/pricing".into(),
+                referrer: String::new(),
+                channel: "direct".into(),
+                ai_engine: String::new(),
+                utm_source: String::new(),
+                utm_medium: String::new(),
+                utm_campaign: String::new(),
+                country: "US".into(),
+                device: "desktop".into(),
+                browser: "Chrome".into(),
+                os: "macOS".into(),
+                updated_at_ms: p_start + 20_000,
+            },
+        ])
+        .await
+        .unwrap();
+
+    let pages_res = store
+        .query_pages(&trackdock_core::PagesQuery {
+            project_id: pages_pid,
+            range: DateRange {
+                start_ms: p_start,
+                end_ms: p_end,
+                timezone: "UTC".into(),
+            },
+            limit: 50,
+        })
+        .await
+        .expect("query_pages");
+    assert_eq!(pages_res.pages.len(), 1);
+    let row = &pages_res.pages[0];
+    assert_eq!(row.path, "/pricing");
+    assert_eq!(row.title.as_deref(), Some("Pricing - Trackdock"));
+    assert_eq!(row.views, 2);
+    assert_eq!(row.sessions, 2);
+    assert_eq!(row.prev_sessions, 1);
+    assert_eq!(row.entries, 2);
+    assert_eq!(row.exits, 1);
+    assert!((row.bounce_rate - 50.0).abs() < 0.1);
+    assert!((row.avg_duration_ms - 15_000.0).abs() < 1.0);
 }
 
 async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {

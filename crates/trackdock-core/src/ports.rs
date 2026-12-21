@@ -11,7 +11,8 @@ use crate::{
     CreatedClient, DashboardRecord, DateRange, EnrichedEvent, EventListQuery, EventPage,
     FunnelQuery, FunnelResult, LiveEventDto, LiveStatsResult, MaintenanceStats, MetricsQuery,
     MetricsResult, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole,
-    OrganizationRecord, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery,
+    OrganizationRecord, PagesQuery, PagesResult, ProfileListPage, ProfileListQuery, ProfileMutation,
+    ProfileTimelineQuery,
     ProjectRecord, ProjectType, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
     SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord,
     TimelinePage, TrackdockResult, TrendQuery, TrendResult, UserRecord,
@@ -88,6 +89,9 @@ pub trait EventStore: Send + Sync {
     async fn query_funnel(&self, q: &FunnelQuery) -> TrackdockResult<FunnelResult>;
     async fn query_retention(&self, q: &RetentionQuery) -> TrackdockResult<RetentionResult>;
     async fn query_breakdown(&self, q: &BreakdownQuery) -> TrackdockResult<BreakdownResult>;
+    async fn query_pages(&self, _q: &PagesQuery) -> TrackdockResult<PagesResult> {
+        Ok(PagesResult::default())
+    }
     async fn query_session_breakdown(
         &self,
         q: &SessionBreakdownQuery,

@@ -1118,7 +1118,7 @@ impl EventStore for ClickHouseStore {
                     })
                     .collect();
                 dims.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                for (bval, _, map) in dims.into_iter().take(q.breakdown_limit.clamp(1, 25) as usize) {
+                for (bval, _, map) in dims.into_iter().take(q.breakdown_limit.clamp(1, 50) as usize) {
                     series_results.push(TrendSeriesResult {
                         id: s.id.clone(),
                         breakdown_value: Some(bval),
@@ -1526,6 +1526,138 @@ impl EventStore for ClickHouseStore {
                 })
                 .collect(),
         })
+    }
+
+    async fn query_pages(&self, q: &trackdock_core::PagesQuery) -> TrackdockResult<trackdock_core::PagesResult> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let events_src = self.events_from();
+        let limit = q.limit.clamp(1, 200);
+        let span_ms = q.range.end_ms - q.range.start_ms;
+        let prev_start = q.range.start_ms.saturating_sub(span_ms);
+        let prev_end = q.range.start_ms;
+        let title_expr = field_text_expr_mode(&FieldRef::Prop("title".into()), self.native_json)?;
+        let alt_title_expr = field_text_expr_mode(&FieldRef::Prop("__title".into()), self.native_json)?;
+        let eff_title = format!("if({title_expr} != '', {title_expr}, {alt_title_expr})");
+
+        let curr_sql = format!(
+            "SELECT if(path = '', '/', path) AS p, \
+                    toUInt64(count()) AS views, \
+                    toUInt64(uniqExact(session_id)) AS sessions, \
+                    argMaxIf({eff_title}, created_at, {eff_title} != '') AS title \
+             FROM {events_src} \
+             WHERE project_id = toUUID({pid}) AND name = 'screen_view' \
+               AND created_at >= {} AND created_at < {} \
+             GROUP BY p \
+             ORDER BY sessions DESC, views DESC \
+             LIMIT {limit}",
+            q.range.start_ms, q.range.end_ms
+        );
+        let prev_sql = format!(
+            "SELECT if(path = '', '/', path) AS p, toUInt64(uniqExact(session_id)) AS sessions \
+             FROM {events_src} \
+             WHERE project_id = toUUID({pid}) AND name = 'screen_view' \
+               AND created_at >= {prev_start} AND created_at < {prev_end} \
+             GROUP BY p"
+        );
+        let entry_sql = format!(
+            "SELECT if(entry_path = '', '/', entry_path) AS p, \
+                    toUInt64(count()) AS entries, \
+                    toUInt64(countIf(event_count <= 1)) AS bounces, \
+                    toFloat64(if(count() > 0, avg(duration_ms), 0)) AS avg_dur \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
+             GROUP BY p",
+            q.range.start_ms, q.range.end_ms
+        );
+        let exit_sql = format!(
+            "SELECT if(exit_path = '', '/', exit_path) AS p, toUInt64(count()) AS exits \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
+             GROUP BY p",
+            q.range.start_ms, q.range.end_ms
+        );
+
+        #[derive(Deserialize)]
+        struct CurrPageRow {
+            p: String,
+            views: Value,
+            sessions: Value,
+            title: String,
+        }
+        #[derive(Deserialize)]
+        struct PrevPageRow {
+            p: String,
+            sessions: Value,
+        }
+        #[derive(Deserialize)]
+        struct EntryPageRow {
+            p: String,
+            entries: Value,
+            bounces: Value,
+            avg_dur: Value,
+        }
+        #[derive(Deserialize)]
+        struct ExitPageRow {
+            p: String,
+            exits: Value,
+        }
+
+        let (curr_rows, prev_rows, entry_rows, exit_rows) = tokio::try_join!(
+            self.query_json::<CurrPageRow>(&curr_sql),
+            self.query_json::<PrevPageRow>(&prev_sql),
+            self.query_json::<EntryPageRow>(&entry_sql),
+            self.query_json::<ExitPageRow>(&exit_sql),
+        )?;
+
+        let prev_map: HashMap<String, u64> = prev_rows
+            .into_iter()
+            .map(|r| (r.p, val_u64(&r.sessions)))
+            .collect();
+        let entry_map: HashMap<String, (u64, u64, f64)> = entry_rows
+            .into_iter()
+            .map(|r| (r.p, (val_u64(&r.entries), val_u64(&r.bounces), val_f64(&r.avg_dur).max(0.0))))
+            .collect();
+        let exit_map: HashMap<String, u64> = exit_rows
+            .into_iter()
+            .map(|r| (r.p, val_u64(&r.exits)))
+            .collect();
+
+        let pages = curr_rows
+            .into_iter()
+            .map(|r| {
+                let views = val_u64(&r.views);
+                let sessions = val_u64(&r.sessions);
+                let trimmed = r.title.trim();
+                let title = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+                let prev_sessions = prev_map.get(&r.p).copied().unwrap_or(0);
+                let (entries, bounces, avg_duration_ms) =
+                    entry_map.get(&r.p).copied().unwrap_or((0, 0, 0.0));
+                let exits = exit_map.get(&r.p).copied().unwrap_or(0);
+                let bounce_rate = if entries > 0 {
+                    (bounces as f64 / entries as f64) * 100.0
+                } else {
+                    0.0
+                };
+                trackdock_core::PageStatRow {
+                    path: r.p,
+                    title,
+                    views,
+                    sessions,
+                    prev_sessions,
+                    entries,
+                    exits,
+                    bounce_rate,
+                    avg_duration_ms,
+                }
+            })
+            .collect();
+
+        Ok(trackdock_core::PagesResult { pages })
     }
 
     async fn query_session_breakdown(

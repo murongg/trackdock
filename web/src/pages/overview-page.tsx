@@ -47,11 +47,16 @@ import { NumberTicker } from '@/components/motion/number-ticker';
 import { RefreshButton } from '@/components/motion/refresh-button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import {
+  DateRangePicker,
+  GranularityControl,
+  formatBucketOptionLabel,
+  formatTimeRangeLabel,
+} from '@/components/date-range-picker';
+import {
   DeltaChip,
   OpWidget,
   OpWidgetBody,
   OpWidgetHead,
-  OpWidgetTabs,
   PageStickyHeader,
   SidebarToggle,
 } from '@/components/openpanel-layout';
@@ -71,10 +76,12 @@ import {
   type FilterRuleDto,
   type LiveStatsDto,
   type ProjectType,
+  type TimeBucketKey,
   type TimeRangeKey,
   type TrendResultDto,
 } from '@/lib/api';
-import { useT } from '@/lib/app-i18n';
+import { useAppI18n, useT } from '@/lib/app-i18n';
+import { formatBucketLabel, getDefaultBucket } from '@/lib/date-range';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -117,14 +124,6 @@ function formatDuration(ms: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${m}m ${rem}s`;
-}
-
-function formatBucketLabel(ms: number, bucket: 'hour' | 'day'): string {
-  const d = new Date(ms);
-  if (bucket === 'hour') {
-    return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
-  }
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
 }
 
 function computeDeltaPct(current: number, previous?: number): number | null {
@@ -178,10 +177,10 @@ export function OverviewPage({
   onRefresh,
   onNavigate,
 }: OverviewPageProps) {
-  const t = useT();
+  const { t, locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
-  const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
+  const [interval, setIntervalMode] = useState<TimeBucketKey>(() => getDefaultBucket(range));
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>(
     profile.overview.defaultMetric as MetricTabKey,
   );
@@ -211,7 +210,7 @@ export function OverviewPage({
   const [clearingSample, setClearingSample] = useState(false);
 
   useEffect(() => {
-    setIntervalMode(range === '24h' ? 'hour' : 'day');
+    setIntervalMode(getDefaultBucket(range));
   }, [range]);
 
   // Clear project-scoped transient UI state and align default tabs when switching projects or types.
@@ -722,7 +721,8 @@ export function OverviewPage({
       byId.get(normalizedType === 'backend' ? 'kpi_pageviews' : 'kpi_visitors')?.points ??
       sList[0]?.points ??
       [];
-    const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval));
+    const spanMs = dateRange.end_ms - dateRange.start_ms;
+    const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval, spanMs));
 
     const visitorsVals = (byId.get('kpi_visitors')?.points ?? []).map((p) => p.value);
     const sessionsVals = (byId.get('kpi_sessions')?.points ?? []).map((p) => p.value);
@@ -1330,26 +1330,12 @@ export function OverviewPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <SidebarToggle />
-            <Tabs
-              value={range}
-              onValueChange={(v) => onChangeRange(v as TimeRangeKey)}
-              variant="segment"
-            >
-              <TabsList>
-                <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
-                <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
-                <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
-                <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <DateRangePicker value={range} onChange={onChangeRange} />
 
-            <OpWidgetTabs
+            <GranularityControl
+              range={range}
               value={interval}
               onChange={setIntervalMode}
-              items={[
-                { value: 'hour', label: t('overview.hourly') },
-                { value: 'day', label: t('overview.daily') },
-              ]}
             />
 
             <Button
@@ -1512,7 +1498,7 @@ export function OverviewPage({
                   />
                   <span>{activeTile?.label}</span>
                   <span className="font-mono text-[11px] opacity-75">
-                    · {range} / {interval}
+                    · {formatTimeRangeLabel(range, t, locale)} / {formatBucketOptionLabel(interval, t)}
                   </span>
                   {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
                 </div>

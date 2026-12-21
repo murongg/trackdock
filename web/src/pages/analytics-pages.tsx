@@ -39,6 +39,7 @@ import {
   trackdockApi,
   type EnrichedEventDto,
   type ProfileSummaryDto,
+  type TimeRangeKey,
   type TimelinePageDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
@@ -58,10 +59,12 @@ function formatAgo(ts: number): string {
 
 export function EventsPage({
   clientId,
+  range = '7d',
   refreshTick,
   onOpenProfile,
 }: {
   clientId: string;
+  range?: TimeRangeKey;
   refreshTick: number;
   onOpenProfile: (profileId: string) => void;
 }) {
@@ -79,7 +82,7 @@ export function EventsPage({
     const current = ++request.current;
     if (!clientId) return;
     try {
-      const range = buildDateRange('7d');
+      const dateRange = buildDateRange(range);
       const filters =
         filterTab === 'ai_search'
           ? [{ field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' }]
@@ -91,7 +94,7 @@ export function EventsPage({
             ? '$ai_generation'
             : null;
       const res = await trackdockApi.queryEvents(clientId, {
-        range,
+        range: dateRange,
         event_name: eventName,
         filters,
         limit: 120,
@@ -100,7 +103,7 @@ export function EventsPage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to query events');
     }
-  }, [clientId, filterTab]);
+  }, [clientId, range, filterTab]);
 
   useEffect(() => {
     setEvents([]);

@@ -47,6 +47,11 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/motion/card';
+import {
+  DateRangePicker,
+  formatBucketOptionLabel,
+  formatTimeRangeLabel,
+} from '@/components/date-range-picker';
 import { CopyButton } from '@/components/motion/copy-button';
 import { DeleteButton } from '@/components/motion/delete-button';
 import {
@@ -100,7 +105,12 @@ import {
   type TimeRangeKey,
   type TrendResultDto,
 } from '@/lib/api';
-import { useT } from '@/lib/app-i18n';
+import { useAppI18n, useT } from '@/lib/app-i18n';
+import {
+  coerceBucketForRange,
+  formatBucketLabel,
+  getAllowedBuckets,
+} from '@/lib/date-range';
 import type { MessageKey } from '@/locales';
 import {
   getProjectProfile,
@@ -214,14 +224,6 @@ function toApiFilters(filters: StudioFilterRule[]): FilterRuleDto[] {
         value: val,
       };
     });
-}
-
-function formatTs(ms: number, bucket: StudioBucketKey): string {
-  const d = new Date(ms);
-  if (bucket === 'hour') {
-    return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
-  }
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
 }
 
 function LiveChartRenderer({
@@ -426,7 +428,7 @@ function LiveChartRenderer({
           if (!cancelled) setBreakdown(res.rows);
         } else {
           // line / area / stacked
-          const bucket = effectiveRange === '24h' ? 'hour' : spec.bucket;
+          const bucket = coerceBucketForRange(spec.bucket, effectiveRange);
           const res = await trackdockApi.queryTrends(
             clientId,
             {
@@ -732,8 +734,11 @@ function LiveChartRenderer({
   // Line / Area / Stacked trend
   const sList = trend?.series ?? [];
   const basePts = sList[0]?.points ?? [];
-  const bucket = effectiveRange === '24h' ? 'hour' : spec.bucket;
-  const cats = basePts.map((p) => formatTs(p.bucket_ms, bucket));
+  const bucket = coerceBucketForRange(spec.bucket, effectiveRange);
+  const resolvedRange = buildDateRange(effectiveRange);
+  const cats = basePts.map((p) =>
+    formatBucketLabel(p.bucket_ms, bucket, resolvedRange.end_ms - resolvedRange.start_ms),
+  );
   const series = sList.map((s, i) => {
     let running = 0;
     const values = s.points.map((p) => {
@@ -1575,7 +1580,7 @@ export function ChartStudioPage({
   onSaveChart,
   onUpdateChart,
 }: ChartStudioPageProps) {
-  const t = useT();
+  const { t, locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const templates = profile.studio.templates;
@@ -1855,16 +1860,9 @@ export function ChartStudioPage({
 
   const dimLabel = useCallback((id: CustomBreakdownKey) => t(DIM_LABEL_KEYS[id]), [t]);
 
-  const rangeLabelMap: Record<StudioRangeKey, string> = {
-    '24h': t('range.24h'),
-    '7d': t('range.7d'),
-    '30d': t('range.30d'),
-    '90d': t('range.90d'),
-  };
-
   // Human-readable plain-language summary of the active query so users immediately verify intent.
   const naturalSummary = useMemo(() => {
-    const rLabel = rangeLabelMap[range];
+    const rLabel = formatTimeRangeLabel(range, t, locale);
     if (chartType === 'funnel') {
       return t('studio.summary.funnel', {
         range: rLabel,
@@ -1913,6 +1911,7 @@ export function ChartStudioPage({
     breakdown,
     filters.length,
     t,
+    locale,
     aggLabel,
     dimLabel,
   ]);
@@ -1965,19 +1964,15 @@ export function ChartStudioPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Tabs
+            <DateRangePicker
               value={range}
-              onValueChange={(v) => setRange(v as StudioRangeKey)}
-              variant="segment"
+              onChange={(next) => {
+                setRange(next);
+                setBucket((prev) => coerceBucketForRange(prev, next));
+              }}
+              align="end"
               className="shrink-0"
-            >
-              <TabsList className="overflow-visible">
-                <TabsTrigger value="24h" className="px-2.5">{t('range.24h')}</TabsTrigger>
-                <TabsTrigger value="7d" className="px-2.5">{t('range.7d')}</TabsTrigger>
-                <TabsTrigger value="30d" className="px-2.5">{t('range.30d')}</TabsTrigger>
-                <TabsTrigger value="90d" className="px-2.5">{t('range.90d')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            />
 
             {!editingChart && dashboards.length > 0 && (
               <BeSelect
@@ -2548,20 +2543,16 @@ export function ChartStudioPage({
                     {t('studio.timeBucket')}
                   </span>
                   <Tabs
-                    value={range === '24h' ? 'hour' : bucket}
+                    value={coerceBucketForRange(bucket, range)}
                     onValueChange={(v) => setBucket(v as StudioBucketKey)}
                     variant="segment"
                   >
                     <TabsList>
-                      <TabsTrigger value="hour" className="px-2 text-[11px]">
-                        {t('studio.bucket.hour')}
-                      </TabsTrigger>
-                      <TabsTrigger value="day" className="px-2 text-[11px]">
-                        {t('studio.bucket.day')}
-                      </TabsTrigger>
-                      <TabsTrigger value="week" className="px-2 text-[11px]">
-                        {t('studio.bucket.week')}
-                      </TabsTrigger>
+                      {getAllowedBuckets(range).map((b) => (
+                        <TabsTrigger key={b} value={b} className="px-2 text-[11px]">
+                          {formatBucketOptionLabel(b, t)}
+                        </TabsTrigger>
+                      ))}
                     </TabsList>
                   </Tabs>
                 </div>

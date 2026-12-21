@@ -7,12 +7,12 @@ import {
   ChevronDown,
   ChevronsUpDown,
   ChevronUp,
-  Clock,
   Minus,
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
 import { PageRowIcon } from '@/components/analytics-icons';
+import { DateRangePicker, GranularityControl } from '@/components/date-range-picker';
 import { toast } from '@/components/motion/animated-toast-stack';
 import { Button } from '@/components/motion/button/base';
 import {
@@ -25,16 +25,17 @@ import {
 } from '@/components/motion/dropdown-menu';
 import { Input } from '@/components/motion/input';
 import { RefreshButton } from '@/components/motion/refresh-button';
-import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { PageStickyHeader, SidebarToggle } from '@/components/openpanel-layout';
 import {
   buildDateRange,
   trackdockApi,
   type PageStatDto,
   type ProjectType,
+  type TimeBucketKey,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getDefaultBucket } from '@/lib/date-range';
 import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { cn } from '@/lib/utils';
 
@@ -176,7 +177,7 @@ export function PagesPage({
   const isApp = normalizedType === 'app';
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [search, setSearch] = useState('');
-  const [bucket, setBucket] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
+  const [bucket, setBucket] = useState<TimeBucketKey>(() => getDefaultBucket(range));
   const [sortBy, setSortBy] = useState<SortKey>('sessions');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>({
@@ -194,7 +195,7 @@ export function PagesPage({
   }, [clientId, profile.pages.defaultShowBounce]);
 
   useEffect(() => {
-    setBucket(range === '24h' ? 'hour' : 'day');
+    setBucket(getDefaultBucket(range));
   }, [range]);
 
   const dateRange = useMemo(() => buildDateRange(range), [range, refreshTick]);
@@ -339,28 +340,13 @@ export function PagesPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Tabs
-              value={range}
-              onValueChange={(v) => onChangeRange(v as TimeRangeKey)}
-              variant="segment"
-            >
-              <TabsList>
-                <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
-                <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
-                <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
-                <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <DateRangePicker value={range} onChange={onChangeRange} align="end" />
 
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 gap-1.5 text-xs"
-              onClick={() => setBucket((b) => (b === 'hour' ? 'day' : 'hour'))}
-            >
-              <Clock className="size-3.5 text-muted-foreground" />
-              {bucket === 'hour' ? t('overview.hourly') : t('overview.daily')}
-            </Button>
+            <GranularityControl
+              range={range}
+              value={bucket}
+              onChange={setBucket}
+            />
 
             <DropdownMenu>
               <DropdownMenuTrigger>

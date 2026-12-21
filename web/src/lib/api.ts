@@ -1,10 +1,11 @@
-export type TimeRangeKey = '24h' | '7d' | '30d' | '90d';
+import {
+  buildDateRange,
+  type DateRangeDto,
+  type TimeBucketKey,
+  type TimeRangeKey,
+} from '@/lib/date-range';
 
-export interface DateRangeDto {
-  start_ms: number;
-  end_ms: number;
-  timezone: string;
-}
+export { buildDateRange, type DateRangeDto, type TimeBucketKey, type TimeRangeKey };
 
 export type FieldRefDto =
   | { kind: 'column'; name: string }
@@ -501,26 +502,6 @@ export function setStoredAuthToken(token: string | null): void {
 }
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
-
-export function buildDateRange(range: TimeRangeKey): DateRangeDto {
-  // Align `end_ms` upward to coarse boundaries so concurrent viewers, pinned dashboard cards,
-  // and reloads share identical backend cache keys (Singleflight + tiered TTL) while always
-  // including freshly ingested events. 90d aligns to exact UTC hours to hit ClickHouse Overview MV.
-  const stepMs =
-    range === '24h'
-      ? 60_000
-      : range === '90d'
-        ? 3_600_000
-        : 5 * 60_000;
-  const end_ms = Math.ceil(Date.now() / stepMs) * stepMs;
-  const hours =
-    range === '24h' ? 24 : range === '7d' ? 24 * 7 : range === '30d' ? 24 * 30 : 24 * 90;
-  return {
-    start_ms: end_ms - hours * 3_600_000,
-    end_ms,
-    timezone: 'UTC',
-  };
-}
 
 export function toFieldRef(dimensionKey: string): FieldRefDto {
   if (dimensionKey.startsWith('props.')) {

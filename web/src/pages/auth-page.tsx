@@ -10,7 +10,6 @@ import {
   Layers,
   Lock,
   Mail,
-  Radar,
   ShieldCheck,
   Sparkles,
   User,
@@ -28,6 +27,7 @@ import { Button } from '@/components/motion/button/base';
 import { Input } from '@/components/motion/input';
 import { ThemeToggle } from '@/components/motion/theme-toggle';
 import { LanguageSwitcher } from '@/components/language-switcher';
+import { TrackdockLogo } from '@/components/trackdock-logo';
 import {
   setStoredAuthToken,
   trackdockApi,
@@ -262,9 +262,7 @@ export function AuthPage({
         {/* Top Brand Wordmark */}
         <div className="relative z-10 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex size-9 items-center justify-center rounded-xl bg-foreground text-background shadow-sm">
-              <Radar className="size-4.5" />
-            </div>
+            <TrackdockLogo className="size-9 shadow-sm" />
             <span className="text-base font-semibold tracking-tight">Trackdock</span>
           </div>
           <span className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/70 px-3 py-1 text-[11px] font-medium text-muted-foreground backdrop-blur-sm">
@@ -417,9 +415,7 @@ export function AuthPage({
         {/* Top Utility Header */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 lg:invisible">
-            <div className="flex size-8 items-center justify-center rounded-xl bg-foreground text-background">
-              <Radar className="size-4" />
-            </div>
+            <TrackdockLogo className="size-8" />
             <span className="text-sm font-semibold tracking-tight">Trackdock</span>
           </div>
 

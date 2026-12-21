@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, DollarSign, Eye, Lock, Radar, Users } from 'lucide-react';
+import { Activity, DollarSign, Eye, Lock, Users } from 'lucide-react';
+import { TrackdockLogo } from '@/components/trackdock-logo';
 import { LineChart } from '@/components/charts/line-chart';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { Button } from '@/components/motion/button/base';
@@ -145,9 +146,7 @@ export function PublicSharePage({ token }: { token: string }) {
       <header className="sticky top-0 z-10 border-b border-border bg-background/80 px-6 py-3 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex size-7 items-center justify-center rounded-lg bg-foreground text-background">
-              <Radar className="size-4" />
-            </div>
+            <TrackdockLogo className="size-7" />
             <div>
               <div className="text-sm font-semibold leading-none">
                 {data?.dashboard_view?.dashboard.name ?? data?.project_name ?? 'Trackdock'}

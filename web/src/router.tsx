@@ -38,7 +38,6 @@ import {
   LogOut,
   PlayCircle,
   Plus,
-  Radar,
   Repeat,
   Settings,
   ShieldCheck,
@@ -78,6 +77,7 @@ import { PageStickyHeader, SidebarToggle } from '@/components/openpanel-layout';
 import { Input } from '@/components/motion/input';
 import { LanguageSwitcher } from '@/components/language-switcher';
 import { ProjectSelector } from '@/components/project-selector';
+import { TrackdockLogo } from '@/components/trackdock-logo';
 import {
   CreateOrgModal,
   CreateProjectModal,
@@ -713,10 +713,10 @@ function OrgLayoutShell() {
                 <button
                   type="button"
                   onClick={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}
-                  className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md bg-foreground text-background"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-opacity hover:opacity-90"
                   title={t('router.allOrgProjects')}
                 >
-                  <Radar className="size-4" />
+                  <TrackdockLogo className="size-7" />
                 </button>
                 <ProjectSelector
                   orgs={orgs}

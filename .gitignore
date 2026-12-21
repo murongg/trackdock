@@ -6,6 +6,7 @@
 /data/
 deploy/backups/
 deploy/proxy/
+deploy/geoip/
 *.db
 *.db-wal
 *.db-shm

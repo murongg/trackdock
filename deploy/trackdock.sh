@@ -12,6 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${TRACKDOCK_ENV_FILE:-${SCRIPT_DIR}/.env}"
 BACKUP_DIR="${SCRIPT_DIR}/backups"
 PROXY_DIR="${SCRIPT_DIR}/proxy"
+GEOIP_DIR="${SCRIPT_DIR}/geoip"
 COMPOSE_PROJECT="${TRACKDOCK_COMPOSE_PROJECT:-trackdock}"
 
 # ---- Formatting helpers ----
@@ -39,6 +40,7 @@ Trackdock Deployment & Progressive Upgrade CLI
 Usage:
   ./deploy/trackdock.sh install [l0|l1|l2|l3|l4] [options]
   ./deploy/trackdock.sh proxy <caddy|nginx|caddy-host|none> --domain <host> [options]
+  ./deploy/trackdock.sh geoip [--city-url <url>] [--asn-url <url>]
   ./deploy/trackdock.sh upgrade <l1|l2|l3|l4> [options]
   ./deploy/trackdock.sh update [options]
   ./deploy/trackdock.sh import <openpanel|plausible|umami> [import-args...]
@@ -56,6 +58,8 @@ Commands:
                      nginx       Generate host Nginx config in deploy/proxy/ (for shared servers).
                      caddy-host  Generate host Caddyfile snippet in deploy/proxy/ (for shared servers).
                      none        Disable reverse proxy and expose Trackdock directly on --port.
+  geoip            Download offline GeoIP City & ASN (.mmdb) databases into deploy/geoip/
+                   and configure TRACKDOCK_GEOIP_DB / TRACKDOCK_ASN_DB automatically.
   upgrade <tier>   Upgrade from current tier to a higher tier (e.g. l0 -> l1 -> l2 -> l3 -> l4).
                    Automatically runs: backup -> start target DB/infra -> graceful drain ->
                    migrate-meta / migrate-store -> switch compose tier -> /healthz check.
@@ -238,6 +242,7 @@ dc() {
   shift
   local file
   file="$(compose_file_for "$tier")"
+  mkdir -p "$GEOIP_DIR"
   local compose_args=(-p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$file")
   local proxy_mode
   proxy_mode="$(env_get TRACKDOCK_PROXY || echo none)"
@@ -792,6 +797,52 @@ cmd_backup() {
   perform_backup "$tier" "manual"
 }
 
+cmd_geoip() {
+  local city_url="${TRACKDOCK_GEOIP_CITY_URL:-https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-City.mmdb}"
+  local asn_url="${TRACKDOCK_GEOIP_ASN_URL:-https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb}"
+  local dry_run="false"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --city-url) city_url="${2:?--city-url requires a URL}"; shift 2 ;;
+      --asn-url)  asn_url="${2:?--asn-url requires a URL}"; shift 2 ;;
+      --dry-run)  dry_run="true"; shift ;;
+      -h|--help)  usage; exit 0 ;;
+      *) die "Unknown option for geoip: $1" ;;
+    esac
+  done
+
+  ensure_env_file "l0" "" ""
+  mkdir -p "$GEOIP_DIR"
+  if [[ "$dry_run" == "true" ]]; then
+    info "Dry-run: would download City MMDB from ${city_url} and ASN MMDB from ${asn_url} into ${GEOIP_DIR}"
+    return 0
+  fi
+
+  command -v curl >/dev/null 2>&1 || die "curl is required to download GeoIP databases."
+  info "Downloading GeoLite2-City.mmdb into ${GEOIP_DIR}..."
+  curl -fsSL "$city_url" -o "${GEOIP_DIR}/GeoLite2-City.mmdb.tmp"
+  mv "${GEOIP_DIR}/GeoLite2-City.mmdb.tmp" "${GEOIP_DIR}/GeoLite2-City.mmdb"
+
+  info "Downloading GeoLite2-ASN.mmdb into ${GEOIP_DIR}..."
+  curl -fsSL "$asn_url" -o "${GEOIP_DIR}/GeoLite2-ASN.mmdb.tmp"
+  mv "${GEOIP_DIR}/GeoLite2-ASN.mmdb.tmp" "${GEOIP_DIR}/GeoLite2-ASN.mmdb"
+
+  env_set TRACKDOCK_GEOIP_DB "/geoip/GeoLite2-City.mmdb"
+  env_set TRACKDOCK_ASN_DB "/geoip/GeoLite2-ASN.mmdb"
+  ok "Saved GeoIP City & ASN databases and updated ${ENV_FILE}"
+
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    local tier
+    tier="$(env_get TRACKDOCK_TIER || echo l0)"
+    if docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$(compose_file_for "$tier")" ps --status running --services 2>/dev/null | grep -qx "trackdock"; then
+      info "Restarting Trackdock on $(upper "$tier") to load GeoIP & ASN databases..."
+      dc "$tier" up -d trackdock
+      wait_healthz "$(env_get TRACKDOCK_PORT || echo 3000)" 60
+    fi
+  fi
+}
+
 cmd_status() {
   require_prereqs
   [[ -f "$ENV_FILE" ]] || die "${ENV_FILE} not found. Trackdock is not installed yet."
@@ -839,6 +890,7 @@ main() {
   case "$cmd" in
     install) cmd_install "$@" ;;
     proxy)   cmd_proxy "$@" ;;
+    geoip)   cmd_geoip "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
     update)  cmd_update "$@" ;;
     import)  cmd_import "$@" ;;

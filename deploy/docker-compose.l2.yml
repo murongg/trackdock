@@ -51,11 +51,14 @@ services:
       TRACKDOCK_AUTH_SECRET:
       TRACKDOCK_TRUST_PROXY: "${TRACKDOCK_TRUST_PROXY:-false}"
       TRACKDOCK_PUBLIC_URL: "${TRACKDOCK_PUBLIC_URL:-}"
+      TRACKDOCK_GEOIP_DB: "${TRACKDOCK_GEOIP_DB:-}"
+      TRACKDOCK_ASN_DB: "${TRACKDOCK_ASN_DB:-}"
       TRACKDOCK_REQUIRE_AUTH: "${TRACKDOCK_REQUIRE_AUTH:-true}"
       ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
       ALLOW_INVITATION: "${ALLOW_INVITATION:-true}"
     volumes:
       - trackdock_data:/data
+      - ./geoip:/geoip:ro
     restart: unless-stopped
 
 volumes:

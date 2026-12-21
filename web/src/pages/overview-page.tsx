@@ -162,6 +162,10 @@ const EMPTY_LIVE_STATS: LiveStatsDto = {
   per_minute: Array(30).fill(0),
 };
 const EMPTY_ROWS: BreakdownRowDto[] = [];
+// Match OpWidgetHead's symmetric header height and override TabsTrigger's
+// default min-h-[44px] / -mb-px so tab labels, leading icons, and actions stay
+// vertically centered and the active underline is not clipped by overflow-x-auto.
+const OVERVIEW_TAB_TRIGGER_CLASS = 'mb-0 min-h-0 px-2 py-2.5 text-xs';
 
 export function OverviewPage({
   clientId,
@@ -1633,22 +1637,22 @@ export function OverviewPage({
           <>
             {/* Web Row 1: Sources (9 tabs) + Pages */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="shrink-0 border-b border-border/80 px-3 pt-1.5">
+              <div className="shrink-0 border-b border-border/80 px-3">
                 <Tabs
                   value={sourceTab}
                   onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
                   variant="underline"
                 >
-                  <TabsList className="w-full gap-0.5 overflow-x-auto border-b-0">
-                    <TabsTrigger value="refs" className="px-2 py-2 text-xs">{t('overview.refs')}</TabsTrigger>
-                    <TabsTrigger value="urls" className="px-2 py-2 text-xs">{t('overview.urls')}</TabsTrigger>
-                    <TabsTrigger value="ai_engines" className="px-2 py-2 text-xs">{t('overview.aiEngines')}</TabsTrigger>
-                    <TabsTrigger value="types" className="px-2 py-2 text-xs">{t('overview.types')}</TabsTrigger>
-                    <TabsTrigger value="utm_source" className="px-2 py-2 text-xs">{t('overview.utmSource')}</TabsTrigger>
-                    <TabsTrigger value="utm_medium" className="px-2 py-2 text-xs">{t('overview.utmMedium')}</TabsTrigger>
-                    <TabsTrigger value="utm_campaign" className="px-2 py-2 text-xs">{t('overview.utmCampaign')}</TabsTrigger>
-                    <TabsTrigger value="utm_term" className="px-2 py-2 text-xs">{t('overview.utmTerm')}</TabsTrigger>
-                    <TabsTrigger value="utm_content" className="px-2 py-2 text-xs">{t('overview.utmContent')}</TabsTrigger>
+                  <TabsList className="flex w-full gap-0.5 overflow-x-auto border-b-0">
+                    <TabsTrigger value="refs" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.refs')}</TabsTrigger>
+                    <TabsTrigger value="urls" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.urls')}</TabsTrigger>
+                    <TabsTrigger value="ai_engines" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.aiEngines')}</TabsTrigger>
+                    <TabsTrigger value="types" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.types')}</TabsTrigger>
+                    <TabsTrigger value="utm_source" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmSource')}</TabsTrigger>
+                    <TabsTrigger value="utm_medium" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmMedium')}</TabsTrigger>
+                    <TabsTrigger value="utm_campaign" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmCampaign')}</TabsTrigger>
+                    <TabsTrigger value="utm_term" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmTerm')}</TabsTrigger>
+                    <TabsTrigger value="utm_content" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmContent')}</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
@@ -1684,22 +1688,22 @@ export function OverviewPage({
             </OpWidget>
 
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3">
                 <Tabs
                   value={pageTab}
                   onValueChange={(v) => setPageTab(v as typeof pageTab)}
                   variant="underline"
                 >
-                  <TabsList className="gap-1 border-b-0">
-                    <TabsTrigger value="top" className="px-2 py-2 text-xs">{t('overview.pages')}</TabsTrigger>
-                    <TabsTrigger value="entry" className="px-2 py-2 text-xs">{t('overview.entryPages')}</TabsTrigger>
-                    <TabsTrigger value="exit" className="px-2 py-2 text-xs">{t('overview.exitPages')}</TabsTrigger>
+                  <TabsList className="flex gap-1 border-b-0">
+                    <TabsTrigger value="top" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.pages')}</TabsTrigger>
+                    <TabsTrigger value="entry" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.entryPages')}</TabsTrigger>
+                    <TabsTrigger value="exit" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.exitPages')}</TabsTrigger>
                   </TabsList>
                 </Tabs>
                 <button
                   type="button"
                   onClick={() => onNavigate('pages')}
-                  className="inline-flex cursor-pointer items-center gap-1 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
                 >
                   {t('overview.viewAll')} <ArrowRight className="size-3" />
                 </button>
@@ -1730,20 +1734,20 @@ export function OverviewPage({
 
             {/* Web Row 2: Top Devices (7 tabs) + Top Events */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+              <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <Tabs
                   value={techTab}
                   onValueChange={(v) => setTechTab(v as TechDimensionTab)}
                   variant="underline"
                 >
-                  <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                    <TabsTrigger value="devices" className="px-2 py-2 text-xs">{t('overview.devices')}</TabsTrigger>
-                    <TabsTrigger value="browsers" className="px-2 py-2 text-xs">{t('overview.browsers')}</TabsTrigger>
-                    <TabsTrigger value="browser_version" className="px-2 py-2 text-xs">{t('overview.browserVersion')}</TabsTrigger>
-                    <TabsTrigger value="os" className="px-2 py-2 text-xs">{t('overview.os')}</TabsTrigger>
-                    <TabsTrigger value="os_version" className="px-2 py-2 text-xs">{t('overview.osVersion')}</TabsTrigger>
-                    <TabsTrigger value="brands" className="px-2 py-2 text-xs">{t('overview.brands')}</TabsTrigger>
-                    <TabsTrigger value="models" className="px-2 py-2 text-xs">{t('overview.models')}</TabsTrigger>
+                  <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
+                    <TabsTrigger value="devices" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.devices')}</TabsTrigger>
+                    <TabsTrigger value="browsers" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.browsers')}</TabsTrigger>
+                    <TabsTrigger value="browser_version" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.browserVersion')}</TabsTrigger>
+                    <TabsTrigger value="os" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.os')}</TabsTrigger>
+                    <TabsTrigger value="os_version" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.osVersion')}</TabsTrigger>
+                    <TabsTrigger value="brands" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.brands')}</TabsTrigger>
+                    <TabsTrigger value="models" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.models')}</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
@@ -1799,9 +1803,9 @@ export function OverviewPage({
 
             {/* Web Row 3: Geography & Networks + Channel Mix Donut */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <div className="flex items-center gap-2">
-                  <span className="pb-1 text-muted-foreground">
+                  <span className="inline-flex shrink-0 items-center text-muted-foreground">
                     {geoTab === 'network_provider' || geoTab === 'asn' ? (
                       <Network className="size-3.5" />
                     ) : (
@@ -1813,12 +1817,12 @@ export function OverviewPage({
                     onValueChange={(v) => setGeoTab(v as typeof geoTab)}
                     variant="underline"
                   >
-                    <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                      <TabsTrigger value="countries" className="px-2 py-2 text-xs">{t('overview.countries')}</TabsTrigger>
-                      <TabsTrigger value="regions" className="px-2 py-2 text-xs">{t('overview.regions')}</TabsTrigger>
-                      <TabsTrigger value="cities" className="px-2 py-2 text-xs">{t('overview.cities')}</TabsTrigger>
-                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">{t('network.provider')}</TabsTrigger>
-                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">{t('network.asn')}</TabsTrigger>
+                    <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
+                      <TabsTrigger value="countries" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.countries')}</TabsTrigger>
+                      <TabsTrigger value="regions" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.regions')}</TabsTrigger>
+                      <TabsTrigger value="cities" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.cities')}</TabsTrigger>
+                      <TabsTrigger value="network_provider" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('network.provider')}</TabsTrigger>
+                      <TabsTrigger value="asn" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('network.asn')}</TabsTrigger>
                     </TabsList>
                   </Tabs>
                 </div>
@@ -1906,22 +1910,22 @@ export function OverviewPage({
           <>
             {/* App Row 1: Screens (Top/Entry/Exit) + Top Events */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3">
                 <Tabs
                   value={pageTab}
                   onValueChange={(v) => setPageTab(v as typeof pageTab)}
                   variant="underline"
                 >
-                  <TabsList className="gap-1 border-b-0">
-                    <TabsTrigger value="top" className="px-2 py-2 text-xs">{t('overview.screens')}</TabsTrigger>
-                    <TabsTrigger value="entry" className="px-2 py-2 text-xs">{t('overview.entryPages')}</TabsTrigger>
-                    <TabsTrigger value="exit" className="px-2 py-2 text-xs">{t('overview.exitPages')}</TabsTrigger>
+                  <TabsList className="flex gap-1 border-b-0">
+                    <TabsTrigger value="top" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.screens')}</TabsTrigger>
+                    <TabsTrigger value="entry" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.entryPages')}</TabsTrigger>
+                    <TabsTrigger value="exit" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.exitPages')}</TabsTrigger>
                   </TabsList>
                 </Tabs>
                 <button
                   type="button"
                   onClick={() => onNavigate('pages')}
-                  className="inline-flex cursor-pointer items-center gap-1 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
                 >
                   {t('overview.viewAll')} <ArrowRight className="size-3" />
                 </button>
@@ -1978,20 +1982,20 @@ export function OverviewPage({
 
             {/* App Row 2: App Versions & Devices (App Version first) + OS / Platform Mix Donut */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+              <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <Tabs
                   value={techTab}
                   onValueChange={(v) => setTechTab(v as TechDimensionTab)}
                   variant="underline"
                 >
-                  <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                    <TabsTrigger value="app_version" className="px-2 py-2 text-xs">{t('overview.filter.field.appVersion')}</TabsTrigger>
-                    <TabsTrigger value="build_number" className="px-2 py-2 text-xs">{t('overview.buildNumber')}</TabsTrigger>
-                    <TabsTrigger value="os" className="px-2 py-2 text-xs">{t('overview.os')}</TabsTrigger>
-                    <TabsTrigger value="os_version" className="px-2 py-2 text-xs">{t('overview.osVersion')}</TabsTrigger>
-                    <TabsTrigger value="models" className="px-2 py-2 text-xs">{t('overview.models')}</TabsTrigger>
-                    <TabsTrigger value="brands" className="px-2 py-2 text-xs">{t('overview.brands')}</TabsTrigger>
-                    <TabsTrigger value="devices" className="px-2 py-2 text-xs">{t('overview.devices')}</TabsTrigger>
+                  <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
+                    <TabsTrigger value="app_version" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.filter.field.appVersion')}</TabsTrigger>
+                    <TabsTrigger value="build_number" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.buildNumber')}</TabsTrigger>
+                    <TabsTrigger value="os" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.os')}</TabsTrigger>
+                    <TabsTrigger value="os_version" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.osVersion')}</TabsTrigger>
+                    <TabsTrigger value="models" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.models')}</TabsTrigger>
+                    <TabsTrigger value="brands" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.brands')}</TabsTrigger>
+                    <TabsTrigger value="devices" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.devices')}</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
@@ -2057,9 +2061,9 @@ export function OverviewPage({
 
             {/* App Row 3: Geography & Networks + Campaigns & Locale */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <div className="flex items-center gap-2">
-                  <span className="pb-1 text-muted-foreground">
+                  <span className="inline-flex shrink-0 items-center text-muted-foreground">
                     {geoTab === 'network_provider' || geoTab === 'asn' ? (
                       <Network className="size-3.5" />
                     ) : (
@@ -2071,12 +2075,12 @@ export function OverviewPage({
                     onValueChange={(v) => setGeoTab(v as typeof geoTab)}
                     variant="underline"
                   >
-                    <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                      <TabsTrigger value="countries" className="px-2 py-2 text-xs">{t('overview.countries')}</TabsTrigger>
-                      <TabsTrigger value="regions" className="px-2 py-2 text-xs">{t('overview.regions')}</TabsTrigger>
-                      <TabsTrigger value="cities" className="px-2 py-2 text-xs">{t('overview.cities')}</TabsTrigger>
-                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">{t('network.provider')}</TabsTrigger>
-                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">{t('network.asn')}</TabsTrigger>
+                    <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
+                      <TabsTrigger value="countries" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.countries')}</TabsTrigger>
+                      <TabsTrigger value="regions" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.regions')}</TabsTrigger>
+                      <TabsTrigger value="cities" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.cities')}</TabsTrigger>
+                      <TabsTrigger value="network_provider" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('network.provider')}</TabsTrigger>
+                      <TabsTrigger value="asn" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('network.asn')}</TabsTrigger>
                     </TabsList>
                   </Tabs>
                 </div>
@@ -2128,17 +2132,17 @@ export function OverviewPage({
             </OpWidget>
 
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="shrink-0 border-b border-border/80 px-3 pt-1.5">
+              <div className="shrink-0 border-b border-border/80 px-3">
                 <Tabs
                   value={sourceTab}
                   onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
                   variant="underline"
                 >
-                  <TabsList className="w-full gap-1 overflow-x-auto border-b-0">
-                    <TabsTrigger value="utm_campaign" className="px-2 py-2 text-xs">{t('overview.utmCampaign')}</TabsTrigger>
-                    <TabsTrigger value="utm_source" className="px-2 py-2 text-xs">{t('overview.utmSource')}</TabsTrigger>
-                    <TabsTrigger value="utm_medium" className="px-2 py-2 text-xs">{t('overview.utmMedium')}</TabsTrigger>
-                    <TabsTrigger value="locale" className="px-2 py-2 text-xs">{t('overview.locale')}</TabsTrigger>
+                  <TabsList className="flex w-full gap-1 overflow-x-auto border-b-0">
+                    <TabsTrigger value="utm_campaign" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmCampaign')}</TabsTrigger>
+                    <TabsTrigger value="utm_source" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmSource')}</TabsTrigger>
+                    <TabsTrigger value="utm_medium" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.utmMedium')}</TabsTrigger>
+                    <TabsTrigger value="locale" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.locale')}</TabsTrigger>
                   </TabsList>
                 </Tabs>
               </div>
@@ -2314,9 +2318,9 @@ export function OverviewPage({
 
             {/* Backend Row 3: Geography (Countries/Regions/Cities) + Event Sources Donut */}
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <div className="flex items-center gap-2">
-                  <span className="pb-1 text-muted-foreground">
+                  <span className="inline-flex shrink-0 items-center text-muted-foreground">
                     <Globe className="size-3.5" />
                   </span>
                   <Tabs
@@ -2324,10 +2328,10 @@ export function OverviewPage({
                     onValueChange={(v) => setGeoTab(v as typeof geoTab)}
                     variant="underline"
                   >
-                    <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                      <TabsTrigger value="countries" className="px-2 py-2 text-xs">{t('overview.countries')}</TabsTrigger>
-                      <TabsTrigger value="regions" className="px-2 py-2 text-xs">{t('overview.regions')}</TabsTrigger>
-                      <TabsTrigger value="cities" className="px-2 py-2 text-xs">{t('overview.cities')}</TabsTrigger>
+                    <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
+                      <TabsTrigger value="countries" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.countries')}</TabsTrigger>
+                      <TabsTrigger value="regions" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.regions')}</TabsTrigger>
+                      <TabsTrigger value="cities" className={OVERVIEW_TAB_TRIGGER_CLASS}>{t('overview.cities')}</TabsTrigger>
                     </TabsList>
                   </Tabs>
                 </div>

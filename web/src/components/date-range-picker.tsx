@@ -710,8 +710,8 @@ export function DateRangePicker({
     <div
       ref={triggerWrapRef}
       className={cn(
-        'inline-flex h-8 max-w-full items-center overflow-hidden rounded-xl border border-border/80 bg-card text-xs',
-        open && 'border-border-strong ring-1 ring-ring/30',
+        'inline-flex h-8 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-card p-0.5 text-xs transition-colors focus-within:border-border-strong',
+        open && 'border-border-strong',
         className,
       )}
     >
@@ -721,7 +721,7 @@ export function DateRangePicker({
           onClick={() => onChange(stepTimeRange(value, -1))}
           title={t('range.step.prev')}
           aria-label={t('range.step.prev')}
-          className="inline-flex h-full w-7 shrink-0 cursor-pointer items-center justify-center border-r border-border/75 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus:outline-none focus-visible:bg-muted/70 focus-visible:text-foreground"
         >
           <ChevronLeft className="size-3.5" />
         </button>
@@ -732,7 +732,10 @@ export function DateRangePicker({
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/50"
+        className={cn(
+          'inline-flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted/70 focus:outline-none focus-visible:bg-muted/70',
+          open && 'bg-muted/60',
+        )}
       >
         <span
           className={cn(
@@ -757,7 +760,7 @@ export function DateRangePicker({
           onClick={() => onChange(stepTimeRange(value, 1))}
           title={t('range.step.next')}
           aria-label={t('range.step.next')}
-          className="inline-flex h-full w-7 shrink-0 cursor-pointer items-center justify-center border-l border-border/75 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus:outline-none focus-visible:bg-muted/70 focus-visible:text-foreground disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
         >
           <ChevronRight className="size-3.5" />
         </button>
@@ -902,7 +905,7 @@ export function GranularityControl({
   return (
     <div
       className={cn(
-        'inline-flex h-8 items-center gap-1 rounded-xl border border-border/80 bg-card pl-2.5',
+        'inline-flex h-8 items-center gap-1 rounded-full border border-border/80 bg-card pl-2.5 transition-colors focus-within:border-border-strong',
         className,
       )}
     >
@@ -911,7 +914,7 @@ export function GranularityControl({
         value={allowed.includes(value) ? value : allowed[0]}
         onValueChange={(v) => onChange(v as TimeBucketKey)}
         options={options}
-        triggerClassName="h-7 border-0 bg-transparent px-1.5 pr-2 text-xs shadow-none focus-visible:ring-0"
+        triggerClassName="h-7 rounded-full border-0 bg-transparent px-1.5 pr-2 text-xs shadow-none focus:outline-none focus-visible:outline-none focus-visible:ring-0"
       />
     </div>
   );

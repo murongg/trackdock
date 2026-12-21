@@ -6,6 +6,7 @@ mod openpanel;
 pub mod realtime;
 mod routes_admin;
 mod routes_platform;
+mod security;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -38,7 +39,7 @@ use trackdock_core::{
     TrendQuery,
 };
 use trackdock_ingest::{
-    clamp_timestamp_ms, classify_ai_crawler, classify_traffic, compute_device_id, extract_client_ip,
+    clamp_timestamp_ms, classify_ai_crawler, classify_traffic, compute_device_id,
     normalize_referrer, parse_user_agent_with_hints, sanitize_properties, GeoIpResolver,
     IncomingTrackRequest, MAX_EVENT_BYTES,
 };
@@ -154,8 +155,13 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/v1/clients/{client_record_id}",
-            delete(routes_platform::revoke_client),
+            delete(routes_platform::revoke_client).patch(routes_platform::edit_client),
         )
+        .route(
+            "/v1/clients/{client_record_id}/rotate",
+            post(routes_platform::rotate_client),
+        )
+        .route("/v1/security", get(security::get).put(security::save))
         // Analytics queries
         .route("/v1/query/live", get(query_live_stats))
         .route("/v1/query/metrics", post(query_metrics))
@@ -252,6 +258,7 @@ pub fn build_router(state: AppState) -> Router {
 
     router
         .fallback(serve_spa)
+        .layer(axum::Extension(security::Limiter::default()))
         .layer(CompressionLayer::new())
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
         .layer(
@@ -424,18 +431,17 @@ async fn ingest_track(
 
     let client =
         resolve_client_with_scope(&state, &headers, fallback_cid, AccessScope::Write).await?;
-    let project = state.meta.get_project(client.project_id).await?;
-    enforce_cors_origin(
-        &headers,
-        &client.cors_origins,
-        project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
-    )?;
-    let project_domain = project.as_ref().map(|p| p.domain.clone()).unwrap_or_default();
+    let Some(admission) =
+        security::Admission::begin(&state, &headers, &extensions, &client).await?
+    else {
+        return Ok((StatusCode::ACCEPTED, Json(json!({"accepted":0}))));
+    };
+    let project_domain = admission.project_domain.clone();
     let header_origin = headers
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let default_source = match project.map(|p| p.project_type).unwrap_or_default() {
+    let default_source = match admission.project_type {
         trackdock_core::ProjectType::Web => EventSource::Web,
         trackdock_core::ProjectType::App => EventSource::Mobile,
         trackdock_core::ProjectType::Backend => EventSource::Server,
@@ -455,14 +461,7 @@ async fn ingest_track(
     // unit tests without a TCP socket peer). On direct deployments, always use the peer IP so
     // visitors are not collapsed into 0.0.0.0 and cannot spoof geo headers.
     let trust_headers = state.config.trust_proxy || peer.is_none();
-    let ip = if trust_headers {
-        extract_client_ip(|k| headers.get(k).and_then(|v| v.to_str().ok()))
-            .or_else(|| peer.map(|ConnectInfo(addr)| addr.ip().to_string()))
-            .unwrap_or_else(|| "0.0.0.0".to_string())
-    } else {
-        peer.map(|ConnectInfo(addr)| addr.ip().to_string())
-            .unwrap_or_else(|| "0.0.0.0".to_string())
-    };
+    let ip = admission.ip.to_string();
     let geo = state.geoip.lookup_str(&ip);
     let network = ip.parse().ok().and_then(|ip| state.asn.lookup_network(ip));
     let country = if trust_headers {
@@ -486,7 +485,9 @@ async fn ingest_track(
 
     let envelopes = match native {
         Some(events) => events,
-        None => match openpanel::decode(&state, client.project_id, &headers, &body).await? {
+        None => match openpanel::decode(&state, client.project_id, &headers, &body, &admission)
+            .await?
+        {
             openpanel::Request::Events(events) => events,
             openpanel::Request::Handled(mut result) => {
                 result["deviceId"] = json!(default_device_id);
@@ -519,6 +520,14 @@ async fn ingest_track(
         _ => false,
     };
     let accepted = envelopes.len();
+    for env in &envelopes {
+        admission.policy.page(
+            env.payload.path.as_deref(),
+            env.payload.origin.as_deref(),
+            &headers,
+        )?;
+    }
+    admission.events(accepted)?;
     let mut pending = Vec::with_capacity(accepted);
     let mut result = json!({ "accepted": accepted });
     for env in envelopes {
@@ -565,6 +574,8 @@ async fn ingest_track(
         let device_shard_key = format!("{}:{}", client.project_id, device_id);
         let profile_shard_key = format!("{}:{}", client.project_id, profile_id);
         let mut props = sanitize_properties(p.properties);
+        // Enrichment can copy a property into a second field, e.g. model -> device_model.
+        admission.policy.scrub(&mut props);
 
         match env.kind.as_str() {
             "identify" | "assign_group" if env.kind == "identify" || is_openpanel => {
@@ -590,6 +601,11 @@ async fn ingest_track(
             }
             "increment" | "decrement" => {
                 let metric_key = p.property.unwrap_or_else(|| "count".into());
+                if admission.policy.sensitive(&metric_key) {
+                    return Err(
+                        TrackdockError::InvalidInput("sensitive counter property".into()).into(),
+                    );
+                }
                 let raw = p.value.unwrap_or(1.0);
                 let delta = if env.kind == "decrement" { -raw } else { raw };
                 pending.push((
@@ -740,6 +756,9 @@ async fn ingest_track(
                     browser.to_string()
                 };
 
+                if let Some(map) = props.as_object_mut() {
+                    map.retain(|key, _| !admission.policy.sensitive(key));
+                }
                 // Server and webhook requests originate from the sender's infrastructure.
                 let (asn, network_provider) = match source {
                     EventSource::Server | EventSource::Webhook => Default::default(),
@@ -1242,6 +1261,7 @@ fn default_status_ok() -> u16 {
 
 async fn ingest_crawlers(
     State(state): State<AppState>,
+    extensions: Extensions,
     headers: HeaderMap,
     Query(query): Query<TrackQueryParams>,
     body: Bytes,
@@ -1257,14 +1277,19 @@ async fn ingest_crawlers(
         .into());
     }
 
-    let client =
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?;
-    let project = state.meta.get_project(client.project_id).await?;
-    enforce_cors_origin(
-        &headers,
-        &client.cors_origins,
-        project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
-    )?;
+    let client = resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?;
+    let Some(admission) =
+        security::Admission::begin(&state, &headers, &extensions, &client).await?
+    else {
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({"accepted":0,"ignored":hits.len()})),
+        ));
+    };
+    for hit in &hits {
+        admission.policy.page(Some(&hit.path), None, &headers)?;
+    }
+    admission.events(hits.len())?;
 
     let received_at_ms = Utc::now().timestamp_millis();
     let mut accepted = 0usize;
@@ -1599,6 +1624,7 @@ impl From<TrackdockError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match self.0 {
+            TrackdockError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             TrackdockError::InvalidInput(_) => StatusCode::BAD_REQUEST,
             TrackdockError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             TrackdockError::NotFound(_) => StatusCode::NOT_FOUND,

@@ -23,6 +23,16 @@ This document covers Trackdock's security controls, production hardening checkli
 
 ---
 
+### Project ingestion controls
+
+Owners and admins can configure **Settings → Security & privacy** (`GET`/`PUT /v1/security`). These rules apply to native and OpenPanel event ingestion, replay uploads and crawler reports. Payment webhooks use their own verification. Existing projects start with empty domain and IP lists and no rate limits.
+
+- Domain matching uses exact HTTP(S) host names, ignoring ports. The server checks the absolute page URL first, then the payload origin, then the HTTP `Origin`. Reports without all three are accepted for SDK compatibility. These values are caller-supplied; use the list for data quality, not authentication. Browser CORS remains an independent check.
+- Excluded IPv4/IPv6 addresses and CIDR blocks are matched against the request IP using the configured proxy trust policy. Excluded requests receive `202` with zero accepted items. A server SDK behind a shared address can represent many users.
+- Each instance counts requests and events in fixed UTC minutes by project, client record and IP. Zero disables a limit. A batch is one request and each item counts as an event. A replay segment counts once. Exceeding any limit returns `429`. Counters reset on restart and are independent across replicas. Use an upstream gateway for global limits and protection before parsing or authentication.
+- Newly ingested event, profile and group properties are filtered recursively by name before persistence. Matching ignores ASCII case, spaces, hyphens and underscores. Defaults include passwords, tokens, API keys and payment card fields. Replacing or clearing the list changes these defaults. This does not scan arbitrary values, URLs, dedicated profile fields, replay frames or historical data.
+- In **API Clients**, disabled or expired credentials can be re-enabled by an administrator. Rotation immediately replaces both the public ID and secret, retaining the key policy. Update all integrations, including browser SDKs and webhooks. To stage a migration, create a second key first. The key currently used for management cannot disable, expire, revoke or rotate itself.
+
 ## 2. Production Hardening Checklist
 
 Before exposing a Trackdock deployment to the internet:

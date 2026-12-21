@@ -267,7 +267,15 @@ export interface ClientDto {
   mode: 'read' | 'write' | 'root';
   cors_origins: string[];
   has_secret: boolean;
+  disabled: boolean;
+  expires_at: number | null;
 }
+
+export type SecurityPolicy = {
+  domains: string[];
+  excluded_ips: string[];
+  sensitive_fields: string[];
+} & Record<'project' | 'ip' | 'key', { requests: number; events: number }>;
 
 export interface ChartReportDto {
   id: string;
@@ -616,6 +624,15 @@ export const trackdockApi = {
     }),
 
   listClients: (cid: string) => apiFetch<{ clients: ClientDto[] }>('/v1/clients', cid),
+
+  security: (cid: string) => apiFetch<SecurityPolicy>('/v1/security', cid),
+  saveSecurity: (cid: string, policy: SecurityPolicy) =>
+    apiFetch<SecurityPolicy>('/v1/security', cid, { method: 'PUT', body: JSON.stringify(policy) }),
+
+  updateClient: (cid: string, id: string, policy: Pick<ClientDto, 'disabled' | 'expires_at' | 'cors_origins'>) =>
+    apiFetch<ClientDto>(`/v1/clients/${id}`, cid, { method: 'PATCH', body: JSON.stringify(policy) }),
+  rotateClient: (cid: string, id: string) =>
+    apiFetch<{ client: ClientDto; client_secret: string }>(`/v1/clients/${id}/rotate`, cid, { method: 'POST' }),
 
   createClient: (cid: string, name: string, mode: 'read' | 'write' | 'root', corsOrigins: string[] = []) =>
     apiFetch<{ client: ClientDto; client_secret: string }>('/v1/clients', cid, {

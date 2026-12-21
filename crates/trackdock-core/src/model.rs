@@ -232,6 +232,26 @@ pub struct ClientRecord {
     pub secret_hash: String,
     pub mode: ClientMode,
     pub cors_origins: Vec<String>,
+    #[serde(default)]
+    pub disabled: bool,
+    pub expires_at: Option<i64>,
+}
+
+impl ClientRecord {
+    pub fn is_active(&self) -> bool {
+        !self.disabled
+            && self
+                .expires_at
+                .is_none_or(|end| end > chrono::Utc::now().timestamp_millis())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientPolicy {
+    pub cors_origins: Vec<String>,
+    pub disabled: bool,
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +291,9 @@ pub struct ProjectRecord {
     pub project_type: ProjectType,
     pub domain: String,
     pub cors_origins: Vec<String>,
+    // Internal network ranges are only exposed through the admin security endpoint.
+    #[serde(skip)]
+    pub security: Option<Value>,
     pub retention_days: u32,
 }
 

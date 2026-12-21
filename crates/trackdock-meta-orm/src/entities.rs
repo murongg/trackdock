@@ -289,6 +289,9 @@ pub mod clients {
         pub mode: String,
         #[sea_orm(column_type = "JsonBinary")]
         pub cors_origins: Json,
+        #[serde(default)]
+        pub disabled: bool,
+        pub expires_at: Option<i64>,
         pub revoked_at: Option<i64>,
         pub created_at: i64,
     }

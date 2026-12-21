@@ -16,6 +16,7 @@ ring = "0.17"
 futures-util = "0.3"
 hex = "0.4"
 hmac = "0.12"
+ipnet = { version = "2", features = ["serde"] }
 mime_guess.workspace = true
 moka.workspace = true
 redis.workspace = true

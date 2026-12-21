@@ -2033,6 +2033,7 @@ const projectSettingsRoute = createRoute({
     return (
       <ProjectPageFrame title={t('nav.settings')}>
         <SettingsPage
+          key={ws.clientId}
           clientId={ws.clientId}
           projects={ws.projects}
           activeProjectId={ws.projectId ?? ''}

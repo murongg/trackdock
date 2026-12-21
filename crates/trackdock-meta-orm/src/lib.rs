@@ -312,7 +312,32 @@ fn to_project_record(m: projects::Model) -> ProjectRecord {
         project_type: ProjectType::parse(&m.project_type),
         domain: m.domain,
         cors_origins: json_to_string_vec(&m.cors_origins),
+        security: m.settings.get("security").cloned(),
         retention_days: m.retention_days.max(7) as u32,
+    }
+}
+
+fn credentials(mode: ClientMode) -> (String, String) {
+    let prefix = match mode {
+        ClientMode::Read => "td_read_",
+        ClientMode::Write => "td_pub_",
+        ClientMode::Root => "td_root_",
+    };
+    (
+        format!("{prefix}{}", &Uuid::new_v4().simple().to_string()[..16]),
+        format!("td_sec_{}", Uuid::new_v4().simple()),
+    )
+}
+
+impl SeaOrmMetadataStore {
+    async fn client_for_edit(&self, project: Uuid, id: Uuid) -> TrackdockResult<clients::Model> {
+        clients::Entity::find_by_id(id)
+            .filter(clients::Column::ProjectId.eq(project))
+            .filter(clients::Column::RevokedAt.is_null())
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+            .ok_or_else(|| TrackdockError::NotFound("client not found".into()))
     }
 }
 
@@ -324,6 +349,8 @@ fn to_client_record(m: clients::Model) -> ClientRecord {
         client_id: m.client_id,
         secret_hash: m.secret_hash,
         mode: parse_mode(&m.mode),
+        disabled: m.disabled,
+        expires_at: m.expires_at,
         cors_origins: json_to_string_vec(&m.cors_origins),
     }
 }
@@ -491,7 +518,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             .one(&self.read_db)
             .await
             .map_err(map_db)?;
-        Ok(row.map(to_client_record))
+        Ok(row.map(to_client_record).filter(ClientRecord::is_active))
     }
 
     async fn get_project(&self, project_id: Uuid) -> TrackdockResult<Option<ProjectRecord>> {
@@ -615,6 +642,8 @@ impl MetadataStore for SeaOrmMetadataStore {
             secret_hash: Set(String::new()),
             mode: Set("root".to_string()),
             cors_origins: Set(json!([])),
+            disabled: Set(false),
+            expires_at: Set(None),
             revoked_at: Set(None),
             created_at: Set(now),
         }
@@ -631,6 +660,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             project_type,
             domain: domain.to_string(),
             cors_origins: cors_vec.clone(),
+            security: None,
             retention_days: retention,
         };
         let created_client = CreatedClient {
@@ -641,6 +671,8 @@ impl MetadataStore for SeaOrmMetadataStore {
                 client_id: public_client_id,
                 secret_hash: String::new(),
                 mode: ClientMode::Root,
+                disabled: false,
+                expires_at: None,
                 cors_origins: vec![],
             },
             client_secret: String::new(),
@@ -756,6 +788,50 @@ impl MetadataStore for SeaOrmMetadataStore {
         Ok(rows.into_iter().map(to_client_record).collect())
     }
 
+    async fn set_security(&self, project: Uuid, policy: Value) -> TrackdockResult<()> {
+        let mut row = projects::Entity::find_by_id(project)
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+            .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
+        let mut settings = std::mem::take(&mut row.settings);
+        settings["security"] = policy;
+        let mut active: projects::ActiveModel = row.into();
+        active.settings = Set(settings);
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(())
+    }
+
+    async fn update_client(
+        &self,
+        project: Uuid,
+        id: Uuid,
+        policy: trackdock_core::ClientPolicy,
+    ) -> TrackdockResult<ClientRecord> {
+        let mut active: clients::ActiveModel = self.client_for_edit(project, id).await?.into();
+        active.cors_origins = Set(json!(policy.cors_origins));
+        active.disabled = Set(policy.disabled);
+        active.expires_at = Set(policy.expires_at);
+        Ok(to_client_record(
+            active.update(&self.write_db).await.map_err(map_db)?,
+        ))
+    }
+
+    async fn rotate_client(&self, project: Uuid, id: Uuid) -> TrackdockResult<CreatedClient> {
+        let row = self.client_for_edit(project, id).await?;
+        // Browser writes authenticate by public ID alone. Replace both credentials atomically.
+        let (public, client_secret) = credentials(parse_mode(&row.mode));
+        let mut active: clients::ActiveModel = row.into();
+        active.client_id = Set(public);
+        active.secret_hash = Set(hash_secret(&client_secret));
+        let client = to_client_record(active.update(&self.write_db).await.map_err(map_db)?);
+        Ok(CreatedClient {
+            client,
+            client_secret,
+        })
+    }
+
     async fn create_client(
         &self,
         project_id: Uuid,
@@ -765,13 +841,7 @@ impl MetadataStore for SeaOrmMetadataStore {
     ) -> TrackdockResult<CreatedClient> {
         let id = Uuid::now_v7();
         let now = Utc::now().timestamp_millis();
-        let prefix = match mode {
-            ClientMode::Read => "td_read_",
-            ClientMode::Write => "td_pub_",
-            ClientMode::Root => "td_root_",
-        };
-        let public_client_id = format!("{prefix}{}", &Uuid::new_v4().simple().to_string()[..16]);
-        let plain_secret = format!("td_sec_{}", Uuid::new_v4().simple());
+        let (public_client_id, plain_secret) = credentials(mode);
         let secret_hash = hash_secret(&plain_secret);
         let cors_vec = cors_origins.to_vec();
         let cors_val = json!(cors_vec);
@@ -784,6 +854,8 @@ impl MetadataStore for SeaOrmMetadataStore {
             secret_hash: Set(secret_hash.clone()),
             mode: Set(mode_to_str(mode).to_string()),
             cors_origins: Set(cors_val),
+            disabled: Set(false),
+            expires_at: Set(None),
             revoked_at: Set(None),
             created_at: Set(now),
         }
@@ -799,6 +871,8 @@ impl MetadataStore for SeaOrmMetadataStore {
                 client_id: public_client_id,
                 secret_hash,
                 mode,
+                disabled: false,
+                expires_at: None,
                 cors_origins: cors_vec,
             },
             client_secret: plain_secret,
@@ -886,7 +960,11 @@ impl MetadataStore for SeaOrmMetadataStore {
 
     async fn ensure_default_project(&self) -> TrackdockResult<ClientRecord> {
         let pick_best_client = |rows: Vec<clients::Model>| -> Option<ClientRecord> {
-            let mut parsed: Vec<ClientRecord> = rows.into_iter().map(to_client_record).collect();
+            let mut parsed: Vec<ClientRecord> = rows
+                .into_iter()
+                .map(to_client_record)
+                .filter(ClientRecord::is_active)
+                .collect();
             parsed.sort_by_key(|c| match c.mode {
                 ClientMode::Root => 0,
                 ClientMode::Read => 1,
@@ -1023,6 +1101,8 @@ impl MetadataStore for SeaOrmMetadataStore {
             secret_hash: Set(String::new()),
             mode: Set("root".to_string()),
             cors_origins: Set(json!(["*"])),
+            disabled: Set(false),
+            expires_at: Set(None),
             revoked_at: Set(None),
             created_at: Set(now),
         }
@@ -1038,6 +1118,8 @@ impl MetadataStore for SeaOrmMetadataStore {
             client_id: public_client_id,
             secret_hash: String::new(),
             mode: ClientMode::Root,
+            disabled: false,
+            expires_at: None,
             cors_origins: vec!["*".into()],
         })
     }
@@ -2429,6 +2511,28 @@ macro_rules! delegate_metadata_store {
                 project_id: uuid::Uuid,
             ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ClientRecord>> {
                 self.$field.list_clients(project_id).await
+            }
+            async fn set_security(
+                &self,
+                project: uuid::Uuid,
+                policy: serde_json::Value,
+            ) -> trackdock_core::TrackdockResult<()> {
+                self.$field.set_security(project, policy).await
+            }
+            async fn update_client(
+                &self,
+                project: uuid::Uuid,
+                id: uuid::Uuid,
+                policy: trackdock_core::ClientPolicy,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ClientRecord> {
+                self.$field.update_client(project, id, policy).await
+            }
+            async fn rotate_client(
+                &self,
+                project: uuid::Uuid,
+                id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::CreatedClient> {
+                self.$field.rotate_client(project, id).await
             }
             async fn create_client(
                 &self,

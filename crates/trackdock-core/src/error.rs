@@ -4,6 +4,8 @@ pub type TrackdockResult<T> = Result<T, TrackdockError>;
 
 #[derive(Debug, Error)]
 pub enum TrackdockError {
+    #[error("ingestion rate limit exceeded")]
+    RateLimited,
     #[error("invalid input: {0}")]
     InvalidInput(String),
 

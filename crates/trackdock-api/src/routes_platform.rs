@@ -30,7 +30,7 @@ use crate::auth::{
     signing_secret, AccessScope, RequiredOrgRole,
 };
 use crate::mcp::{decode_mcp_token, handle_mcp_jsonrpc_with_ctx, McpContext};
-use crate::{enforce_cors_origin, ApiError, AppState};
+use crate::{ApiError, AppState};
 
 // ---------------------------------------------------------------------------
 // Projects CRUD
@@ -326,6 +326,8 @@ struct SafeClientDto {
     mode: ClientMode,
     cors_origins: Vec<String>,
     has_secret: bool,
+    disabled: bool,
+    expires_at: Option<i64>,
 }
 
 fn sanitize_client(c: &ClientRecord) -> SafeClientDto {
@@ -337,6 +339,8 @@ fn sanitize_client(c: &ClientRecord) -> SafeClientDto {
         mode: c.mode,
         cors_origins: c.cors_origins.clone(),
         has_secret: !c.secret_hash.is_empty(),
+        disabled: c.disabled,
+        expires_at: c.expires_at,
     }
 }
 
@@ -386,6 +390,48 @@ pub async fn create_client(
             "client": sanitize_client(&created.client),
             "client_secret": created.client_secret,
         })),
+    ))
+}
+
+pub async fn edit_client(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(policy): Json<trackdock_core::ClientPolicy>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = resolve_client_with_scope(&state, &headers, None, AccessScope::Root).await?;
+    if caller.id == id && (policy.disabled || policy.expires_at.is_some()) {
+        return Err(
+            TrackdockError::InvalidInput("cannot disable or expire the active key".into()).into(),
+        );
+    }
+    // Keep expiry representable by the dashboard's four-digit local date field.
+    if policy
+        .expires_at
+        .is_some_and(|ms| !(0..=253_402_214_399_999).contains(&ms))
+    {
+        return Err(TrackdockError::InvalidInput("invalid expiry timestamp".into()).into());
+    }
+    crate::security::validate_origins(&policy.cors_origins)?;
+    let client = state
+        .meta
+        .update_client(caller.project_id, id, policy)
+        .await?;
+    Ok(Json(json!(sanitize_client(&client))))
+}
+
+pub async fn rotate_client(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let caller = resolve_client_with_scope(&state, &headers, None, AccessScope::Root).await?;
+    if caller.id == id {
+        return Err(TrackdockError::InvalidInput("cannot rotate the active key".into()).into());
+    }
+    let rotated = state.meta.rotate_client(caller.project_id, id).await?;
+    Ok(Json(
+        json!({"client":sanitize_client(&rotated.client), "client_secret":rotated.client_secret}),
     ))
 }
 
@@ -1148,6 +1194,7 @@ pub struct IncomingReplaySegment {
 
 pub async fn ingest_replay(
     State(state): State<AppState>,
+    extensions: axum::http::Extensions,
     headers: HeaderMap,
     Query(query): Query<WebhookQueryParams>,
     Json(req): Json<IncomingReplaySegment>,
@@ -1156,14 +1203,14 @@ pub async fn ingest_replay(
     if req.session_id.trim().is_empty() {
         return Err(TrackdockError::InvalidInput("session_id is required".into()).into());
     }
-    let client =
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?;
-    let project = state.meta.get_project(client.project_id).await?;
-    enforce_cors_origin(
-        &headers,
-        &client.cors_origins,
-        project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
-    )?;
+    let client = resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?;
+    let Some(admission) =
+        crate::security::Admission::begin(&state, &headers, &extensions, &client).await?
+    else {
+        return Ok((StatusCode::ACCEPTED, Json(json!({"accepted":0}))));
+    };
+    admission.policy.page(None, None, &headers)?;
+    admission.events(1)?;
     let result = store_replay(&state, client.project_id, req, None).await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
 }

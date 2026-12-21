@@ -4,7 +4,8 @@ use std::time::Duration;
 use axum::http::{header, HeaderMap};
 use moka::future::Cache;
 use trackdock_core::{
-    ClientMode, ClientRecord, MetadataStore, OrgRole, TrackdockError, TrackdockResult,
+    ClientMode, ClientRecord, InstanceSettings, MetadataStore, OrgRole, TrackdockError,
+    TrackdockResult, UserRecord,
 };
 use trackdock_ingest::{verify_hmac_sha256_hex, verify_secret};
 use uuid::Uuid;
@@ -99,13 +100,56 @@ pub fn require_bearer_user_id(state: &AppState, headers: &HeaderMap) -> Result<U
         .ok_or_else(|| TrackdockError::Unauthorized("authentication required".into()).into())
 }
 
+/// Resolves the authenticated Bearer user from storage and enforces that the account is still active.
+pub async fn require_active_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<UserRecord, ApiError> {
+    let user_id = require_bearer_user_id(state, headers)?;
+    let user = state
+        .meta
+        .get_user(user_id)
+        .await?
+        .ok_or_else(|| TrackdockError::Unauthorized("authentication required".into()))?;
+    if user.disabled_at_ms.is_some() {
+        return Err(TrackdockError::Unauthorized("account is disabled".into()).into());
+    }
+    Ok(user)
+}
+
+/// Enforces that the caller is an active global Instance Administrator.
+pub async fn require_instance_admin(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<UserRecord, ApiError> {
+    let user = require_active_user(state, headers).await?;
+    if !user.is_instance_admin {
+        return Err(
+            TrackdockError::Unauthorized("instance admin privileges required".into()).into(),
+        );
+    }
+    Ok(user)
+}
+
+/// Loads effective runtime instance settings (DB overrides in `system_state`, falling back to env config).
+pub async fn effective_instance_settings(state: &AppState) -> Result<InstanceSettings, ApiError> {
+    Ok(state
+        .meta
+        .get_instance_settings(
+            state.config.allow_registration,
+            state.config.allow_invitation,
+        )
+        .await?)
+}
+
 pub async fn require_org_membership(
     state: &AppState,
     headers: &HeaderMap,
     org_id: Uuid,
     required: RequiredOrgRole,
 ) -> Result<(Uuid, OrgRole), ApiError> {
-    let user_id = require_bearer_user_id(state, headers)?;
+    let user = require_active_user(state, headers).await?;
+    let user_id = user.id;
     let role = state
         .meta
         .get_member_role(org_id, user_id)

@@ -473,11 +473,19 @@ pub struct ShareLinkRecord {
     pub created_at_ms: i64,
 }
 
+fn default_org_status() -> String {
+    "active".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserRecord {
     pub id: Uuid,
     pub email: String,
     pub name: String,
+    #[serde(default)]
+    pub is_instance_admin: bool,
+    #[serde(default)]
+    pub disabled_at_ms: Option<i64>,
     pub created_at_ms: i64,
 }
 
@@ -525,8 +533,62 @@ pub struct OrganizationRecord {
     pub name: String,
     pub slug: String,
     pub plan: String,
+    #[serde(default = "default_org_status")]
+    pub status: String,
+    #[serde(default)]
+    pub monthly_event_limit: Option<i64>,
+    #[serde(default)]
+    pub retention_days: Option<i32>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceSettings {
+    pub allow_registration: bool,
+    pub allow_invitation: bool,
+    pub allow_registration_overridden: bool,
+    pub allow_invitation_overridden: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminOrgUpdate {
+    pub name: Option<String>,
+    pub plan: Option<String>,
+    pub status: Option<String>,
+    /// `Some(None)` clears the limit (unlimited); `Some(Some(n))` sets a monthly cap; `None` leaves unchanged.
+    pub monthly_event_limit: Option<Option<i64>>,
+    /// `Some(None)` clears override; `Some(Some(n))` sets org-level retention cap; `None` leaves unchanged.
+    pub retention_days: Option<Option<i32>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminUserUpdate {
+    pub is_instance_admin: Option<bool>,
+    pub disabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminOrgSummary {
+    pub org: OrganizationRecord,
+    pub member_count: u64,
+    pub project_count: u64,
+    pub project_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUserOrgRef {
+    pub org_id: Uuid,
+    pub org_name: String,
+    pub org_slug: String,
+    pub role: OrgRole,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminUserSummary {
+    pub user: UserRecord,
+    pub org_count: u64,
+    pub orgs: Vec<AdminUserOrgRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

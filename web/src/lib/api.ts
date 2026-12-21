@@ -331,6 +331,9 @@ export interface OrganizationDto {
   name: string;
   slug: string;
   plan: string;
+  status?: 'active' | 'suspended' | string;
+  monthly_event_limit?: number | null;
+  retention_days?: number | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -376,7 +379,64 @@ export interface AuthUserDto {
   id: string;
   email: string;
   name: string;
+  is_instance_admin?: boolean;
+  disabled_at_ms?: number | null;
   created_at_ms: number;
+}
+
+export interface InstanceSettingsDto {
+  allow_registration: boolean;
+  allow_invitation: boolean;
+  allow_registration_overridden: boolean;
+  allow_invitation_overridden: boolean;
+}
+
+export interface AdminOrgSummaryDto {
+  org: OrganizationDto;
+  member_count: number;
+  project_count: number;
+  events_24h: number;
+  events_30d: number;
+}
+
+export interface AdminUserOrgRefDto {
+  org_id: string;
+  org_name: string;
+  org_slug: string;
+  role: OrgRole;
+}
+
+export interface AdminUserSummaryDto {
+  user: AuthUserDto;
+  org_count: number;
+  orgs: AdminUserOrgRefDto[];
+}
+
+export interface AdminOverviewDto {
+  version: string;
+  topology: {
+    tier: string;
+    meta: string;
+    events: string;
+    queue: string;
+    mode: string;
+    realtime: string;
+    cache: string;
+    storage: string;
+  };
+  settings: InstanceSettingsDto;
+  stats: {
+    total_orgs: number;
+    active_orgs: number;
+    suspended_orgs: number;
+    total_projects: number;
+    total_users: number;
+    disabled_users: number;
+    active_admins: number;
+    total_events_24h: number;
+    total_events_30d: number;
+  };
+  top_orgs: AdminOrgSummaryDto[];
 }
 
 export interface OAuthProviderDto {
@@ -1180,6 +1240,61 @@ export const trackdockApi = {
     }
     return { deletedProfiles, deletedEvents };
   },
+
+  // ---- Instance Admin Console (/v1/admin/*) ----
+  adminOverview: () => apiFetch<AdminOverviewDto>('/v1/admin/overview', ''),
+
+  adminListOrgs: () =>
+    apiFetch<{ orgs: AdminOrgSummaryDto[] }>('/v1/admin/orgs', ''),
+
+  adminUpdateOrg: (
+    orgId: string,
+    patch: {
+      name?: string;
+      plan?: string;
+      status?: 'active' | 'suspended';
+      monthly_event_limit?: number | null;
+      retention_days?: number | null;
+    },
+  ) =>
+    apiFetch<OrganizationDto>(`/v1/admin/orgs/${encodeURIComponent(orgId)}`, '', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  adminDeleteOrg: (orgId: string) =>
+    apiFetch<void>(`/v1/admin/orgs/${encodeURIComponent(orgId)}`, '', {
+      method: 'DELETE',
+    }),
+
+  adminListUsers: () =>
+    apiFetch<{ users: AdminUserSummaryDto[] }>('/v1/admin/users', ''),
+
+  adminUpdateUser: (
+    userId: string,
+    patch: { is_instance_admin?: boolean; disabled?: boolean },
+  ) =>
+    apiFetch<AuthUserDto>(`/v1/admin/users/${encodeURIComponent(userId)}`, '', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  adminDeleteUser: (userId: string) =>
+    apiFetch<void>(`/v1/admin/users/${encodeURIComponent(userId)}`, '', {
+      method: 'DELETE',
+    }),
+
+  adminGetSettings: () =>
+    apiFetch<InstanceSettingsDto>('/v1/admin/settings', ''),
+
+  adminUpdateSettings: (patch: {
+    allow_registration?: boolean;
+    allow_invitation?: boolean;
+  }) =>
+    apiFetch<InstanceSettingsDto>('/v1/admin/settings', '', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
 
   /** Ingests a synthetic LLM generation event (`$ai_generation`) for live AI Observability verification. */
   sendTestAiGeneration: (cid: string) =>

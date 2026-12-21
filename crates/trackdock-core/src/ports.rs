@@ -5,17 +5,17 @@ use futures_core::stream::BoxStream;
 use uuid::Uuid;
 
 use crate::{
-    AiCrawlerHit, AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord, AttributionContext,
-    BreakdownQuery,
-    BreakdownResult, ChartReportRecord, ClientMode, ClientRecord, CrawlerSummaryResult,
-    CreatedClient, DashboardRecord, DateRange, EnrichedEvent, EventListQuery, EventPage,
-    FunnelQuery, FunnelResult, LiveEventDto, LiveStatsResult, MaintenanceStats, MetricsQuery,
-    MetricsResult, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole,
-    OrganizationRecord, PagesQuery, PagesResult, ProfileListPage, ProfileListQuery, ProfileMutation,
-    ProfileTimelineQuery,
-    ProjectRecord, ProjectType, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
-    SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord,
-    TimelinePage, TrackdockResult, TrendQuery, TrendResult, UserRecord,
+    AdminOrgSummary, AdminOrgUpdate, AdminUserSummary, AdminUserUpdate, AiCrawlerHit,
+    AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord, AttributionContext,
+    BreakdownQuery, BreakdownResult, ChartReportRecord, ClientMode, ClientRecord,
+    CrawlerSummaryResult, CreatedClient, DashboardRecord, DateRange, EnrichedEvent, EventListQuery,
+    EventPage, FunnelQuery, FunnelResult, InstanceSettings, LiveEventDto, LiveStatsResult,
+    MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord, OrgMemberRecord,
+    OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult, ProfileListPage,
+    ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord, ProjectType,
+    ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult, SessionBreakdownQuery,
+    SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord, TimelinePage,
+    TrackdockResult, TrendQuery, TrendResult, UserRecord,
 };
 
 /// A numeric series or a non-currency dimension has no way to represent mixed units.
@@ -429,6 +429,34 @@ pub trait MetadataStore: Send + Sync {
     /// Returns `true` when this call claimed the invitation, `false` if already redeemed.
     async fn mark_org_invite_accepted(&self, invite_id: Uuid) -> TrackdockResult<bool>;
     async fn delete_org_invite(&self, org_id: Uuid, invite_id: Uuid) -> TrackdockResult<bool>;
+
+    // Instance Administration (Global Super-Admin Console & Runtime Settings)
+    async fn list_admin_org_summaries(&self) -> TrackdockResult<Vec<AdminOrgSummary>>;
+    async fn list_admin_user_summaries(&self) -> TrackdockResult<Vec<AdminUserSummary>>;
+    async fn admin_update_org(
+        &self,
+        org_id: Uuid,
+        patch: &AdminOrgUpdate,
+    ) -> TrackdockResult<Option<OrganizationRecord>>;
+    async fn admin_update_user(
+        &self,
+        user_id: Uuid,
+        actor_id: Uuid,
+        patch: &AdminUserUpdate,
+    ) -> TrackdockResult<Option<UserRecord>>;
+    async fn admin_delete_user(&self, user_id: Uuid, actor_id: Uuid) -> TrackdockResult<bool>;
+    async fn get_instance_settings(
+        &self,
+        default_allow_registration: bool,
+        default_allow_invitation: bool,
+    ) -> TrackdockResult<InstanceSettings>;
+    async fn update_instance_settings(
+        &self,
+        allow_registration: Option<bool>,
+        allow_invitation: Option<bool>,
+        default_allow_registration: bool,
+        default_allow_invitation: bool,
+    ) -> TrackdockResult<InstanceSettings>;
 
     /// Exports all metadata tables with exact UUIDs & hashes for lossless cross-engine migration.
     async fn export_metadata_snapshot(&self) -> TrackdockResult<serde_json::Value> {

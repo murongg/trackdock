@@ -3533,3 +3533,326 @@ async fn crawler_verification_requires_a_trusted_reporter_and_matching_bot() {
         assert_eq!(hits, count, "{summary}");
     }
 }
+
+#[tokio::test]
+async fn instance_admin_controls_all_orgs_users_and_live_settings() {
+    let (app, _cid, _dir) = setup_app().await;
+
+    // 1. Register first user (synthetic) -> automatically becomes Instance Admin
+    let reg1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "synth_admin@example.test",
+                        "name": "Synth Admin",
+                        "password": "synthetic-password-1",
+                        "org_name": "Alpha Org"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg1.status(), StatusCode::CREATED);
+    let reg1_body: Value =
+        serde_json::from_slice(&reg1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let admin_token = reg1_body["token"].as_str().unwrap().to_string();
+    let admin_id = reg1_body["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reg1_body["user"]["is_instance_admin"], true);
+
+    // 2. Register second user (synthetic) -> normal user, creates separate Beta Org
+    let reg2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "synth_tenant@example.test",
+                        "name": "Synth Tenant",
+                        "password": "synthetic-password-2",
+                        "org_name": "Beta Org"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg2.status(), StatusCode::CREATED);
+    let reg2_body: Value =
+        serde_json::from_slice(&reg2.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let tenant_token = reg2_body["token"].as_str().unwrap().to_string();
+    let tenant_id = reg2_body["user"]["id"].as_str().unwrap().to_string();
+    let beta_org_id = reg2_body["orgs"][0]["org"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(reg2_body["user"]["is_instance_admin"], false);
+
+    // 3. Non-admin is rejected from /v1/admin/*
+    let non_admin_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/admin/overview")
+                .header(header::AUTHORIZATION, format!("Bearer {tenant_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(non_admin_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Instance Admin sees BOTH Alpha Org and Beta Org in /v1/admin/overview & /v1/admin/orgs
+    let overview_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/admin/overview")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(overview_resp.status(), StatusCode::OK);
+    let overview: Value = serde_json::from_slice(
+        &overview_resp.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(overview["stats"]["total_orgs"], 2);
+    assert_eq!(overview["stats"]["total_users"], 2);
+    assert_eq!(overview["stats"]["active_admins"], 1);
+
+    // 5. Instance Admin updates Beta Org plan, quota, and suspends it
+    let patch_org = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/v1/admin/orgs/{beta_org_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "plan": "pro",
+                        "status": "suspended",
+                        "monthly_event_limit": 500000,
+                        "retention_days": 90
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_org.status(), StatusCode::OK);
+    let patched_org: Value =
+        serde_json::from_slice(&patch_org.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(patched_org["plan"], "pro");
+    assert_eq!(patched_org["status"], "suspended");
+    assert_eq!(patched_org["monthly_event_limit"], 500000);
+    assert_eq!(patched_org["retention_days"], 90);
+
+    // Suspended org blocks project creation by tenant
+    let blocked_proj = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/projects")
+                .header(header::AUTHORIZATION, format!("Bearer {tenant_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "org_id": beta_org_id,
+                        "name": "Blocked Project"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked_proj.status(), StatusCode::UNAUTHORIZED);
+
+    // Clearing monthly_event_limit with explicit null resets it to unlimited (null)
+    let clear_limit = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/v1/admin/orgs/{beta_org_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "status": "active",
+                        "monthly_event_limit": null
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(clear_limit.status(), StatusCode::OK);
+    let cleared: Value =
+        serde_json::from_slice(&clear_limit.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(cleared["status"], "active");
+    assert!(cleared["monthly_event_limit"].is_null());
+
+    // 6. Live instance settings toggle disables public registration immediately
+    let disable_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/v1/admin/settings")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "allow_registration": false })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disable_reg.status(), StatusCode::OK);
+
+    let reg3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "synth_blocked@example.test",
+                        "name": "Blocked User",
+                        "password": "synthetic-password-3"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reg3.status(), StatusCode::UNAUTHORIZED);
+
+    // 7. Self-demotion & self-disable are rejected (400)
+    let self_demote = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/v1/admin/users/{admin_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "is_instance_admin": false })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(self_demote.status(), StatusCode::BAD_REQUEST);
+
+    // 8. Disabling tenant immediately blocks login and invalidates bearer auth_status
+    let disable_tenant = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(format!("/v1/admin/users/{tenant_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "disabled": true })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disable_tenant.status(), StatusCode::OK);
+
+    let login_disabled = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "email": "synth_tenant@example.test",
+                        "password": "synthetic-password-2"
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_disabled.status(), StatusCode::UNAUTHORIZED);
+
+    let status_disabled = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/auth/status")
+                .header(header::AUTHORIZATION, format!("Bearer {tenant_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status_body: Value = serde_json::from_slice(
+        &status_disabled.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(status_body["authenticated"], false);
+
+    // 9. Admin can delete Beta Org and disabled tenant user
+    let del_org = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/v1/admin/orgs/{beta_org_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_org.status(), StatusCode::NO_CONTENT);
+
+    let del_user = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/v1/admin/users/{tenant_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_user.status(), StatusCode::NO_CONTENT);
+}

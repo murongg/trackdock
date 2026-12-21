@@ -3,6 +3,8 @@
 
 pub mod entities;
 
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use chrono::Utc;
 use sea_orm::sea_query::OnConflict;
@@ -13,10 +15,11 @@ use sea_orm::{
 };
 use serde_json::{json, Value};
 use trackdock_core::{
-    slugify, with_random_suffix, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
-    ClientMode, ClientRecord, CreatedClient, DashboardRecord, MetadataStore, OrgInviteRecord,
-    OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, ProjectRecord, ProjectType,
-    ShareLinkRecord, TrackdockError, TrackdockResult, UserRecord,
+    slugify, with_random_suffix, AdminOrgSummary, AdminOrgUpdate, AdminUserOrgRef,
+    AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
+    ClientMode, ClientRecord, CreatedClient, DashboardRecord, InstanceSettings, MetadataStore,
+    OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord,
+    ProjectRecord, ProjectType, ShareLinkRecord, TrackdockError, TrackdockResult, UserRecord,
 };
 use trackdock_ingest::hash_secret;
 use uuid::Uuid;
@@ -35,11 +38,23 @@ fn role_rank(role: OrgRole) -> u8 {
     }
 }
 
+fn to_user_record(u: users::Model) -> UserRecord {
+    UserRecord {
+        id: u.id,
+        email: u.email,
+        name: u.name,
+        is_instance_admin: u.is_instance_admin,
+        disabled_at_ms: u.disabled_at,
+        created_at_ms: u.created_at,
+    }
+}
+
 async fn insert_user(
     db: &impl sea_orm::ConnectionTrait,
     email: &str,
     name: &str,
     password_hash: &str,
+    is_instance_admin: bool,
 ) -> TrackdockResult<UserRecord> {
     let id = Uuid::now_v7();
     let now = Utc::now().timestamp_millis();
@@ -49,6 +64,8 @@ async fn insert_user(
         email: Set(normalized_email),
         name: Set(name.to_string()),
         password_hash: Set(password_hash.to_string()),
+        is_instance_admin: Set(is_instance_admin),
+        disabled_at: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
     }
@@ -63,12 +80,7 @@ async fn insert_user(
         }
     })?;
 
-    Ok(UserRecord {
-        id: inserted.id,
-        email: inserted.email,
-        name: inserted.name,
-        created_at_ms: inserted.created_at,
-    })
+    Ok(to_user_record(inserted))
 }
 
 async fn write_member(
@@ -283,6 +295,9 @@ fn to_org_record(m: organizations::Model) -> OrganizationRecord {
         name: m.name,
         slug: m.slug,
         plan: m.plan,
+        status: m.status,
+        monthly_event_limit: m.monthly_event_limit,
+        retention_days: m.retention_days,
         created_at_ms: m.created_at,
         updated_at_ms: m.updated_at,
     }
@@ -836,6 +851,9 @@ impl MetadataStore for SeaOrmMetadataStore {
                     name: Set("Default Org".to_string()),
                     slug: Set("default".to_string()),
                     plan: Set("self_hosted".to_string()),
+                    status: Set("active".to_string()),
+                    monthly_event_limit: Set(None),
+                    retention_days: Set(None),
                     created_at: Set(now),
                     updated_at: Set(now),
                 })
@@ -1316,7 +1334,8 @@ impl MetadataStore for SeaOrmMetadataStore {
                 "public registration is disabled".into(),
             ));
         }
-        let user = insert_user(&tx, email, name, password_hash).await?;
+        // First user registered on a fresh instance is atomically promoted to Instance Admin.
+        let user = insert_user(&tx, email, name, password_hash, first).await?;
         if let Some(inv) = invite {
             join_invite(&tx, inv, &user).await?;
         } else if first {
@@ -1371,7 +1390,7 @@ impl MetadataStore for SeaOrmMetadataStore {
         name: &str,
         password_hash: &str,
     ) -> TrackdockResult<UserRecord> {
-        insert_user(&self.write_db, email, name, password_hash).await
+        insert_user(&self.write_db, email, name, password_hash, false).await
     }
 
     async fn find_user_with_hash(
@@ -1385,15 +1404,8 @@ impl MetadataStore for SeaOrmMetadataStore {
             .await
             .map_err(map_db)?;
         Ok(row.map(|u| {
-            (
-                UserRecord {
-                    id: u.id,
-                    email: u.email,
-                    name: u.name,
-                    created_at_ms: u.created_at,
-                },
-                u.password_hash,
-            )
+            let pw = u.password_hash.clone();
+            (to_user_record(u), pw)
         }))
     }
 
@@ -1402,12 +1414,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             .one(&self.read_db)
             .await
             .map_err(map_db)?;
-        Ok(row.map(|u| UserRecord {
-            id: u.id,
-            email: u.email,
-            name: u.name,
-            created_at_ms: u.created_at,
-        }))
+        Ok(row.map(to_user_record))
     }
 
     async fn list_all_orgs(&self) -> TrackdockResult<Vec<OrganizationRecord>> {
@@ -1463,6 +1470,9 @@ impl MetadataStore for SeaOrmMetadataStore {
             name: Set(name.to_string()),
             slug: Set(slug),
             plan: Set("self_hosted".to_string()),
+            status: Set("active".to_string()),
+            monthly_event_limit: Set(None),
+            retention_days: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
         }
@@ -1716,6 +1726,317 @@ impl MetadataStore for SeaOrmMetadataStore {
             .await
             .map_err(map_db)?;
         Ok(res.rows_affected > 0)
+    }
+
+    async fn list_admin_org_summaries(&self) -> TrackdockResult<Vec<AdminOrgSummary>> {
+        let orgs = organizations::Entity::find()
+            .order_by_asc(organizations::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        let members = org_members::Entity::find()
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        let projs = projects::Entity::find()
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+
+        let mut member_counts: HashMap<Uuid, u64> = HashMap::new();
+        for m in members {
+            *member_counts.entry(m.org_id).or_insert(0) += 1;
+        }
+        let mut org_projects: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for p in projs {
+            org_projects.entry(p.org_id).or_default().push(p.id);
+        }
+
+        Ok(orgs
+            .into_iter()
+            .map(|o| {
+                let id = o.id;
+                let project_ids = org_projects.remove(&id).unwrap_or_default();
+                let project_count = project_ids.len() as u64;
+                let member_count = member_counts.get(&id).copied().unwrap_or(0);
+                AdminOrgSummary {
+                    org: to_org_record(o),
+                    member_count,
+                    project_count,
+                    project_ids,
+                }
+            })
+            .collect())
+    }
+
+    async fn list_admin_user_summaries(&self) -> TrackdockResult<Vec<AdminUserSummary>> {
+        let all_users = users::Entity::find()
+            .order_by_asc(users::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        let all_orgs = organizations::Entity::find()
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        let all_members = org_members::Entity::find()
+            .order_by_asc(org_members::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+
+        let org_map: HashMap<Uuid, (String, String)> = all_orgs
+            .into_iter()
+            .map(|o| (o.id, (o.name, o.slug)))
+            .collect();
+        let mut memberships: HashMap<Uuid, Vec<AdminUserOrgRef>> = HashMap::new();
+        for m in all_members {
+            if let Some((org_name, org_slug)) = org_map.get(&m.org_id) {
+                if let Ok(role) = parse_org_role(&m.role) {
+                    memberships.entry(m.user_id).or_default().push(AdminUserOrgRef {
+                        org_id: m.org_id,
+                        org_name: org_name.clone(),
+                        org_slug: org_slug.clone(),
+                        role,
+                    });
+                }
+            }
+        }
+
+        Ok(all_users
+            .into_iter()
+            .map(|u| {
+                let id = u.id;
+                let orgs = memberships.remove(&id).unwrap_or_default();
+                let org_count = orgs.len() as u64;
+                AdminUserSummary {
+                    user: to_user_record(u),
+                    org_count,
+                    orgs,
+                }
+            })
+            .collect())
+    }
+
+    async fn admin_update_org(
+        &self,
+        org_id: Uuid,
+        patch: &AdminOrgUpdate,
+    ) -> TrackdockResult<Option<OrganizationRecord>> {
+        let Some(existing) = organizations::Entity::find_by_id(org_id)
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: organizations::ActiveModel = existing.into();
+        if let Some(ref name) = patch.name {
+            active.name = Set(name.clone());
+        }
+        if let Some(ref plan) = patch.plan {
+            active.plan = Set(plan.clone());
+        }
+        if let Some(ref status) = patch.status {
+            active.status = Set(status.clone());
+        }
+        if let Some(limit) = patch.monthly_event_limit {
+            active.monthly_event_limit = Set(limit);
+        }
+        if let Some(retention) = patch.retention_days {
+            active.retention_days = Set(retention);
+        }
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_org_record(updated)))
+    }
+
+    async fn admin_update_user(
+        &self,
+        user_id: Uuid,
+        actor_id: Uuid,
+        patch: &AdminUserUpdate,
+    ) -> TrackdockResult<Option<UserRecord>> {
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        // Serialize instance-admin mutations so concurrent demotions/disables can never leave zero active admins.
+        initialize_state(&tx, "instance_admin_lock", "").await?;
+        system_state::Entity::update_many()
+            .col_expr(
+                system_state::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(Utc::now().timestamp_millis()),
+            )
+            .filter(system_state::Column::Key.eq("instance_admin_lock"))
+            .exec(&tx)
+            .await
+            .map_err(map_db)?;
+
+        let Some(existing) = users::Entity::find_by_id(user_id)
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+
+        let next_admin = patch.is_instance_admin.unwrap_or(existing.is_instance_admin);
+        let next_disabled = match patch.disabled {
+            Some(true) => Some(existing.disabled_at.unwrap_or_else(|| Utc::now().timestamp_millis())),
+            Some(false) => None,
+            None => existing.disabled_at,
+        };
+
+        if user_id == actor_id && next_disabled.is_some() {
+            return Err(TrackdockError::InvalidInput(
+                "cannot disable your own account".into(),
+            ));
+        }
+        if user_id == actor_id && !next_admin {
+            return Err(TrackdockError::InvalidInput(
+                "cannot revoke your own instance admin role".into(),
+            ));
+        }
+
+        let was_active_admin = existing.is_instance_admin && existing.disabled_at.is_none();
+        let will_be_active_admin = next_admin && next_disabled.is_none();
+        if was_active_admin && !will_be_active_admin {
+            let active_admins = users::Entity::find()
+                .filter(users::Column::IsInstanceAdmin.eq(true))
+                .filter(users::Column::DisabledAt.is_null())
+                .count(&tx)
+                .await
+                .map_err(map_db)?;
+            if active_admins <= 1 {
+                return Err(TrackdockError::InvalidInput(
+                    "cannot demote or disable the last active instance admin".into(),
+                ));
+            }
+        }
+
+        let mut active: users::ActiveModel = existing.into();
+        active.is_instance_admin = Set(next_admin);
+        active.disabled_at = Set(next_disabled);
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&tx).await.map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(Some(to_user_record(updated)))
+    }
+
+    async fn admin_delete_user(&self, user_id: Uuid, actor_id: Uuid) -> TrackdockResult<bool> {
+        if user_id == actor_id {
+            return Err(TrackdockError::InvalidInput(
+                "cannot delete your own account".into(),
+            ));
+        }
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        initialize_state(&tx, "instance_admin_lock", "").await?;
+        system_state::Entity::update_many()
+            .col_expr(
+                system_state::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(Utc::now().timestamp_millis()),
+            )
+            .filter(system_state::Column::Key.eq("instance_admin_lock"))
+            .exec(&tx)
+            .await
+            .map_err(map_db)?;
+
+        let Some(existing) = users::Entity::find_by_id(user_id)
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(false);
+        };
+        if existing.is_instance_admin && existing.disabled_at.is_none() {
+            let active_admins = users::Entity::find()
+                .filter(users::Column::IsInstanceAdmin.eq(true))
+                .filter(users::Column::DisabledAt.is_null())
+                .count(&tx)
+                .await
+                .map_err(map_db)?;
+            if active_admins <= 1 {
+                return Err(TrackdockError::InvalidInput(
+                    "cannot delete the last active instance admin".into(),
+                ));
+            }
+        }
+        let res = users::Entity::delete_by_id(user_id)
+            .exec(&tx)
+            .await
+            .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn get_instance_settings(
+        &self,
+        default_allow_registration: bool,
+        default_allow_invitation: bool,
+    ) -> TrackdockResult<InstanceSettings> {
+        let rows = system_state::Entity::find()
+            .filter(
+                system_state::Column::Key
+                    .is_in(["instance.allow_registration", "instance.allow_invitation"]),
+            )
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        let mut allow_reg_override = None;
+        let mut allow_inv_override = None;
+        for row in rows {
+            match row.key.as_str() {
+                "instance.allow_registration" => {
+                    allow_reg_override = Some(row.value.eq_ignore_ascii_case("true"));
+                }
+                "instance.allow_invitation" => {
+                    allow_inv_override = Some(row.value.eq_ignore_ascii_case("true"));
+                }
+                _ => {}
+            }
+        }
+        Ok(InstanceSettings {
+            allow_registration: allow_reg_override.unwrap_or(default_allow_registration),
+            allow_invitation: allow_inv_override.unwrap_or(default_allow_invitation),
+            allow_registration_overridden: allow_reg_override.is_some(),
+            allow_invitation_overridden: allow_inv_override.is_some(),
+        })
+    }
+
+    async fn update_instance_settings(
+        &self,
+        allow_registration: Option<bool>,
+        allow_invitation: Option<bool>,
+        default_allow_registration: bool,
+        default_allow_invitation: bool,
+    ) -> TrackdockResult<InstanceSettings> {
+        let now = Utc::now().timestamp_millis();
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        for (key, val) in [
+            ("instance.allow_registration", allow_registration),
+            ("instance.allow_invitation", allow_invitation),
+        ] {
+            if let Some(flag) = val {
+                let s = if flag { "true" } else { "false" }.to_string();
+                system_state::Entity::insert(system_state::ActiveModel {
+                    key: Set(key.to_string()),
+                    value: Set(s),
+                    updated_at: Set(now),
+                })
+                .on_conflict(
+                    OnConflict::column(system_state::Column::Key)
+                        .update_columns([
+                            system_state::Column::Value,
+                            system_state::Column::UpdatedAt,
+                        ])
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await
+                .map_err(map_db)?;
+            }
+        }
+        tx.commit().await.map_err(map_db)?;
+        self.get_instance_settings(default_allow_registration, default_allow_invitation)
+            .await
     }
 
     async fn export_metadata_snapshot(&self) -> TrackdockResult<Value> {
@@ -2390,6 +2711,63 @@ macro_rules! delegate_metadata_store {
                 invite_id: uuid::Uuid,
             ) -> trackdock_core::TrackdockResult<bool> {
                 self.$field.delete_org_invite(org_id, invite_id).await
+            }
+            async fn list_admin_org_summaries(
+                &self,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::AdminOrgSummary>> {
+                self.$field.list_admin_org_summaries().await
+            }
+            async fn list_admin_user_summaries(
+                &self,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::AdminUserSummary>> {
+                self.$field.list_admin_user_summaries().await
+            }
+            async fn admin_update_org(
+                &self,
+                org_id: uuid::Uuid,
+                patch: &trackdock_core::AdminOrgUpdate,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::OrganizationRecord>> {
+                self.$field.admin_update_org(org_id, patch).await
+            }
+            async fn admin_update_user(
+                &self,
+                user_id: uuid::Uuid,
+                actor_id: uuid::Uuid,
+                patch: &trackdock_core::AdminUserUpdate,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::UserRecord>> {
+                self.$field.admin_update_user(user_id, actor_id, patch).await
+            }
+            async fn admin_delete_user(
+                &self,
+                user_id: uuid::Uuid,
+                actor_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.admin_delete_user(user_id, actor_id).await
+            }
+            async fn get_instance_settings(
+                &self,
+                default_allow_registration: bool,
+                default_allow_invitation: bool,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::InstanceSettings> {
+                self.$field
+                    .get_instance_settings(default_allow_registration, default_allow_invitation)
+                    .await
+            }
+            async fn update_instance_settings(
+                &self,
+                allow_registration: Option<bool>,
+                allow_invitation: Option<bool>,
+                default_allow_registration: bool,
+                default_allow_invitation: bool,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::InstanceSettings> {
+                self.$field
+                    .update_instance_settings(
+                        allow_registration,
+                        allow_invitation,
+                        default_allow_registration,
+                        default_allow_invitation,
+                    )
+                    .await
             }
             async fn export_metadata_snapshot(
                 &self,

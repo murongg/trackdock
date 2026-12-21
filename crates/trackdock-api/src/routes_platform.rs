@@ -23,10 +23,10 @@ use trackdock_worker::{
 use uuid::Uuid;
 
 use crate::auth::{
-    extract_bearer_user_id, is_auth_enforced, issue_session_token, pick_preferred_client_id,
-    require_bearer_user_id, require_org_membership, resolve_admin_project,
-    resolve_client_with_scope, resolve_read_project, resolve_write_project, signing_secret,
-    AccessScope, RequiredOrgRole,
+    effective_instance_settings, extract_bearer_user_id, is_auth_enforced, issue_session_token,
+    pick_preferred_client_id, require_active_user, require_bearer_user_id, require_org_membership,
+    resolve_admin_project, resolve_client_with_scope, resolve_read_project, resolve_write_project,
+    signing_secret, AccessScope, RequiredOrgRole,
 };
 use crate::mcp::{decode_mcp_token, handle_mcp_jsonrpc_with_ctx, McpContext};
 use crate::{enforce_cors_origin, ApiError, AppState};
@@ -148,6 +148,14 @@ pub async fn create_project(
                     )
                 })?
         };
+        if state
+            .meta
+            .get_org(target_org_id)
+            .await?
+            .is_some_and(|o| o.status == "suspended")
+        {
+            return Err(TrackdockError::Unauthorized("organization is suspended".into()).into());
+        }
         state
             .meta
             .create_project_in_org(
@@ -162,6 +170,14 @@ pub async fn create_project(
     } else if is_auth_enforced(&state).await? {
         return Err(TrackdockError::Unauthorized("authentication required".into()).into());
     } else if let Some(oid) = req.org_id {
+        if state
+            .meta
+            .get_org(oid)
+            .await?
+            .is_some_and(|o| o.status == "suspended")
+        {
+            return Err(TrackdockError::Unauthorized("organization is suspended".into()).into());
+        }
         state
             .meta
             .create_project_in_org(
@@ -1202,9 +1218,14 @@ pub async fn auth_status(
 ) -> Result<Json<Value>, ApiError> {
     let _ = state.meta.ensure_default_project().await?;
     let count = state.meta.count_users().await?;
+    let settings = effective_instance_settings(&state).await?;
     let secret = signing_secret(&state);
     let user = if let Some(uid) = extract_bearer_user_id(&headers, &secret) {
-        state.meta.get_user(uid).await?
+        state
+            .meta
+            .get_user(uid)
+            .await?
+            .filter(|u| u.disabled_at_ms.is_none())
     } else {
         None
     };
@@ -1228,8 +1249,8 @@ pub async fn auth_status(
     Ok(Json(json!({
         "has_owner": count > 0,
         "require_auth": state.config.require_auth,
-        "allow_registration": state.config.allow_registration,
-        "allow_invitation": state.config.allow_invitation,
+        "allow_registration": settings.allow_registration,
+        "allow_invitation": settings.allow_invitation,
         "authenticated": user.is_some(),
         "user": user,
         "orgs": orgs,
@@ -1292,7 +1313,8 @@ pub async fn auth_register(
         None
     };
 
-    if existing_users > 0 && pending_invite.is_none() && !state.config.allow_registration {
+    let settings = effective_instance_settings(&state).await?;
+    if existing_users > 0 && pending_invite.is_none() && !settings.allow_registration {
         return Err(TrackdockError::Unauthorized(
             "public registration is disabled; an organization invite is required".into(),
         )
@@ -1314,7 +1336,7 @@ pub async fn auth_register(
             name,
             &pw_hash,
             pending_invite.as_ref(),
-            state.config.allow_registration,
+            settings.allow_registration,
             label,
         )
         .await?;
@@ -1364,6 +1386,9 @@ pub async fn auth_login(
     if !valid {
         return Err(TrackdockError::Unauthorized("invalid email or password".into()).into());
     }
+    if user.disabled_at_ms.is_some() {
+        return Err(TrackdockError::Unauthorized("account is disabled".into()).into());
+    }
     let orgs = state.meta.list_user_orgs(user.id).await?;
     let token = issue_session_token(user.id, 7 * 86_400_000, &signing_secret(&state));
     Ok(Json(json!({ "user": user, "token": token, "orgs": orgs })))
@@ -1409,7 +1434,8 @@ pub async fn create_org(
     headers: HeaderMap,
     Json(req): Json<CreateOrgRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let user_id = require_bearer_user_id(&state, &headers)?;
+    let user = require_active_user(&state, &headers).await?;
+    let user_id = user.id;
     let name = req.name.trim();
     if name.is_empty() || name.len() > 100 {
         return Err(TrackdockError::InvalidInput(
@@ -1619,7 +1645,8 @@ pub async fn create_org_invite(
     Path(org_id): Path<Uuid>,
     Json(req): Json<CreateOrgInviteRequest>,
 ) -> Result<(StatusCode, Json<OrgInviteRecord>), ApiError> {
-    if !state.config.allow_invitation {
+    let settings = effective_instance_settings(&state).await?;
+    if !settings.allow_invitation {
         return Err(TrackdockError::Unauthorized(
             "organization invitations are disabled by server configuration".into(),
         )
@@ -1627,6 +1654,14 @@ pub async fn create_org_invite(
     }
     let (actor_id, actor_role) =
         require_org_membership(&state, &headers, org_id, RequiredOrgRole::Admin).await?;
+    if state
+        .meta
+        .get_org(org_id)
+        .await?
+        .is_some_and(|o| o.status == "suspended")
+    {
+        return Err(TrackdockError::Unauthorized("organization is suspended".into()).into());
+    }
     if req.role == OrgRole::Owner && actor_role != OrgRole::Owner {
         return Err(TrackdockError::Unauthorized(
             "only an organization owner can invite another owner".into(),

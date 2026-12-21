@@ -617,6 +617,9 @@ async fn resolve_or_provision_user(
         .await
         .map_err(|_| "internal_error")?
     {
+        if existing_user.disabled_at_ms.is_some() {
+            return Err("account_disabled");
+        }
         let joined_org_id = if let Some(ref inv) = pending_invite {
             state
                 .meta
@@ -630,12 +633,15 @@ async fn resolve_or_provision_user(
         return Ok((existing_user.id, joined_org_id));
     }
 
+    let settings = crate::auth::effective_instance_settings(state)
+        .await
+        .map_err(|_| "internal_error")?;
     let existing_users = state
         .meta
         .count_users()
         .await
         .map_err(|_| "internal_error")?;
-    if existing_users > 0 && pending_invite.is_none() && !state.config.allow_registration {
+    if existing_users > 0 && pending_invite.is_none() && !settings.allow_registration {
         return Err("registration_disabled");
     }
 
@@ -648,7 +654,7 @@ async fn resolve_or_provision_user(
             &identity.name,
             &disabled_pw_hash,
             pending_invite.as_ref(),
-            state.config.allow_registration,
+            settings.allow_registration,
             None,
         )
         .await

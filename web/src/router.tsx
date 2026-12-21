@@ -137,6 +137,9 @@ const PagesPage = lazy(() =>
 const AlertsPage = lazy(() =>
   import('@/pages/platform-pages').then((m) => ({ default: m.AlertsPage })),
 );
+const AdminPage = lazy(() =>
+  import('@/pages/admin-page').then((m) => ({ default: m.AdminPage })),
+);
 const SettingsPage = lazy(() =>
   import('@/pages/platform-pages').then((m) => ({ default: m.SettingsPage })),
 );
@@ -370,6 +373,59 @@ const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
   component: IndexRedirectPage,
+});
+
+function AdminRoutePage() {
+  const t = useT();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: auth, isLoading, refetch } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => trackdockApi.authStatus(),
+  });
+
+  useEffect(() => {
+    if (isLoading || !auth) return;
+    if (!auth.authenticated || !auth.user) {
+      void navigate({ to: '/login', replace: true });
+      return;
+    }
+    if (!auth.user.is_instance_admin) {
+      void navigate({ to: '/', replace: true });
+    }
+  }, [auth, isLoading, navigate]);
+
+  if (isLoading || !auth?.authenticated || !auth.user?.is_instance_admin) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+        {t('common.loadingWorkspace')}
+      </div>
+    );
+  }
+
+  return (
+    <Suspense fallback={<RouteChunkFallback />}>
+      <AdminPage
+        currentUser={auth.user}
+        onBackToWorkspace={() => void navigate({ to: '/' })}
+        onSignOut={() => {
+          setStoredAuthToken(null);
+          qc.clear();
+          void navigate({ to: '/login', replace: true });
+        }}
+        onAuthChanged={async () => {
+          await refetch();
+          await qc.invalidateQueries({ queryKey: ['auth-status'] });
+        }}
+      />
+    </Suspense>
+  );
+}
+
+const adminRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/admin',
+  component: AdminRoutePage,
 });
 
 // ---------------------------------------------------------------------------
@@ -1130,6 +1186,17 @@ function OrgLayoutShell() {
 
             <AnimatedSidebarFooter>
               <div className="space-y-2 border-t border-border/70 px-1 pt-2">
+                {authStatus?.authenticated && authStatus.user?.is_instance_admin && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 w-full justify-start gap-1.5 border-emerald-500/30 bg-emerald-500/10 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400"
+                    onClick={() => void navigate({ to: '/admin' })}
+                  >
+                    <ShieldCheck className="size-3.5 shrink-0" />
+                    <span className="truncate">{t('nav.instanceAdmin')}</span>
+                  </Button>
+                )}
                 {authStatus?.authenticated && authStatus.user ? (
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
@@ -1986,6 +2053,7 @@ const projectSettingsRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
+  adminRoute,
   loginRoute,
   inviteRoute,
   shareRoute,

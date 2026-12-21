@@ -4,6 +4,7 @@ pub mod mcp;
 mod oauth;
 mod openpanel;
 pub mod realtime;
+mod routes_admin;
 mod routes_platform;
 
 use std::convert::Infallible;
@@ -116,6 +117,22 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/invites/{token}/accept",
             post(routes_platform::accept_org_invite),
+        )
+        // Instance Admin Console (Global Super-Admin)
+        .route("/v1/admin/overview", get(routes_admin::admin_overview))
+        .route("/v1/admin/orgs", get(routes_admin::admin_list_orgs))
+        .route(
+            "/v1/admin/orgs/{org_id}",
+            patch(routes_admin::admin_update_org).delete(routes_admin::admin_delete_org),
+        )
+        .route("/v1/admin/users", get(routes_admin::admin_list_users))
+        .route(
+            "/v1/admin/users/{user_id}",
+            patch(routes_admin::admin_update_user).delete(routes_admin::admin_delete_user),
+        )
+        .route(
+            "/v1/admin/settings",
+            get(routes_admin::admin_get_settings).patch(routes_admin::admin_update_settings),
         )
         // Projects & Clients (API Keys)
         .route(
@@ -310,11 +327,12 @@ async fn bootstrap(
 
     if is_auth_enforced(&state).await? {
         let has_owner = state.meta.count_users().await? > 0;
+        let settings = crate::auth::effective_instance_settings(&state).await?;
         return Ok(Json(json!({
             "auth_required": true,
             "has_owner": has_owner,
-            "allow_registration": state.config.allow_registration,
-            "allow_invitation": state.config.allow_invitation,
+            "allow_registration": settings.allow_registration,
+            "allow_invitation": settings.allow_invitation,
             "default_client_id": null,
             "project_id": null,
         })));

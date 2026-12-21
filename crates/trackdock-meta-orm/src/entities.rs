@@ -46,6 +46,10 @@ pub mod analytics_groups {
 pub mod organizations {
     use sea_orm::entity::prelude::*;
 
+    fn default_status() -> String {
+        "active".to_string()
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, serde::Serialize, serde::Deserialize)]
     #[sea_orm(table_name = "organizations")]
     pub struct Model {
@@ -54,6 +58,12 @@ pub mod organizations {
         pub name: String,
         pub slug: String,
         pub plan: String,
+        #[serde(default = "default_status")]
+        pub status: String,
+        #[serde(default)]
+        pub monthly_event_limit: Option<i64>,
+        #[serde(default)]
+        pub retention_days: Option<i32>,
         pub created_at: i64,
         pub updated_at: i64,
     }
@@ -94,6 +104,10 @@ pub mod users {
         pub email: String,
         pub name: String,
         pub password_hash: String,
+        #[serde(default)]
+        pub is_instance_admin: bool,
+        #[serde(default)]
+        pub disabled_at: Option<i64>,
         pub created_at: i64,
         pub updated_at: i64,
     }

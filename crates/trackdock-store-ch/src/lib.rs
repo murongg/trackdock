@@ -470,12 +470,17 @@ impl ClickHouseStore {
             avg_dur: Value,
             bounced: Value,
         }
+        // OpenPanel-aligned session metrics: exclude 0ms bounces from avg duration, and classify
+        // pageview sessions as bounced when pageview_count <= 1 (falling back to event_count <= 1
+        // only for custom-event-only sessions with 0 pageviews).
+        const BOUNCE_COND: &str =
+            "((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))";
         let sess_sql = if filters.is_empty() {
             format!(
                 "SELECT \
                     count() AS sess_cnt, \
-                    if(isNaN(avg(duration_ms)), 0.0, avg(duration_ms)) AS avg_dur, \
-                    countIf(event_count <= 1) AS bounced \
+                    ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0) AS avg_dur, \
+                    countIf({BOUNCE_COND}) AS bounced \
                  FROM sessions FINAL \
                  WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {}",
                 range.start_ms, range.end_ms
@@ -484,15 +489,16 @@ impl ClickHouseStore {
             format!(
                 "SELECT \
                     count() AS sess_cnt, \
-                    if(isNaN(avg(duration_ms)), 0.0, avg(duration_ms)) AS avg_dur, \
-                    countIf(event_count <= 1) AS bounced \
+                    ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0) AS avg_dur, \
+                    countIf({BOUNCE_COND}) AS bounced \
                  FROM sessions FINAL \
-                 WHERE project_id = toUUID({pid}) AND session_id IN ( \
+                 WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
+                   AND session_id IN ( \
                      SELECT DISTINCT session_id FROM {events_src} \
                      WHERE project_id = toUUID({pid}) AND created_at >= {} AND created_at < {} \
                        AND session_id != ''{filter_sql} \
                  )",
-                range.start_ms, range.end_ms
+                range.start_ms, range.end_ms, range.start_ms, range.end_ms
             )
         };
 
@@ -1536,7 +1542,7 @@ impl EventStore for ClickHouseStore {
         let curr_sql = format!(
             "SELECT if(path = '', '/', path) AS p, \
                     toUInt64(count()) AS views, \
-                    toUInt64(uniqExact(session_id)) AS sessions, \
+                    toUInt64(uniqExactIf(session_id, session_id != '')) AS sessions, \
                     argMaxIf({eff_title}, created_at, {eff_title} != '') AS title \
              FROM {events_src} \
              WHERE project_id = toUUID({pid}) AND name = 'screen_view' \
@@ -1547,7 +1553,7 @@ impl EventStore for ClickHouseStore {
             q.range.start_ms, q.range.end_ms
         );
         let prev_sql = format!(
-            "SELECT if(path = '', '/', path) AS p, toUInt64(uniqExact(session_id)) AS sessions \
+            "SELECT if(path = '', '/', path) AS p, toUInt64(uniqExactIf(session_id, session_id != '')) AS sessions \
              FROM {events_src} \
              WHERE project_id = toUUID({pid}) AND name = 'screen_view' \
                AND created_at >= {prev_start} AND created_at < {prev_end} \
@@ -1556,8 +1562,8 @@ impl EventStore for ClickHouseStore {
         let entry_sql = format!(
             "SELECT if(entry_path = '', '/', entry_path) AS p, \
                     toUInt64(count()) AS entries, \
-                    toUInt64(countIf(event_count <= 1)) AS bounces, \
-                    toFloat64(if(count() > 0, avg(duration_ms), 0)) AS avg_dur \
+                    toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
+                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0)) AS avg_dur \
              FROM sessions FINAL \
              WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
              GROUP BY p",
@@ -1671,10 +1677,26 @@ impl EventStore for ClickHouseStore {
             SessionDimension::Os => "os",
         };
         let limit = q.limit.clamp(1, 200);
+        let mut params = ChParams::new();
+        let filter_clause = if q.filters.is_empty() {
+            String::new()
+        } else {
+            let events_src = self.events_from();
+            let filter_sql =
+                compile_filters_param_mode(&q.filters, &mut params, self.native_json)?;
+            format!(
+                " AND session_id IN ( \
+                    SELECT DISTINCT session_id FROM {events_src} \
+                    WHERE project_id = toUUID({pid}) AND created_at >= {} AND created_at < {} \
+                      AND session_id != ''{filter_sql} \
+                 )",
+                q.range.start_ms, q.range.end_ms
+            )
+        };
         let sql = format!(
             "SELECT if({col} = '', '(none)', {col}) AS k, toFloat64(count()) AS val \
              FROM sessions FINAL \
-             WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
+             WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {}{filter_clause} \
              GROUP BY k ORDER BY val DESC LIMIT {limit}",
             q.range.start_ms, q.range.end_ms
         );
@@ -1683,7 +1705,7 @@ impl EventStore for ClickHouseStore {
             k: String,
             val: Value,
         }
-        let rows = self.query_json::<BRow>(&sql).await?;
+        let rows = self.query_json_params::<BRow>(&sql, &params).await?;
         Ok(BreakdownResult {
             rows: rows
                 .into_iter()
@@ -1708,9 +1730,13 @@ impl EventStore for ClickHouseStore {
         );
         if let Some(bounce) = q.bounce {
             if bounce {
-                where_sql.push_str(" AND event_count <= 1");
+                where_sql.push_str(
+                    " AND ((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))",
+                );
             } else {
-                where_sql.push_str(" AND event_count > 1");
+                where_sql.push_str(
+                    " AND ((pageview_count > 1) OR (pageview_count = 0 AND event_count > 1))",
+                );
             }
         }
         if let Some(c) = q.country.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1788,6 +1814,7 @@ impl EventStore for ClickHouseStore {
             .into_iter()
             .map(|r| {
                 let event_count = val_u64(&r.event_count) as u32;
+                let pageview_count = val_u64(&r.pageview_count) as u32;
                 SessionListRow {
                     session_id: r.session_id,
                     profile_id: r.profile_id,
@@ -1796,8 +1823,8 @@ impl EventStore for ClickHouseStore {
                     ended_at_ms: val_i64(&r.ended_at),
                     duration_ms: val_u64(&r.duration_ms),
                     event_count,
-                    pageview_count: val_u64(&r.pageview_count) as u32,
-                    is_bounce: event_count <= 1,
+                    pageview_count,
+                    is_bounce: trackdock_core::is_bounced_session(pageview_count, event_count),
                     entry_path: r.entry_path,
                     exit_path: r.exit_path,
                     referrer: r.referrer,

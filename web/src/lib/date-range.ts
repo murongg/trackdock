@@ -492,3 +492,44 @@ export function formatSpanBadge(startMs: number, endMs: number): string {
   const days = Math.round(span / DAY_MS);
   return `${days}d`;
 }
+
+/**
+ * Aligns a map of civil `YYYY-MM-DD -> count` totals onto HeatCalendar's Monday-anchored
+ * `[week][weekday]` grid ending on `endIsoDate`, so Mon–Sat end dates never clip or shift
+ * recent activity and `maxCount` always matches the normalized visible cells.
+ */
+export function buildHeatCalendarMatrix(
+  dateTotals: ReadonlyMap<string, number>,
+  endIsoDate: string,
+  weeks: number,
+): { values: number[][]; maxCount: number } {
+  const safeWeeks = Math.max(1, Math.floor(weeks));
+  const endUtc = Date.parse(`${endIsoDate}T00:00:00Z`);
+  if (!Number.isFinite(endUtc)) {
+    return {
+      values: Array.from({ length: safeWeeks }, () => Array(7).fill(0)),
+      maxCount: 1,
+    };
+  }
+  const endWeekday = (new Date(endUtc).getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
+  const startUtc = endUtc - (endWeekday + (safeWeeks - 1) * 7) * DAY_MS;
+
+  const raw: number[][] = Array.from({ length: safeWeeks }, (_, w) =>
+    Array.from({ length: 7 }, (_, d) => {
+      const cellUtc = startUtc + (w * 7 + d) * DAY_MS;
+      if (cellUtc > endUtc) return 0;
+      const iso = new Date(cellUtc).toISOString().slice(0, 10);
+      return Math.max(0, dateTotals.get(iso) ?? 0);
+    }),
+  );
+
+  let maxCount = 1;
+  for (const col of raw) {
+    for (const v of col) {
+      if (v > maxCount) maxCount = v;
+    }
+  }
+  const roundedMax = Math.max(1, Math.round(maxCount));
+  const values = raw.map((col) => col.map((v) => Math.min(1, v / roundedMax)));
+  return { values, maxCount: roundedMax };
+}

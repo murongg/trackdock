@@ -226,8 +226,8 @@ impl SqliteStore {
         let mut sess_qb = QueryBuilder::<Sqlite>::new(
             "SELECT \
                 COUNT(*) AS sess_cnt, \
-                COALESCE(AVG(duration_ms), 0.0) AS avg_dur, \
-                COALESCE(SUM(CASE WHEN event_count <= 1 THEN 1 ELSE 0 END), 0) AS bounced \
+                COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0.0) AS avg_dur, \
+                COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0) AS bounced \
              FROM sessions WHERE project_id = ",
         );
         sess_qb.push_bind(&pid);
@@ -469,8 +469,16 @@ impl EventStore for SqliteStore {
                     duration_ms = MAX(sessions.ended_at, excluded.ended_at) - MIN(sessions.started_at, excluded.started_at), \
                     event_count = MAX(sessions.event_count, excluded.event_count), \
                     pageview_count = MAX(sessions.pageview_count, excluded.pageview_count), \
-                    exit_path = excluded.exit_path, \
-                    updated_at = excluded.updated_at",
+                    entry_path = CASE \
+                        WHEN excluded.started_at < sessions.started_at AND excluded.entry_path != '' THEN excluded.entry_path \
+                        WHEN sessions.entry_path = '' THEN excluded.entry_path \
+                        ELSE sessions.entry_path \
+                    END, \
+                    exit_path = CASE \
+                        WHEN excluded.ended_at >= sessions.ended_at AND excluded.exit_path != '' THEN excluded.exit_path \
+                        ELSE sessions.exit_path \
+                    END, \
+                    updated_at = MAX(sessions.updated_at, excluded.updated_at)",
             )
             .bind(s.project_id.to_string())
             .bind(&s.session_id)
@@ -1957,7 +1965,7 @@ impl EventStore for SqliteStore {
         let curr_rows = sqlx::query(
             "SELECT COALESCE(NULLIF(path, ''), '/') AS p, \
                     COUNT(*) AS views, \
-                    COUNT(DISTINCT session_id) AS sessions, \
+                    COUNT(DISTINCT NULLIF(session_id, '')) AS sessions, \
                     MAX(COALESCE(NULLIF(json_extract(properties, '$.title'), ''), NULLIF(json_extract(properties, '$.__title'), ''))) AS title \
              FROM events \
              WHERE project_id = ?1 AND name = 'screen_view' AND created_at >= ?2 AND created_at < ?3 \
@@ -1974,7 +1982,7 @@ impl EventStore for SqliteStore {
         .map_err(map_sqlx)?;
 
         let prev_rows = sqlx::query(
-            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, COUNT(DISTINCT session_id) AS sessions \
+            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, COUNT(DISTINCT NULLIF(session_id, '')) AS sessions \
              FROM events \
              WHERE project_id = ?1 AND name = 'screen_view' AND created_at >= ?2 AND created_at < ?3 \
              GROUP BY p",
@@ -1989,8 +1997,8 @@ impl EventStore for SqliteStore {
         let entry_rows = sqlx::query(
             "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, \
                     COUNT(*) AS entries, \
-                    SUM(CASE WHEN event_count <= 1 THEN 1 ELSE 0 END) AS bounces, \
-                    COALESCE(AVG(duration_ms), 0.0) AS avg_dur \
+                    SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END) AS bounces, \
+                    COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0.0) AS avg_dur \
              FROM sessions \
              WHERE project_id = ?1 AND started_at >= ?2 AND started_at < ?3 \
              GROUP BY p",
@@ -2091,20 +2099,30 @@ impl EventStore for SqliteStore {
             SessionDimension::Browser => "browser",
             SessionDimension::Os => "os",
         };
-        let sql = format!(
-            "SELECT COALESCE(NULLIF({col}, ''), '(direct)') AS k, CAST(COUNT(*) AS REAL) AS v \
-             FROM sessions \
-             WHERE project_id = ?1 AND started_at >= ?2 AND started_at < ?3 \
-             GROUP BY k ORDER BY v DESC LIMIT ?4"
-        );
-        let rows = sqlx::query(&sql)
-            .bind(q.project_id.to_string())
-            .bind(q.range.start_ms)
-            .bind(q.range.end_ms)
-            .bind(q.limit.clamp(1, 200) as i64)
-            .fetch_all(&self.read_pool)
-            .await
-            .map_err(map_sqlx)?;
+        let pid = q.project_id.to_string();
+        let mut qb = QueryBuilder::<Sqlite>::new(format!(
+            "SELECT COALESCE(NULLIF({col}, ''), '(none)') AS k, CAST(COUNT(*) AS REAL) AS v \
+             FROM sessions WHERE project_id = "
+        ));
+        qb.push_bind(pid.clone())
+            .push(" AND started_at >= ")
+            .push_bind(q.range.start_ms)
+            .push(" AND started_at < ")
+            .push_bind(q.range.end_ms);
+        if !q.filters.is_empty() {
+            qb.push(" AND session_id IN (SELECT DISTINCT session_id FROM events WHERE project_id = ")
+                .push_bind(pid)
+                .push(" AND created_at >= ")
+                .push_bind(q.range.start_ms)
+                .push(" AND created_at < ")
+                .push_bind(q.range.end_ms)
+                .push(" AND session_id != ''");
+            push_filters(&mut qb, &q.filters)?;
+            qb.push(")");
+        }
+        qb.push(" GROUP BY k ORDER BY v DESC LIMIT ")
+            .push_bind(q.limit.clamp(1, 200) as i64);
+        let rows = qb.build().fetch_all(&self.read_pool).await.map_err(map_sqlx)?;
 
         Ok(BreakdownResult {
             rows: rows
@@ -2132,9 +2150,9 @@ impl EventStore for SqliteStore {
                 .push_bind(q.range.end_ms);
             if let Some(bounce) = q.bounce {
                 if bounce {
-                    qb.push(" AND event_count <= 1");
+                    qb.push(" AND ((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))");
                 } else {
-                    qb.push(" AND event_count > 1");
+                    qb.push(" AND ((pageview_count > 1) OR (pageview_count = 0 AND event_count > 1))");
                 }
             }
             if let Some(c) = q.country.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -2206,6 +2224,7 @@ impl EventStore for SqliteStore {
             .into_iter()
             .map(|r| {
                 let event_count = r.get::<i64, _>("event_count").max(0) as u32;
+                let pageview_count = r.get::<i64, _>("pageview_count").max(0) as u32;
                 SessionListRow {
                     session_id: r.get("session_id"),
                     profile_id: r.get("profile_id"),
@@ -2214,8 +2233,8 @@ impl EventStore for SqliteStore {
                     ended_at_ms: r.get("ended_at"),
                     duration_ms: r.get::<i64, _>("duration_ms").max(0) as u64,
                     event_count,
-                    pageview_count: r.get::<i64, _>("pageview_count").max(0) as u32,
-                    is_bounce: event_count <= 1,
+                    pageview_count,
+                    is_bounce: trackdock_core::is_bounced_session(pageview_count, event_count),
                     entry_path: r.get("entry_path"),
                     exit_path: r.get("exit_path"),
                     referrer: r.get("referrer"),

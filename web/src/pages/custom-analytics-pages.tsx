@@ -595,17 +595,28 @@ function LiveChartRenderer({
     );
   }
 
+  const roundMetricValue = (v: number): number => {
+    if (!Number.isFinite(v)) return 0;
+    if (Number.isInteger(v)) return v;
+    return Math.abs(v) < 1 ? Number(v.toFixed(4)) : Number(v.toFixed(2));
+  };
+  const formatMetricValue = (v: number): string =>
+    roundMetricValue(v).toLocaleString(undefined, { maximumFractionDigits: 4 });
+
   if (spec.chartType === 'metric') {
     const primary = spec.series[0];
     const needsNumericAgg =
       primary && (primary.agg === 'sum' || primary.agg === 'avg' || primary.agg === 'p95');
     if (needsNumericAgg) {
       const numVal = scalarMetric ?? 0;
-      const isMoney = primary.numericField === 'revenue' || primary.event === '$revenue';
+      const isMoney =
+        primary.numericField === 'revenue' || (!primary.numericField && primary.event === '$revenue');
+      const rounded = roundMetricValue(numVal);
+      const decimals = Number.isInteger(rounded) ? 0 : Math.abs(rounded) < 1 ? 4 : 2;
       return (
         <div className="flex flex-col items-start justify-center gap-2 py-6">
           <div className="font-mono text-4xl font-semibold tracking-tight tabular-nums">
-            <NumberTicker value={Math.round(numVal * 10) / 10} prefix={isMoney ? '$' : ''} />
+            <NumberTicker value={rounded} decimals={decimals} prefix={isMoney ? '$' : ''} />
           </div>
           <div className="font-mono text-xs text-muted-foreground">
             {primary.agg.toUpperCase()}({primary.numericField ?? 'revenue'})
@@ -622,9 +633,7 @@ function LiveChartRenderer({
             ? metric && metric.unique_visitors > 0
               ? Number((metric.total_events / metric.unique_visitors).toFixed(2))
               : 0
-            : primary?.event === '$revenue'
-              ? Math.round(metric?.total_revenue ?? 0)
-              : metric?.total_events ?? 0;
+            : metric?.total_events ?? 0;
     const prevValue =
       primary?.agg === 'unique_users'
         ? metric?.previous?.unique_visitors
@@ -634,15 +643,14 @@ function LiveChartRenderer({
             ? metric?.previous && metric.previous.unique_visitors > 0
               ? metric.previous.total_events / metric.previous.unique_visitors
               : undefined
-            : primary?.event === '$revenue'
-              ? metric?.previous?.total_revenue
-              : metric?.previous?.total_events;
+            : metric?.previous?.total_events;
     const delta =
       prevValue && prevValue > 0 ? (((value - prevValue) / prevValue) * 100).toFixed(1) : null;
+    const decimals = primary?.agg === 'events_per_user' ? 2 : 0;
     return (
       <div className="flex flex-col items-start justify-center gap-2 py-6">
         <div className="font-mono text-4xl font-semibold tracking-tight tabular-nums">
-          <NumberTicker value={value} prefix={primary?.event === '$revenue' ? '$' : ''} />
+          <NumberTicker value={value} decimals={decimals} />
         </div>
         <div className="font-mono text-xs text-muted-foreground">
           {delta !== null
@@ -689,12 +697,12 @@ function LiveChartRenderer({
             id: 'val',
             name: spec.series[0]?.event ?? 'Value',
             color: '#3b82f6',
-            values: breakdown.map((r) => Math.round(r.value)),
+            values: breakdown.map((r) => roundMetricValue(r.value)),
           },
         ]}
         categories={breakdown.map((r) => r.key)}
         label={spec.title}
-        formatValue={(v) => Math.round(v).toLocaleString()}
+        formatValue={formatMetricValue}
       />
     );
   }
@@ -708,7 +716,7 @@ function LiveChartRenderer({
         header: 'Value',
         align: 'right',
         sortable: true,
-        cell: (r) => <span className="font-mono text-xs tabular-nums">{Math.round(r.value).toLocaleString()}</span>,
+        cell: (r) => <span className="font-mono text-xs tabular-nums">{formatMetricValue(r.value)}</span>,
       },
       {
         key: 'share',
@@ -743,9 +751,9 @@ function LiveChartRenderer({
     const values = s.points.map((p) => {
       if (spec.cumulative) {
         running += p.value;
-        return Math.round(running);
+        return roundMetricValue(running);
       }
-      return Math.round(p.value);
+      return roundMetricValue(p.value);
     });
     const matched = spec.series.find((item) => item.id === s.id);
     const label = s.breakdown_value
@@ -766,7 +774,7 @@ function LiveChartRenderer({
       variant={spec.chartType === 'area' || spec.chartType === 'composition' ? 'area' : 'line'}
       curve="monotone"
       label={spec.title}
-      formatValue={(v) => Math.round(v).toLocaleString()}
+      formatValue={formatMetricValue}
     />
   );
 }

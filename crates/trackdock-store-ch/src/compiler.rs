@@ -8,7 +8,7 @@ pub fn ch_column_name(col: StandardColumn) -> &'static str {
         StandardColumn::Name => "name",
         StandardColumn::Source => "source",
         StandardColumn::ProfileId => "profile_id",
-        StandardColumn::DeviceId => "device_id",
+        StandardColumn::DeviceId => "events.device_id",
         StandardColumn::SessionId => "session_id",
         StandardColumn::Path => "path",
         StandardColumn::Origin => "origin",
@@ -117,12 +117,19 @@ pub fn field_num_expr(field: &FieldRef) -> TrackdockResult<String> {
 pub fn field_num_expr_mode(field: &FieldRef, native_json: bool) -> TrackdockResult<String> {
     field.validate()?;
     Ok(match field {
-        FieldRef::Column(StandardColumn::Revenue) => "ifNull(revenue, 0.0)".to_string(),
-        FieldRef::Column(col) => format!("toFloat64OrZero(toString({}))", ch_column_name(*col)),
+        // Keep numeric extractions Nullable(Float64) so AVG/MIN/MAX/P95 ignore absent or
+        // non-numeric values instead of coercing them to 0.0 and distorting aggregates.
+        FieldRef::Column(StandardColumn::Revenue) => "revenue".to_string(),
+        FieldRef::Column(col) => format!("toFloat64OrNull(toString({}))", ch_column_name(*col)),
         FieldRef::Prop(key) if native_json => {
-            format!("toFloat64OrZero(toString({}))", ch_native_json_subcolumn(key))
+            format!("toFloat64OrNull(toString({}))", ch_native_json_subcolumn(key))
         }
-        FieldRef::Prop(key) => format!("JSONExtractFloat(properties, {})", ch_json_path_args(key)),
+        FieldRef::Prop(key) => {
+            let args = ch_json_path_args(key);
+            format!(
+                "if(JSONType(properties, {args}) IN ('Int64', 'UInt64', 'Double'), JSONExtractFloat(properties, {args}), CAST(NULL, 'Nullable(Float64)'))"
+            )
+        }
     })
 }
 
@@ -175,14 +182,18 @@ pub fn agg_sql_expr_with_profile_ex(
         MetricAgg::Sum | MetricAgg::Avg | MetricAgg::Min | MetricAgg::Max | MetricAgg::P95 => {
             let expr = match agg_field {
                 Some(f) => field_num_expr_mode(f, native_json)?,
-                None => "ifNull(revenue, 0.0)".to_string(),
+                None => "revenue".to_string(),
             };
             match agg {
-                MetricAgg::Sum => format!("toFloat64(sum({expr}))"),
-                MetricAgg::Avg => format!("toFloat64(if(isNaN(avg({expr})), 0, avg({expr})))"),
-                MetricAgg::Min => format!("toFloat64(min({expr}))"),
-                MetricAgg::Max => format!("toFloat64(max({expr}))"),
-                MetricAgg::P95 => format!("toFloat64(quantileExact(0.95)({expr}))"),
+                MetricAgg::Sum => format!("ifNull(toFloat64(sum({expr})), 0.0)"),
+                MetricAgg::Avg => {
+                    format!("ifNull(toFloat64(if(isNaN(avg({expr})), 0, avg({expr}))), 0.0)")
+                }
+                MetricAgg::Min => format!("ifNull(toFloat64(min({expr})), 0.0)"),
+                MetricAgg::Max => format!("ifNull(toFloat64(max({expr})), 0.0)"),
+                MetricAgg::P95 => format!(
+                    "ifNull(toFloat64(if(isNaN(quantileExact(0.95)({expr})), 0, quantileExact(0.95)({expr}))), 0.0)"
+                ),
                 _ => unreachable!(),
             }
         }
@@ -217,8 +228,20 @@ pub fn compile_single_filter_param_mode(
 ) -> TrackdockResult<String> {
     let text_expr = field_text_expr_mode(&rule.field, native_json)?;
     Ok(match rule.op {
-        FilterOp::IsSet => format!("({text_expr} != '')"),
-        FilterOp::IsNotSet => format!("({text_expr} = '')"),
+        FilterOp::IsSet => {
+            if matches!(rule.field, FieldRef::Column(StandardColumn::Revenue)) {
+                "(isNotNull(revenue))".to_string()
+            } else {
+                format!("({text_expr} != '')")
+            }
+        }
+        FilterOp::IsNotSet => {
+            if matches!(rule.field, FieldRef::Column(StandardColumn::Revenue)) {
+                "(isNull(revenue))".to_string()
+            } else {
+                format!("({text_expr} = '')")
+            }
+        }
         FilterOp::Eq | FilterOp::Neq => {
             let val = rule.value.as_ref().ok_or_else(|| {
                 TrackdockError::InvalidInput("filter operator requires a value".into())
@@ -229,7 +252,9 @@ pub fn compile_single_filter_param_mode(
                 let ph = params.bind_f64(num);
                 match (rule.op, field_has_expr_mode(&rule.field, native_json)) {
                     (FilterOp::Eq, Some(has)) => format!("({has} AND {num_expr} = {ph})"),
-                    (FilterOp::Neq, Some(has)) => format!("((NOT {has}) OR {num_expr} != {ph})"),
+                    (FilterOp::Neq, Some(has)) => {
+                        format!("((NOT {has}) OR isNull({num_expr}) OR {num_expr} != {ph})")
+                    }
                     _ => format!("({num_expr} {op} {ph})"),
                 }
             } else {
@@ -304,7 +329,51 @@ mod tests {
     #[test]
     fn compiles_clickhouse_json_extract_and_p95() {
         let expr = agg_sql_expr(MetricAgg::P95, Some(&FieldRef::Prop("latency_ms".into()))).unwrap();
-        assert_eq!(expr, "toFloat64(quantileExact(0.95)(JSONExtractFloat(properties, 'latency_ms')))");
+        assert_eq!(
+            expr,
+            "ifNull(toFloat64(if(isNaN(quantileExact(0.95)(if(JSONType(properties, 'latency_ms') IN ('Int64', 'UInt64', 'Double'), JSONExtractFloat(properties, 'latency_ms'), CAST(NULL, 'Nullable(Float64)')))), 0, quantileExact(0.95)(if(JSONType(properties, 'latency_ms') IN ('Int64', 'UInt64', 'Double'), JSONExtractFloat(properties, 'latency_ms'), CAST(NULL, 'Nullable(Float64)'))))), 0.0)"
+        );
+    }
+
+    #[test]
+    fn preserves_nulls_for_revenue_aggregates_and_is_set_filters() {
+        assert_eq!(
+            field_num_expr(&FieldRef::Column(StandardColumn::Revenue)).unwrap(),
+            "revenue"
+        );
+        assert_eq!(
+            agg_sql_expr(MetricAgg::Avg, Some(&FieldRef::Column(StandardColumn::Revenue))).unwrap(),
+            "ifNull(toFloat64(if(isNaN(avg(revenue)), 0, avg(revenue))), 0.0)"
+        );
+        let mut params = ChParams::new();
+        assert_eq!(
+            compile_single_filter_param(
+                &FilterRule {
+                    field: FieldRef::Column(StandardColumn::Revenue),
+                    op: FilterOp::IsSet,
+                    value: None,
+                },
+                &mut params
+            )
+            .unwrap(),
+            "(isNotNull(revenue))"
+        );
+        assert_eq!(
+            compile_single_filter_param(
+                &FilterRule {
+                    field: FieldRef::Column(StandardColumn::Revenue),
+                    op: FilterOp::IsNotSet,
+                    value: None,
+                },
+                &mut params
+            )
+            .unwrap(),
+            "(isNull(revenue))"
+        );
+        assert_eq!(
+            field_text_expr(&FieldRef::Column(StandardColumn::DeviceId)).unwrap(),
+            "toString(events.device_id)"
+        );
     }
 
     #[test]
@@ -320,7 +389,7 @@ mod tests {
         );
         assert_eq!(
             field_num_expr(&FieldRef::Prop("billing.seats".into())).unwrap(),
-            "JSONExtractFloat(properties, 'billing', 'seats')"
+            "if(JSONType(properties, 'billing', 'seats') IN ('Int64', 'UInt64', 'Double'), JSONExtractFloat(properties, 'billing', 'seats'), CAST(NULL, 'Nullable(Float64)'))"
         );
     }
 

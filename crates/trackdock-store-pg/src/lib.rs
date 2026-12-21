@@ -154,8 +154,8 @@ impl PgStore {
         let mut sess_qb = QueryBuilder::<Postgres>::new(
             "SELECT \
                 COUNT(*) AS sess_cnt, \
-                COALESCE(AVG(duration_ms), 0.0)::DOUBLE PRECISION AS avg_dur, \
-                COALESCE(SUM(CASE WHEN event_count <= 1 THEN 1 ELSE 0 END), 0) AS bounced \
+                COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur, \
+                COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0) AS bounced \
              FROM sessions WHERE project_id = ",
         );
         sess_qb.push_bind(project_id);
@@ -348,8 +348,16 @@ impl EventStore for PgStore {
                     duration_ms = GREATEST(sessions.ended_at, EXCLUDED.ended_at) - LEAST(sessions.started_at, EXCLUDED.started_at), \
                     event_count = GREATEST(sessions.event_count, EXCLUDED.event_count), \
                     pageview_count = GREATEST(sessions.pageview_count, EXCLUDED.pageview_count), \
-                    exit_path = EXCLUDED.exit_path, \
-                    updated_at = EXCLUDED.updated_at",
+                    entry_path = CASE \
+                        WHEN EXCLUDED.started_at < sessions.started_at AND EXCLUDED.entry_path != '' THEN EXCLUDED.entry_path \
+                        WHEN sessions.entry_path = '' THEN EXCLUDED.entry_path \
+                        ELSE sessions.entry_path \
+                    END, \
+                    exit_path = CASE \
+                        WHEN EXCLUDED.ended_at >= sessions.ended_at AND EXCLUDED.exit_path != '' THEN EXCLUDED.exit_path \
+                        ELSE sessions.exit_path \
+                    END, \
+                    updated_at = GREATEST(sessions.updated_at, EXCLUDED.updated_at)",
             )
             .bind(s.project_id)
             .bind(&s.session_id)
@@ -1172,7 +1180,7 @@ impl EventStore for PgStore {
         let curr_fut = sqlx::query(
             "SELECT COALESCE(NULLIF(path, ''), '/') AS p, \
                     COUNT(*)::BIGINT AS views, \
-                    COUNT(DISTINCT session_id)::BIGINT AS sessions, \
+                    COUNT(DISTINCT NULLIF(session_id, ''))::BIGINT AS sessions, \
                     MAX(COALESCE(NULLIF(properties->>'title', ''), NULLIF(properties->>'__title', ''))) AS title \
              FROM events \
              WHERE project_id = $1 AND name = 'screen_view' AND created_at >= $2 AND created_at < $3 \
@@ -1187,7 +1195,7 @@ impl EventStore for PgStore {
         .fetch_all(&self.pool);
 
         let prev_fut = sqlx::query(
-            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, COUNT(DISTINCT session_id)::BIGINT AS sessions \
+            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, COUNT(DISTINCT NULLIF(session_id, ''))::BIGINT AS sessions \
              FROM events \
              WHERE project_id = $1 AND name = 'screen_view' AND created_at >= $2 AND created_at < $3 \
              GROUP BY p",
@@ -1200,8 +1208,8 @@ impl EventStore for PgStore {
         let entry_fut = sqlx::query(
             "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, \
                     COUNT(*)::BIGINT AS entries, \
-                    SUM(CASE WHEN event_count <= 1 THEN 1 ELSE 0 END)::BIGINT AS bounces, \
-                    COALESCE(AVG(duration_ms), 0.0)::DOUBLE PRECISION AS avg_dur \
+                    SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END)::BIGINT AS bounces, \
+                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur \
              FROM sessions \
              WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
              GROUP BY p",
@@ -1302,19 +1310,29 @@ impl EventStore for PgStore {
             SessionDimension::Os => "os",
         };
         let limit = q.limit.clamp(1, 200) as i64;
-        let sql = format!(
+        let mut qb = QueryBuilder::<Postgres>::new(format!(
             "SELECT COALESCE(NULLIF({col}, ''), '(none)') AS k, COUNT(*)::DOUBLE PRECISION AS val \
-             FROM sessions WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
-             GROUP BY k ORDER BY val DESC LIMIT $4"
-        );
-        let rows = sqlx::query(&sql)
-            .bind(q.project_id)
-            .bind(q.range.start_ms)
-            .bind(q.range.end_ms)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx)?;
+             FROM sessions WHERE project_id = "
+        ));
+        qb.push_bind(q.project_id)
+            .push(" AND started_at >= ")
+            .push_bind(q.range.start_ms)
+            .push(" AND started_at < ")
+            .push_bind(q.range.end_ms);
+        if !q.filters.is_empty() {
+            qb.push(" AND session_id IN (SELECT DISTINCT session_id FROM events WHERE project_id = ")
+                .push_bind(q.project_id)
+                .push(" AND created_at >= ")
+                .push_bind(q.range.start_ms)
+                .push(" AND created_at < ")
+                .push_bind(q.range.end_ms)
+                .push(" AND session_id != ''");
+            push_filters(&mut qb, &q.filters)?;
+            qb.push(")");
+        }
+        qb.push(" GROUP BY k ORDER BY val DESC LIMIT ")
+            .push_bind(limit);
+        let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
 
         Ok(BreakdownResult {
             rows: rows
@@ -1341,9 +1359,9 @@ impl EventStore for PgStore {
                 .push_bind(q.range.end_ms);
             if let Some(bounce) = q.bounce {
                 if bounce {
-                    qb.push(" AND event_count <= 1");
+                    qb.push(" AND ((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))");
                 } else {
-                    qb.push(" AND event_count > 1");
+                    qb.push(" AND ((pageview_count > 1) OR (pageview_count = 0 AND event_count > 1))");
                 }
             }
             if let Some(c) = q.country.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1415,6 +1433,7 @@ impl EventStore for PgStore {
             .into_iter()
             .map(|r| {
                 let event_count = r.get::<i32, _>("event_count").max(0) as u32;
+                let pageview_count = r.get::<i32, _>("pageview_count").max(0) as u32;
                 SessionListRow {
                     session_id: r.get("session_id"),
                     profile_id: r.get("profile_id"),
@@ -1423,8 +1442,8 @@ impl EventStore for PgStore {
                     ended_at_ms: r.get("ended_at"),
                     duration_ms: r.get::<i64, _>("duration_ms").max(0) as u64,
                     event_count,
-                    pageview_count: r.get::<i32, _>("pageview_count").max(0) as u32,
-                    is_bounce: event_count <= 1,
+                    pageview_count,
+                    is_bounce: trackdock_core::is_bounced_session(pageview_count, event_count),
                     entry_path: r.get("entry_path"),
                     exit_path: r.get("exit_path"),
                     referrer: r.get("referrer"),

@@ -363,6 +363,7 @@ pub(crate) async fn execute_tool(
                         project_id: project.id,
                         range,
                         dimension: SessionDimension::EntryPath,
+                        filters: vec![],
                         limit,
                     })
                     .await?
@@ -372,6 +373,7 @@ pub(crate) async fn execute_tool(
                         project_id: project.id,
                         range,
                         dimension: SessionDimension::ExitPath,
+                        filters: vec![],
                         limit,
                     })
                     .await?
@@ -606,6 +608,7 @@ pub(crate) async fn execute_tool(
                     project_id: project.id,
                     range,
                     dimension,
+                    filters: vec![],
                     limit,
                 })
                 .await?;

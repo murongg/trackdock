@@ -472,7 +472,21 @@ pub struct SessionBreakdownQuery {
     pub project_id: Uuid,
     pub range: DateRange,
     pub dimension: SessionDimension,
+    #[serde(default)]
+    pub filters: Vec<FilterRule>,
     pub limit: u32,
+}
+
+/// OpenPanel-aligned bounce definition:
+/// - Sessions with pageviews bounce when `pageview_count <= 1` (passive custom events like
+///   impressions do not clear bounce on a single-page visit).
+/// - Custom-event-only sessions (`pageview_count == 0`) fall back to `event_count <= 1`.
+pub fn is_bounced_session(pageview_count: u32, event_count: u32) -> bool {
+    if pageview_count > 0 {
+        pageview_count <= 1
+    } else {
+        event_count <= 1
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

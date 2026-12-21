@@ -61,9 +61,11 @@ impl ShardSessionTracker {
         }
 
         let updated = match self.active.get_mut(&key) {
+            // Keep slightly out-of-order concurrent beacons inside the same 30m session instead
+            // of splitting them into phantom 0-pageview sessions.
             Some(sess)
                 if (sess.profile_id == sess.device_id || sess.profile_id == ev.profile_id)
-                    && ev.created_at_ms >= sess.started_at_ms
+                    && sess.started_at_ms - ev.created_at_ms <= SESSION_IDLE_TIMEOUT_MS
                     && ev.created_at_ms - sess.ended_at_ms <= SESSION_IDLE_TIMEOUT_MS
                     && (ev.session_id.is_empty() || ev.session_id == sess.session_id) =>
             {
@@ -71,18 +73,33 @@ impl ShardSessionTracker {
                 if !ev.profile_id.is_empty() {
                     sess.profile_id = ev.profile_id.clone();
                 }
-                if ev.created_at_ms > sess.ended_at_ms {
+                if ev.created_at_ms < sess.started_at_ms {
+                    sess.started_at_ms = ev.created_at_ms;
+                    if !ev.path.is_empty() {
+                        sess.entry_path = ev.path.clone();
+                    }
+                    if sess.referrer.is_empty() && !ev.referrer.is_empty() {
+                        sess.referrer = ev.referrer.clone();
+                        sess.channel = ev.channel.clone();
+                        sess.ai_engine = ev.ai_engine.clone();
+                    }
+                } else if sess.entry_path.is_empty() && !ev.path.is_empty() {
+                    sess.entry_path = ev.path.clone();
+                }
+                if ev.created_at_ms >= sess.ended_at_ms {
                     sess.ended_at_ms = ev.created_at_ms;
+                    if !ev.path.is_empty() {
+                        sess.exit_path = ev.path.clone();
+                    }
                 }
                 sess.duration_ms = (sess.ended_at_ms - sess.started_at_ms).max(0) as u64;
                 sess.event_count = sess.event_count.saturating_add(1);
                 if is_pageview {
                     sess.pageview_count = sess.pageview_count.saturating_add(1);
                 }
-                if !ev.path.is_empty() {
-                    sess.exit_path = ev.path.clone();
-                }
-                sess.updated_at_ms = ev.created_at_ms;
+                // Strictly monotonic version so ClickHouse ReplacingMergeTree(updated_at) never
+                // discards a session update triggered by a late-arriving out-of-order event.
+                sess.updated_at_ms = sess.updated_at_ms.saturating_add(1).max(ev.created_at_ms);
                 sess.clone()
             }
             _ => {
@@ -206,5 +223,59 @@ mod tests {
         let mut ev = make_event(pid, EventSource::Server, "$revenue", "", 1_766_200_000_000);
         assert!(tracker.process(&mut ev).is_none());
         assert!(ev.session_id.is_empty());
+    }
+
+    #[test]
+    fn keeps_out_of_order_events_in_same_session_with_monotonic_updated_at() {
+        let mut tracker = ShardSessionTracker::new();
+        let pid = Uuid::now_v7();
+        let t0 = 1_766_200_000_000_i64;
+
+        // Concurrent browser beacon arrives slightly before earlier screen_view.
+        let mut e_late_first = make_event(pid, EventSource::Web, "ad_impression", "/landing", t0 + 15);
+        let s1 = tracker.process(&mut e_late_first).expect("session 1");
+        assert_eq!(s1.event_count, 1);
+        assert_eq!(s1.pageview_count, 0);
+
+        let mut e_earlier_pv = make_event(pid, EventSource::Web, "screen_view", "/home", t0);
+        let s2 = tracker.process(&mut e_earlier_pv).expect("same session");
+        assert_eq!(e_earlier_pv.session_id, e_late_first.session_id);
+        assert_eq!(s2.started_at_ms, t0);
+        assert_eq!(s2.ended_at_ms, t0 + 15);
+        assert_eq!(s2.duration_ms, 15);
+        assert_eq!(s2.event_count, 2);
+        assert_eq!(s2.pageview_count, 1);
+        assert_eq!(s2.entry_path, "/home");
+        assert_eq!(s2.exit_path, "/landing");
+        assert!(s2.updated_at_ms > s1.updated_at_ms);
+
+        // Newer pageview advances ended_at and exit_path.
+        let mut e_next = make_event(pid, EventSource::Web, "screen_view", "/checkout", t0 + 5_000);
+        let s3 = tracker.process(&mut e_next).expect("same session");
+        assert_eq!(s3.exit_path, "/checkout");
+
+        // Mid-session delayed event must not overwrite exit_path or regress updated_at_ms.
+        let mut e_mid = make_event(pid, EventSource::Web, "button_click", "/pricing", t0 + 2_000);
+        let s4 = tracker.process(&mut e_mid).expect("same session");
+        assert_eq!(e_mid.session_id, e_late_first.session_id);
+        assert_eq!(s4.exit_path, "/checkout");
+        assert_eq!(s4.event_count, 4);
+        assert!(s4.updated_at_ms > s3.updated_at_ms);
+    }
+
+    #[test]
+    fn backfills_empty_entry_path_from_later_event() {
+        let mut tracker = ShardSessionTracker::new();
+        let pid = Uuid::now_v7();
+        let t0 = 1_766_200_000_000_i64;
+
+        let mut e1 = make_event(pid, EventSource::Web, "app_boot", "", t0);
+        let s1 = tracker.process(&mut e1).expect("session 1");
+        assert_eq!(s1.entry_path, "");
+
+        let mut e2 = make_event(pid, EventSource::Web, "screen_view", "/welcome", t0 + 500);
+        let s2 = tracker.process(&mut e2).expect("same session");
+        assert_eq!(s2.entry_path, "/welcome");
+        assert_eq!(s2.exit_path, "/welcome");
     }
 }

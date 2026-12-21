@@ -624,9 +624,12 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
     let mut e2 = synthetic_event(pages_pid, "screen_view", "pu2", "ps2", p_start + 20_000, None);
     e2.path = "/pricing".into();
     e2.properties = json!({ "title": "Pricing - Trackdock" });
+    // Server-side screen_view has empty session_id and must not inflate page session counts.
+    let mut e_server = synthetic_event(pages_pid, "screen_view", "pu_srv", "", p_start + 25_000, None);
+    e_server.path = "/pricing".into();
     let mut e_prev = synthetic_event(pages_pid, "screen_view", "pu0", "ps0", p_start - 10_000, None);
     e_prev.path = "/pricing".into();
-    store.insert_events(&[e1, e2, e_prev], true).await.unwrap();
+    store.insert_events(&[e1, e2, e_server, e_prev], true).await.unwrap();
     store
         .upsert_sessions(&[
             SessionDelta {
@@ -661,7 +664,8 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
                 started_at_ms: p_start + 20_000,
                 ended_at_ms: p_start + 20_000,
                 duration_ms: 0,
-                event_count: 1,
+                // Single pageview + passive custom event still counts as bounced (OpenPanel parity).
+                event_count: 2,
                 pageview_count: 1,
                 entry_path: "/pricing".into(),
                 exit_path: "/pricing".into(),
@@ -697,13 +701,14 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
     let row = &pages_res.pages[0];
     assert_eq!(row.path, "/pricing");
     assert_eq!(row.title.as_deref(), Some("Pricing - Trackdock"));
-    assert_eq!(row.views, 2);
+    assert_eq!(row.views, 3);
     assert_eq!(row.sessions, 2);
     assert_eq!(row.prev_sessions, 1);
     assert_eq!(row.entries, 2);
     assert_eq!(row.exits, 1);
     assert!((row.bounce_rate - 50.0).abs() < 0.1);
-    assert!((row.avg_duration_ms - 15_000.0).abs() < 1.0);
+    // Engaged avg duration excludes 0ms bounced sessions (OpenPanel parity).
+    assert!((row.avg_duration_ms - 30_000.0).abs() < 1.0);
 }
 
 async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {
@@ -923,12 +928,33 @@ async fn test_live_sessions_profiles_replay_and_ai_observability<S: EventStore>(
                 timezone: "UTC".into(),
             },
             dimension: SessionDimension::EntryPath,
+            filters: vec![],
             limit: 10,
         })
         .await
         .expect("session entry breakdown");
     assert_eq!(entry_bd.rows.len(), 1);
     assert_eq!(entry_bd.rows[0].key, "/docs");
+
+    let filtered_entry_bd = store
+        .query_session_breakdown(&SessionBreakdownQuery {
+            project_id,
+            range: DateRange {
+                start_ms: now_ms - 60_000,
+                end_ms: now_ms,
+                timezone: "UTC".into(),
+            },
+            dimension: SessionDimension::EntryPath,
+            filters: vec![FilterRule {
+                field: FieldRef::Column(StandardColumn::Country),
+                op: FilterOp::Eq,
+                value: Some(json!("ZZ")),
+            }],
+            limit: 10,
+        })
+        .await
+        .expect("filtered session entry breakdown");
+    assert!(filtered_entry_bd.rows.is_empty());
 
     // 3. Profiles directory search
     store

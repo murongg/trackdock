@@ -82,7 +82,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
-import { getAutoRefreshIntervalMs, getDefaultBucket } from '@/lib/date-range';
+import { buildHeatCalendarMatrix, getAutoRefreshIntervalMs, getDefaultBucket } from '@/lib/date-range';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -150,6 +150,33 @@ function MiniSplitGauge({ bounceRate }: { bounceRate: number }) {
       <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground/80 tabular-nums">
         <span>{bounced.toFixed(0)}%</span>
         <span className="text-emerald-400/90">{engaged.toFixed(0)}%</span>
+      </div>
+    </div>
+  );
+}
+
+function MiniDurationGauge({ durationMs, previousMs }: { durationMs: number; previousMs?: number }) {
+  const scaleMs = Math.max(durationMs, previousMs ?? 0, 180_000);
+  const fillPct = durationMs > 0 ? Math.max(6, Math.min(100, (durationMs / scaleMs) * 100)) : 0;
+  const prevPct =
+    previousMs && previousMs > 0 ? Math.max(4, Math.min(100, (previousMs / scaleMs) * 100)) : null;
+  return (
+    <div className="mt-3 space-y-1">
+      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted/60">
+        <div
+          className="h-full rounded-full bg-amber-500/80 transition-all duration-300"
+          style={{ width: `${fillPct}%` }}
+        />
+        {prevPct !== null && (
+          <div
+            className="absolute inset-y-0 w-0.5 bg-foreground/50"
+            style={{ left: `${prevPct}%` }}
+          />
+        )}
+      </div>
+      <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground/80 tabular-nums">
+        <span>0m</span>
+        <span>{formatDuration(scaleMs)}</span>
       </div>
     </div>
   );
@@ -424,6 +451,13 @@ export function OverviewPage({
         timezone: dateRange.timezone,
       };
 
+      const prevRevUnits = Object.keys(metrics?.previous?.revenue_by_currency ?? {});
+      const canQueryPrevRevenue =
+        revenueUnits.length === 1 || (revenueUnits.length === 0 && prevRevUnits.length <= 1);
+      const prevSeriesReq = canQueryPrevRevenue
+        ? seriesReq
+        : seriesReq.filter((s) => s.id !== 'kpi_revenue');
+
       const [trendsRes, prevTrendsRes] = await Promise.all([
         trackdockApi.queryTrends(
           clientId,
@@ -433,7 +467,7 @@ export function OverviewPage({
         comparePeriod
           ? trackdockApi.queryTrends(
               clientId,
-              { range: prevDateRange, bucket: interval, series: seriesReq },
+              { range: prevDateRange, bucket: interval, series: prevSeriesReq },
               signal,
             )
           : Promise.resolve(null),
@@ -473,7 +507,16 @@ export function OverviewPage({
       const [viewsRes, sessRes] = await Promise.all([
         trackdockApi.queryBreakdown(
           clientId,
-          { range: dateRange, dimension: sourceField, agg: 'count', filters: sourceFilters, limit: 30 },
+          {
+            range: dateRange,
+            // Web tables label this column "VIEWS"; restrict to screen_view so custom events
+            // (e.g. impressions/clicks) do not inflate referrer/source view counts.
+            event_name: normalizedType === 'web' ? 'screen_view' : null,
+            dimension: sourceField,
+            agg: 'count',
+            filters: sourceFilters,
+            limit: 30,
+          },
           signal,
         ),
         trackdockApi.queryBreakdown(
@@ -511,6 +554,7 @@ export function OverviewPage({
               pageTab === 'entry' ? 'entry_path' : 'exit_path',
               20,
               signal,
+              filterRules,
             ),
         pageTab === 'top' || projectType === 'backend'
           ? trackdockApi.queryBreakdown(
@@ -593,7 +637,14 @@ export function OverviewPage({
       const [viewsRes, sessRes] = await Promise.all([
         trackdockApi.queryBreakdown(
           clientId,
-          { range: dateRange, dimension: techDimField, agg: 'count', filters: filterRules, limit: 25 },
+          {
+            range: dateRange,
+            event_name: normalizedType === 'web' ? 'screen_view' : null,
+            dimension: techDimField,
+            agg: 'count',
+            filters: filterRules,
+            limit: 25,
+          },
           signal,
         ),
         trackdockApi.queryBreakdown(
@@ -1098,21 +1149,17 @@ export function OverviewPage({
     );
   }, [trends, profile.overview.heatmapMetric]);
 
-  const heatValues = useMemo(() => {
-    const pts = heatmapPoints;
-    const totalCells = 12 * 7;
-    const recent = pts.slice(-totalCells);
-    const max = Math.max(...recent.map((p) => p.value), 1);
-    const pad = Math.max(0, totalCells - recent.length);
-    return Array.from({ length: 12 }, (_, w) =>
-      Array.from({ length: 7 }, (_, d) => {
-        const cellIdx = w * 7 + d;
-        if (cellIdx < pad) return 0;
-        const pt = recent[cellIdx - pad];
-        return pt ? Math.min(1, pt.value / max) : 0;
-      }),
-    );
-  }, [heatmapPoints]);
+  // Align 12-week activity heatmap by real civil dates in the project timezone so Mon–Sat
+  // end dates never clip or shift recent buckets and sub-day buckets aggregate onto their day.
+  const heatEndIso = projectDate(dateRange.end_ms - 1, timezone);
+  const { values: heatValues, maxCount: heatMax } = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const pt of heatmapPoints) {
+      const iso = projectDate(pt.bucket_ms, timezone);
+      totals.set(iso, (totals.get(iso) ?? 0) + Math.max(0, pt.value));
+    }
+    return buildHeatCalendarMatrix(totals, heatEndIso, 12);
+  }, [heatmapPoints, heatEndIso, timezone]);
 
   const handleQuickShare = async () => {
     if (!clientId || !canWrite) return;
@@ -1239,7 +1286,12 @@ export function OverviewPage({
                 prev?.avg_session_duration_ms,
               ),
               color: '#f59e0b',
-              bars: kpiSeriesMap.depth_per_visitor,
+              customVisual: (
+                <MiniDurationGauge
+                  durationMs={metrics?.avg_session_duration_ms ?? 0}
+                  previousMs={prev?.avg_session_duration_ms}
+                />
+              ),
               chartable: false,
             },
             {
@@ -1331,7 +1383,12 @@ export function OverviewPage({
                 prev?.avg_session_duration_ms,
               ),
               color: '#f59e0b',
-              bars: kpiSeriesMap.depth_per_visitor,
+              customVisual: (
+                <MiniDurationGauge
+                  durationMs={metrics?.avg_session_duration_ms ?? 0}
+                  previousMs={prev?.avg_session_duration_ms}
+                />
+              ),
               chartable: false,
             },
             {
@@ -1750,9 +1807,10 @@ export function OverviewPage({
                 rows={filteredPages}
                 mono
                 nameHeader={t('overview.col.path')}
-                primaryHeader={t('overview.col.views')}
+                primaryHeader={pageTab === 'top' ? t('overview.col.views') : t('overview.col.sess')}
                 secondaryHeader={t('overview.col.sess')}
-                sortBy={pageSort}
+                hideSecondary={pageTab !== 'top'}
+                sortBy={pageTab === 'top' ? pageSort : 'views'}
                 onChangeSort={setPageSort}
                 renderIcon={() => <PageRowIcon projectDomain={projectDomain} />}
                 isSelected={(r) => isFiltered('path', r.filterKey)}
@@ -1972,9 +2030,10 @@ export function OverviewPage({
                 rows={filteredPages}
                 mono
                 nameHeader={t('overview.col.screen')}
-                primaryHeader={t('overview.col.views')}
+                primaryHeader={pageTab === 'top' ? t('overview.col.views') : t('overview.col.sess')}
                 secondaryHeader={t('overview.col.sess')}
-                sortBy={pageSort}
+                hideSecondary={pageTab !== 'top'}
+                sortBy={pageTab === 'top' ? pageSort : 'views'}
                 onChangeSort={setPageSort}
                 renderIcon={() => <PageRowIcon projectDomain={projectDomain} />}
                 isSelected={(r) => isFiltered('path', r.filterKey)}
@@ -2456,9 +2515,9 @@ export function OverviewPage({
           <OpWidgetBody className="flex items-center justify-between overflow-x-auto">
             <HeatCalendar
               weeks={12}
-              endDate={new Date(projectDate(dateRange.end_ms - 1, timezone))}
+              endDate={new Date(heatEndIso)}
               values={heatValues}
-              maxCount={Math.max(...heatmapPoints.map((p) => Math.round(p.value)), 1)}
+              maxCount={heatMax}
               unit={
                 normalizedType === 'backend'
                   ? t('common.events')
@@ -2481,6 +2540,7 @@ function OpDualRankTable({
   nameHeader,
   primaryHeader,
   secondaryHeader,
+  hideSecondary = false,
   sortBy,
   onChangeSort,
   renderIcon,
@@ -2492,6 +2552,7 @@ function OpDualRankTable({
   nameHeader: string;
   primaryHeader: string;
   secondaryHeader: string;
+  hideSecondary?: boolean;
   sortBy: 'views' | 'secondary';
   onChangeSort: (next: 'views' | 'secondary') => void;
   renderIcon: (row: DualRankRow) => React.ReactNode;
@@ -2500,37 +2561,40 @@ function OpDualRankTable({
 }) {
   const t = useT();
   const maxVal = Math.max(
-    ...rows.map((r) => (sortBy === 'secondary' ? r.secondary : r.views)),
+    ...rows.map((r) => (!hideSecondary && sortBy === 'secondary' ? r.secondary : r.views)),
     1,
   );
+  const gridCols = hideSecondary ? 'grid-cols-[1fr_72px]' : 'grid-cols-[1fr_64px_64px]';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {/* OpenPanel-style 3-column sortable header strip */}
-      <div className="grid shrink-0 grid-cols-[1fr_64px_64px] items-center border-b border-border/70 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+      {/* OpenPanel-style sortable header strip */}
+      <div className={cn('grid shrink-0 items-center border-b border-border/70 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground', gridCols)}>
         <span className="truncate">{nameHeader}</span>
         <button
           type="button"
           onClick={() => onChangeSort('views')}
           className={cn(
             'inline-flex cursor-pointer items-center justify-end gap-0.5 transition-colors hover:text-foreground',
-            sortBy === 'views' && 'text-foreground',
+            (hideSecondary || sortBy === 'views') && 'text-foreground',
           )}
         >
           <span>{primaryHeader}</span>
-          <ChevronDown className={cn('size-3', sortBy === 'views' ? 'opacity-100' : 'opacity-40')} />
+          <ChevronDown className={cn('size-3', hideSecondary || sortBy === 'views' ? 'opacity-100' : 'opacity-40')} />
         </button>
-        <button
-          type="button"
-          onClick={() => onChangeSort('secondary')}
-          className={cn(
-            'inline-flex cursor-pointer items-center justify-end gap-0.5 transition-colors hover:text-foreground',
-            sortBy === 'secondary' && 'text-foreground',
-          )}
-        >
-          <span>{secondaryHeader}</span>
-          <ChevronDown className={cn('size-3', sortBy === 'secondary' ? 'opacity-100' : 'opacity-40')} />
-        </button>
+        {!hideSecondary && (
+          <button
+            type="button"
+            onClick={() => onChangeSort('secondary')}
+            className={cn(
+              'inline-flex cursor-pointer items-center justify-end gap-0.5 transition-colors hover:text-foreground',
+              sortBy === 'secondary' && 'text-foreground',
+            )}
+          >
+            <span>{secondaryHeader}</span>
+            <ChevronDown className={cn('size-3', sortBy === 'secondary' ? 'opacity-100' : 'opacity-40')} />
+          </button>
+        )}
       </div>
 
       {rows.length === 0 ? (
@@ -2541,7 +2605,7 @@ function OpDualRankTable({
         <div className="min-h-0 flex-1 divide-y divide-border/40 overflow-y-auto">
           {rows.map((row) => {
             const active = isSelected(row);
-            const metric = sortBy === 'secondary' ? row.secondary : row.views;
+            const metric = !hideSecondary && sortBy === 'secondary' ? row.secondary : row.views;
             const barWidth = Math.max(2, Math.round((metric / maxVal) * 100));
             return (
               <button
@@ -2549,7 +2613,8 @@ function OpDualRankTable({
                 type="button"
                 onClick={() => onPick(row)}
                 className={cn(
-                  'group relative grid w-full cursor-pointer grid-cols-[1fr_64px_64px] items-center px-3.5 py-2 text-left text-xs transition-colors',
+                  'group relative grid w-full cursor-pointer items-center px-3.5 py-2 text-left text-xs transition-colors',
+                  gridCols,
                   active ? 'bg-blue-500/15' : 'hover:bg-muted/35',
                 )}
               >
@@ -2569,9 +2634,11 @@ function OpDualRankTable({
                 <span className="relative z-10 text-right font-mono text-xs font-medium text-foreground tabular-nums">
                   {row.views.toLocaleString()}
                 </span>
-                <span className="relative z-10 text-right font-mono text-xs text-muted-foreground tabular-nums">
-                  {row.secondary.toLocaleString()}
-                </span>
+                {!hideSecondary && (
+                  <span className="relative z-10 text-right font-mono text-xs text-muted-foreground tabular-nums">
+                    {row.secondary.toLocaleString()}
+                  </span>
+                )}
               </button>
             );
           })}

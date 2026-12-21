@@ -595,6 +595,7 @@ mod tests {
             project_id: client.project_id,
             range: range.clone(),
             dimension: trackdock_core::SessionDimension::ExitPath,
+            filters: vec![],
             limit: 20,
         };
         let expected = src.query_session_breakdown(&exits).await.unwrap();

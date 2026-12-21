@@ -1,4 +1,5 @@
-import { useProjectTimezone } from '@/lib/timezone';
+import { projectDate, useProjectTimezone } from '@/lib/timezone';
+import { buildHeatCalendarMatrix } from '@/lib/date-range';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -446,6 +447,7 @@ export function ProfilesPage({
   canManageOrg?: boolean;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const [search, setSearch] = useState('');
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [totalProfiles, setTotalProfiles] = useState(0);
@@ -516,26 +518,16 @@ export function ProfilesPage({
 
   const latestNetwork = timeline?.events.find((event) => event.network_provider || event.asn);
 
-  // Build 8-week activity heatmap from the profile's real event timestamps
-  const { heatValues, heatMax } = useMemo(() => {
-    const weeks = 8;
-    const grid = Array.from({ length: weeks }, () => Array(7).fill(0));
-    const evs = timeline?.events ?? [];
-    const now = Date.now();
-    let max = 1;
-    for (const e of evs) {
-      const daysAgo = Math.floor((now - e.created_at_ms) / 86_400_000);
-      if (daysAgo >= 0 && daysAgo < weeks * 7) {
-        const idxFromStart = weeks * 7 - 1 - daysAgo;
-        const w = Math.floor(idxFromStart / 7);
-        const d = idxFromStart % 7;
-        grid[w][d] += 1;
-        if (grid[w][d] > max) max = grid[w][d];
-      }
+  // Build 8-week activity heatmap aligned by civil date in the project timezone.
+  const heatEndIso = projectDate(Date.now(), timezone);
+  const { values: heatValues, maxCount: heatMax } = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const e of timeline?.events ?? []) {
+      const iso = projectDate(e.created_at_ms, timezone);
+      totals.set(iso, (totals.get(iso) ?? 0) + 1);
     }
-    const normalized = grid.map((col) => col.map((v) => v / max));
-    return { heatValues: normalized, heatMax: max };
-  }, [timeline]);
+    return buildHeatCalendarMatrix(totals, heatEndIso, 8);
+  }, [timeline, heatEndIso, timezone]);
 
   const handleGdprDelete = async () => {
     if (!clientId || !selectedProfile) return;
@@ -646,6 +638,7 @@ export function ProfilesPage({
                 </div>
                 <HeatCalendar
                   weeks={8}
+                  endDate={new Date(heatEndIso)}
                   values={heatValues}
                   maxCount={heatMax}
                   unit={t('common.events')}

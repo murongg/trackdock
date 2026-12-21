@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   MAX_DATE_RANGE_SPAN_MS,
   buildDateRange,
+  buildHeatCalendarMatrix,
   canStepTimeRangeForward,
   formatBucketLabel,
   getAllowedBuckets,
@@ -231,4 +232,36 @@ test('getAutoRefreshIntervalMs enables 30s auto-rolling only for short (<= 1h) r
   assert.equal(getAutoRefreshIntervalMs('7d'), null);
   assert.equal(getAutoRefreshIntervalMs('yesterday'), null);
   assert.equal(getAutoRefreshIntervalMs('custom:1700000000000:1700001800000'), null);
+});
+
+test('buildHeatCalendarMatrix aligns civil dates to Monday-anchored weeks without clipping Mon-Sat', () => {
+  // 2026-12-21 is a Monday (weekday index d=0 in the final week column w=1).
+  const monday = buildHeatCalendarMatrix(
+    new Map([
+      ['2026-12-21', 20], // Monday of final week (w=1, d=0)
+      ['2026-12-20', 10], // Sunday of previous week (w=0, d=6)
+      ['2026-12-14', 5],  // Monday of previous week (w=0, d=0)
+      ['2026-12-22', 99], // Future day after endIsoDate must be ignored
+    ]),
+    '2026-12-21',
+    2,
+  );
+  assert.equal(monday.maxCount, 20);
+  assert.equal(monday.values.length, 2);
+  assert.equal(Math.round(monday.values[1][0] * monday.maxCount), 20);
+  assert.equal(Math.round(monday.values[0][6] * monday.maxCount), 10);
+  assert.equal(Math.round(monday.values[0][0] * monday.maxCount), 5);
+  // Future Tue-Sun cells in the final week stay 0 (never shift Monday onto Sunday).
+  assert.equal(monday.values[1][1], 0);
+  assert.equal(monday.values[1][6], 0);
+
+  // 2026-12-27 is a Sunday (d=6 in final week w=1).
+  const sunday = buildHeatCalendarMatrix(
+    new Map([['2026-12-27', 8], ['2026-12-21', 4]]),
+    '2026-12-27',
+    2,
+  );
+  assert.equal(sunday.maxCount, 8);
+  assert.equal(Math.round(sunday.values[1][6] * sunday.maxCount), 8);
+  assert.equal(Math.round(sunday.values[1][0] * sunday.maxCount), 4);
 });

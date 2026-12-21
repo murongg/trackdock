@@ -738,11 +738,12 @@ export const trackdockApi = {
     dimension: 'entry_path' | 'exit_path' | 'referrer' | 'channel' | 'ai_engine',
     limit = 10,
     signal?: AbortSignal,
+    filters: FilterRuleDto[] = [],
   ) =>
     apiFetch<BreakdownResultDto>('/v1/query/sessions/breakdown', cid, {
       method: 'POST',
       signal,
-      body: JSON.stringify({ project_id: NIL_UUID, range, dimension, limit }),
+      body: JSON.stringify({ project_id: NIL_UUID, range, dimension, filters, limit }),
     }),
 
   querySessions: (
@@ -1446,8 +1447,11 @@ export function subscribeLive<T>(
 
 export function formatAmount(amount: number, currency?: string | null) {
   const locale = document.documentElement.lang || undefined;
-  if (!currency || currency === 'XXX' || !/^[a-z]{3}$/i.test(currency)) {
-    return amount.toLocaleString(locale, { maximumFractionDigits: 4 }) + ' ' + (currency || 'XXX');
+  if (!currency) {
+    return amount.toLocaleString(locale, { maximumFractionDigits: 4 });
+  }
+  if (currency === 'XXX' || !/^[a-z]{3}$/i.test(currency)) {
+    return amount.toLocaleString(locale, { maximumFractionDigits: 4 }) + ' ' + currency;
   }
   return amount.toLocaleString(locale, { style: 'currency', currency, currencyDisplay: 'code' });
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { trackdockApi, type ClientDto } from '@/lib/api';
+import { trackdockApi, type ClientDto, type SecurityPolicy } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 import { parseOrigins } from '@/lib/cors';
 import { listValues, localTime } from '@/lib/security';
@@ -13,6 +13,7 @@ import { Switch } from '@/components/motion/switch';
 export function SecuritySettings({ cid }: { cid: string }) {
   const t = useT();
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<{ version: number; policy: SecurityPolicy } | null>(null);
   const { data, error, refetch } = useQuery({
     queryKey: ['project-security', cid],
     queryFn: () => trackdockApi.security(cid),
@@ -20,10 +21,11 @@ export function SecuritySettings({ cid }: { cid: string }) {
     refetchOnWindowFocus: false,
   });
   if (error) return <Button variant="outline" onClick={() => void refetch()}>{error.message} · {t('common.retry')}</Button>;
-  if (!data) return <p>{t('common.loading')}</p>;
+  const policy = saved?.policy ?? data;
+  if (!policy) return <p>{t('common.loading')}</p>;
 
   return (
-    <form className="space-y-4" onSubmit={async (e) => {
+    <form key={saved?.version ?? 0} className="space-y-4" onSubmit={async (e) => {
       e.preventDefault();
       const form = new FormData(e.currentTarget);
       const list = (name: string) => listValues(String(form.get(name) ?? ''));
@@ -33,10 +35,12 @@ export function SecuritySettings({ cid }: { cid: string }) {
       });
       setSaving(true);
       try {
-        await trackdockApi.saveSecurity(cid, {
+        const updated = await trackdockApi.saveSecurity(cid, {
           domains: list('domains'), excluded_ips: list('excluded_ips'), sensitive_fields: list('sensitive_fields'),
           project: limits('project'), ip: limits('ip'), key: limits('key'),
         });
+        // Re-seed uncontrolled inputs with the server-normalized policy (lowercased hosts, canonical CIDRs).
+        setSaved((prev) => ({ version: (prev?.version ?? 0) + 1, policy: updated }));
         toast.success(t('common.saved'));
       } catch (err) {
         toast.error(err instanceof Error ? err.message : t('common.error'));
@@ -51,7 +55,7 @@ export function SecuritySettings({ cid }: { cid: string }) {
         </CardHeader>
         <CardContent className="space-y-3">
           {(['domains', 'excluded_ips', 'sensitive_fields'] as const).map((name) => (
-            <Input key={name} label={t(`security.${name}`)} name={name} defaultValue={data[name].join(', ')}
+            <Input key={name} label={t(`security.${name}`)} name={name} defaultValue={policy[name].join(', ')}
               disabled={saving} spellCheck={false} placeholder={{
                 domains: 'app.example.test, shop.example.test', excluded_ips: '192.0.2.10, 2001:db8::/48',
                 sensitive_fields: 'password, token, card_number',
@@ -70,7 +74,7 @@ export function SecuritySettings({ cid }: { cid: string }) {
               <legend className="mb-2 text-sm font-medium">{t(`security.${scope}`)}</legend>
               {(['requests', 'events'] as const).map((metric) => (
                 <Input key={metric} type="number" required min={0} max={4294967295} step={1}
-                  name={`${scope}.${metric}`} label={t(`security.${metric}`)} defaultValue={String(data[scope][metric])} />
+                  name={`${scope}.${metric}`} label={t(`security.${metric}`)} defaultValue={String(policy[scope][metric])} />
               ))}
             </fieldset>
           ))}

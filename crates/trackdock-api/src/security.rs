@@ -224,10 +224,14 @@ enum Scope {
     Key(Uuid),
 }
 type Bucket = (Uuid, Scope);
+const MAX_BUCKETS_PER_PROJECT: usize = 10_000;
+const MAX_TOTAL_BUCKETS: usize = 250_000;
+
 #[derive(Default)]
 struct Window {
     minute: i64,
     counts: HashMap<Bucket, Limits>,
+    per_project: HashMap<Uuid, usize>,
 }
 
 impl Window {
@@ -238,18 +242,35 @@ impl Window {
         n: u32,
         events: bool,
     ) -> Result<(), ApiError> {
+        self.charge_with_caps(minute, buckets, n, events, MAX_BUCKETS_PER_PROJECT, MAX_TOTAL_BUCKETS)
+    }
+
+    fn charge_with_caps(
+        &mut self,
+        minute: i64,
+        buckets: &[(Bucket, u32)],
+        n: u32,
+        events: bool,
+        max_per_project: usize,
+        max_total: usize,
+    ) -> Result<(), ApiError> {
         if self.minute != minute {
             self.counts.clear();
+            self.per_project.clear();
             self.minute = minute;
         }
-        // Check all scopes before charging any. Bound memory even under high IP churn.
+        // Check all scopes before charging any. Bound per-project memory so IP churn on one
+        // tenant cannot exhaust the rate-limiter table and starve unrelated projects.
         for (bucket, max) in buckets {
             if *max == 0 {
                 continue;
             }
             let current = self.counts.get(bucket);
-            if current.is_none() && self.counts.len() >= 100_000 {
-                return Err(TrackdockError::RateLimited.into());
+            if current.is_none() {
+                let project_used = self.per_project.get(&bucket.0).copied().unwrap_or(0);
+                if project_used >= max_per_project || self.counts.len() >= max_total {
+                    return Err(TrackdockError::RateLimited.into());
+                }
             }
             let used = current.map_or(0, |c| if events { c.events } else { c.requests });
             if n > max.saturating_sub(used) {
@@ -260,7 +281,11 @@ impl Window {
             if *max == 0 {
                 continue;
             }
+            let is_new = !self.counts.contains_key(bucket);
             let counter = self.counts.entry(*bucket).or_default();
+            if is_new {
+                *self.per_project.entry(bucket.0).or_default() += 1;
+            }
             if events {
                 counter.events += n;
             } else {
@@ -277,7 +302,9 @@ pub struct Limiter(Arc<Mutex<Window>>);
 pub struct Admission {
     pub policy: Policy,
     pub ip: IpAddr,
+    pub trust_headers: bool,
     pub project_type: trackdock_core::ProjectType,
+    pub project_domain: String,
     limiter: Limiter,
     project: Uuid,
     key: Uuid,
@@ -295,7 +322,10 @@ impl Admission {
         let peer = extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
-        let forwarded = if state.config.trust_proxy {
+        // Keep IP extraction aligned with Geo/country header trust policy: honor forwarded headers
+        // when TRACKDOCK_TRUST_PROXY=true or in in-process test requests with no TCP socket peer.
+        let trust_headers = state.config.trust_proxy || peer.is_none();
+        let forwarded = if trust_headers {
             trackdock_ingest::extract_client_ip(|k| headers.get(k)?.to_str().ok())
                 .and_then(|s| s.parse().ok())
         } else {
@@ -311,7 +341,9 @@ impl Admission {
         let admission = Self {
             policy,
             ip,
+            trust_headers,
             project_type: project.project_type,
+            project_domain: project.domain,
             project: client.project_id,
             key: client.id,
             limiter: extensions
@@ -400,5 +432,21 @@ mod tests {
         assert!(window.charge(10, &[(b, 2), (a, 1)], 1, false).is_err());
         assert!(window.charge(10, &[(b, 2)], 1, false).is_ok());
         assert!(window.charge(11, &[(a, 1)], 1, false).is_ok());
+    }
+
+    #[test]
+    fn per_project_bucket_cap_isolates_noisy_tenants() {
+        let mut window = Window::default();
+        let noisy = Uuid::now_v7();
+        let innocent = Uuid::now_v7();
+        let ip1 = Scope::Ip("192.0.2.1".parse().unwrap());
+        let ip2 = Scope::Ip("192.0.2.2".parse().unwrap());
+        let ip3 = Scope::Ip("192.0.2.3".parse().unwrap());
+        assert!(window.charge_with_caps(10, &[((noisy, ip1), 5)], 1, false, 2, 10).is_ok());
+        assert!(window.charge_with_caps(10, &[((noisy, ip2), 5)], 1, false, 2, 10).is_ok());
+        // Noisy tenant hits its own per-project cap on a 3rd distinct IP
+        assert!(window.charge_with_caps(10, &[((noisy, ip3), 5)], 1, false, 2, 10).is_err());
+        // Unrelated project remains unaffected
+        assert!(window.charge_with_caps(10, &[((innocent, ip3), 5)], 1, false, 2, 10).is_ok());
     }
 }

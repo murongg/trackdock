@@ -9,12 +9,11 @@ mod routes_platform;
 mod security;
 
 use std::convert::Infallible;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, Extensions, HeaderMap, StatusCode, Uri};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -406,7 +405,6 @@ async fn ingest_track(
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     let ingest = state.dispatcher.begin_ingest().await;
-    let peer = extensions.get::<ConnectInfo<SocketAddr>>().copied();
     // Parse raw bytes directly so both `application/json` and `text/plain` (sendBeacon) work
     // without forcing CORS preflight OPTIONS requests.
     let is_openpanel =
@@ -457,14 +455,10 @@ async fn ingest_track(
         .and_then(|v| v.to_str().ok());
     let parsed_ua = parse_user_agent_with_hints(ua, ch_model, ch_platform_version);
     let (browser, os, device) = (parsed_ua.browser, parsed_ua.os, parsed_ua.device);
-    // Trust forwarded proxy IP/country headers only when TRACKDOCK_TRUST_PROXY=true (or in
-    // unit tests without a TCP socket peer). On direct deployments, always use the peer IP so
-    // visitors are not collapsed into 0.0.0.0 and cannot spoof geo headers.
-    let trust_headers = state.config.trust_proxy || peer.is_none();
     let ip = admission.ip.to_string();
     let geo = state.geoip.lookup_str(&ip);
     let network = ip.parse().ok().and_then(|ip| state.asn.lookup_network(ip));
-    let country = if trust_headers {
+    let country = if admission.trust_headers {
         headers
             .get("cf-ipcountry")
             .or_else(|| headers.get("x-vercel-ip-country"))

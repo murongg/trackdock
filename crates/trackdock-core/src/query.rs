@@ -128,6 +128,8 @@ pub enum StandardColumn {
     Country,
     Region,
     City,
+    Asn,
+    NetworkProvider,
     Device,
     Browser,
     Os,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import threading
 import time
@@ -223,7 +224,18 @@ class TrackdockClient:
         self.track("$ai_generation", profile_id=profile_id, properties=props)
 
     def track_crawler_hits(self, hits: List[Dict[str, Any]]) -> Dict[str, Any]:
-        return self._post_json("/v1/ingest/crawlers", {"hits": hits})
+        """Each hit may include client_ip from a direct peer or trusted proxy."""
+        batch = [hit.copy() for hit in hits]
+        for hit in batch:
+            ip = hit.pop("client_ip", None)
+            if not isinstance(ip, str) or "%" in ip:
+                continue
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            hit["client_ip"] = ip
+        return self._post_json("/v1/ingest/crawlers", {"hits": batch})
 
     def flush(self) -> int:
         with self._lock:

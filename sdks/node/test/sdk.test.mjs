@@ -67,6 +67,28 @@ test('batches track, revenue, aiGeneration and sends crawler hits with client he
   }
 });
 
+test('crawler IP is per hit and invalid or missing addresses are omitted', async () => {
+  let batch;
+  const client = createTrackdockServer({
+    clientId: 'td_pub_demo', apiUrl: 'https://analytics.example.test', flushIntervalMs: 0,
+    fetchImpl: async (_, init) => {
+      batch = JSON.parse(init.body).hits;
+      return Response.json({ accepted: 4, ignored: 0 });
+    },
+  });
+  const hit = { path: '/docs', userAgent: 'GPTBot/1.0' };
+  await client.trackCrawlerHits([
+    { ...hit, clientIp: '192.0.2.10' },
+    { ...hit, clientIp: '2001:db8::7' },
+    { ...hit, clientIp: '192.0.2.10, 192.0.2.11' },
+    hit,
+  ]);
+  assert.equal(batch[0].client_ip, '192.0.2.10');
+  assert.equal(batch[1].client_ip, '2001:db8::7');
+  assert.equal('client_ip' in batch[2], false);
+  assert.equal('client_ip' in batch[3], false);
+});
+
 test('shutdown waits for an automatic flush', async () => {
   let release;
   const pending = new Promise(resolve => { release = resolve; });

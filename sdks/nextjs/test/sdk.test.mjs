@@ -57,6 +57,41 @@ test('createAiCrawlerReporter only reports AI crawlers and ignores human browser
   assert.equal(calls[0].init.headers['trackdock-client-id'], 'td_pub_next123');
 });
 
+test('crawler IP is opt-in and only comes from an explicit address or the configured header', async () => {
+  const hits = [];
+  const config = {
+    clientId: 'td_pub_demo',
+    apiUrl: 'https://analytics.example.test',
+    fetchImpl: async (_, init) => {
+      hits.push(JSON.parse(init.body));
+      return new Response(null, { status: 202 });
+    },
+  };
+  const hit = {
+    path: '/docs',
+    userAgent: 'GPTBot/1.0',
+    headers: new Headers({
+      'cf-connecting-ip': '2001:db8::7',
+      'x-forwarded-for': '192.0.2.9',
+      'cookie': 'synthetic=1',
+    }),
+  };
+  await createAiCrawlerReporter(config)(hit);
+  const report = createAiCrawlerReporter({ ...config, trustedIpHeader: 'cf-connecting-ip' });
+  await report(hit);
+  await report({ ...hit, clientIp: '192.0.2.10' });
+  assert.equal('client_ip' in hits[0], false);
+  assert.equal(hits[1].client_ip, '2001:db8::7');
+  assert.equal('headers' in hits[1], false);
+  assert.equal(hits[2].client_ip, '192.0.2.10');
+
+  for (const invalid of ['192.0.2.1, 192.0.2.2', '999.1.1.1', '1::2::3', '192.0.2.1:443', '']) {
+    hit.headers.set('cf-connecting-ip', invalid);
+    assert.equal(await report(hit), true);
+    assert.equal('client_ip' in hits.at(-1), false);
+  }
+});
+
 test('client helpers are SSR-safe and preserve command order across script loading', async () => {
   const td = await import('../dist/index.js');
   td.trackScreenView('/server');

@@ -67,6 +67,8 @@ const FILTER_FIELDS: FilterFieldMeta[] = [
   { key: 'country', labelKey: 'overview.filter.field.country', group: 'geo', suggestable: true },
   { key: 'region', labelKey: 'overview.filter.field.region', group: 'geo', suggestable: true },
   { key: 'city', labelKey: 'overview.filter.field.city', group: 'geo', suggestable: true },
+  { key: 'network_provider', labelKey: 'network.provider', group: 'geo', suggestable: true },
+  { key: 'asn', labelKey: 'network.asn', group: 'geo', suggestable: true },
   // Technology
   { key: 'device', labelKey: 'overview.filter.field.device', group: 'tech', suggestable: true },
   { key: 'browser', labelKey: 'overview.filter.field.browser', group: 'tech', suggestable: true },

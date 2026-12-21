@@ -711,6 +711,8 @@ mod tests {
             country: String::new(),
             region: String::new(),
             city: String::new(),
+            asn: String::new(),
+            network_provider: String::new(),
             device: String::new(),
             browser: String::new(),
             os: String::new(),

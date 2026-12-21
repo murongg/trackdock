@@ -10,6 +10,7 @@ blake3.workspace = true
 chrono.workspace = true
 hex = "0.4"
 hmac = "0.12"
+ipnet = "2"
 maxminddb.workspace = true
 scrypt = { version = "0.11", default-features = false }
 serde.workspace = true

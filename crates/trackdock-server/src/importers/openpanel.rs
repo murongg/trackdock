@@ -230,6 +230,8 @@ pub(crate) fn map_openpanel_event(
         country: row.country.trim().trim_end_matches('\0').to_string(),
         region: row.region,
         city: row.city,
+        asn: String::new(),
+        network_provider: String::new(),
         device: normalize_device(&row.device),
         browser: row.browser,
         os: row.os,

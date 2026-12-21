@@ -76,6 +76,8 @@ fn parse_field_ref(raw: &str) -> Result<FieldRef, TrackdockError> {
         "country" => StandardColumn::Country,
         "region" => StandardColumn::Region,
         "city" => StandardColumn::City,
+        "asn" => StandardColumn::Asn,
+        "network_provider" => StandardColumn::NetworkProvider,
         "device" => StandardColumn::Device,
         "browser" => StandardColumn::Browser,
         "os" => StandardColumn::Os,

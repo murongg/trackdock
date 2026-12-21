@@ -167,6 +167,8 @@ pub(crate) fn map_plausible_event(
         country: row.country_code.trim().trim_end_matches('\0').to_string(),
         region: String::new(),
         city: String::new(),
+        asn: String::new(),
+        network_provider: String::new(),
         device: normalize_device(&row.screen_size),
         browser: row.browser,
         os: row.operating_system,

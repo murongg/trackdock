@@ -12,6 +12,7 @@ import {
   Globe,
   Layers,
   Link2,
+  Network,
   Radio,
   Search,
   Sparkles,
@@ -179,7 +180,7 @@ export function OverviewPage({
   const [sourceSort, setSourceSort] = useState<'views' | 'secondary'>('views');
   const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
   const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
-  const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities'>('countries');
+  const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities' | 'network_provider' | 'asn'>('countries');
   const [techTab, setTechTab] = useState<TechDimensionTab>('devices');
   const [techSort, setTechSort] = useState<'views' | 'secondary'>('views');
   const [sourceSearch, setSourceSearch] = useState('');
@@ -222,6 +223,7 @@ export function OverviewPage({
     setTechSearch('');
     setActiveMetric('visitors');
     setPageTab('top');
+    setGeoTab('countries');
     setTechTab('devices');
   }, [clientId]);
 
@@ -269,7 +271,21 @@ export function OverviewPage({
         sourceTab === 'ai_engines'
           ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
           : filterRules;
-      const geoDim = geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city';
+      const geoIsNetwork =
+        projectType !== 'backend' && (geoTab === 'network_provider' || geoTab === 'asn');
+      const geoDim =
+        geoTab === 'countries'
+          ? 'country'
+          : geoTab === 'regions'
+            ? 'region'
+            : geoTab === 'cities'
+              ? 'city'
+              : geoIsNetwork
+                ? geoTab
+                : 'country';
+      const geoFilters = geoIsNetwork
+        ? [...filterRules, { field: { kind: 'column' as const, name: geoDim }, op: 'is_set' }]
+        : filterRules;
       const techDimKey =
         techTab === 'devices'
           ? 'device'
@@ -438,7 +454,7 @@ export function OverviewPage({
           range: dateRange,
           dimension: { kind: 'column', name: geoDim },
           agg: 'unique_users',
-          filters: filterRules,
+          filters: geoFilters,
           limit: 10,
         }),
         projectType === 'backend'
@@ -1429,36 +1445,85 @@ export function OverviewPage({
           </OpWidgetBody>
         </OpWidget>
 
-        {/* Row 3: Top Geography (col-span-3) + Acquisition Mix Donut (col-span-3) */}
+        {/* Row 3: Geography & Networks (col-span-3) + Acquisition Mix Donut (col-span-3) */}
         <OpWidget className="col-span-6 md:col-span-3">
-          <OpWidgetHead
-            title={t('overview.geography')}
-            icon={<Globe className="size-3.5" />}
-            actions={
-              <OpWidgetTabs
+          <div className="flex items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+            <div className="flex items-center gap-2">
+              <span className="pb-1 text-muted-foreground">
+                {geoTab === 'network_provider' || geoTab === 'asn' ? (
+                  <Network className="size-3.5" />
+                ) : (
+                  <Globe className="size-3.5" />
+                )}
+              </span>
+              <Tabs
                 value={geoTab}
-                onChange={setGeoTab}
-                items={[
-                  { value: 'countries', label: t('overview.countries') },
-                  { value: 'regions', label: t('overview.regions') },
-                  { value: 'cities', label: t('overview.cities') },
-                ]}
-              />
-            }
-          />
+                onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                variant="underline"
+              >
+                <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                  <TabsTrigger value="countries" className="px-2 py-2 text-xs">
+                    {t('overview.countries')}
+                  </TabsTrigger>
+                  <TabsTrigger value="regions" className="px-2 py-2 text-xs">
+                    {t('overview.regions')}
+                  </TabsTrigger>
+                  <TabsTrigger value="cities" className="px-2 py-2 text-xs">
+                    {t('overview.cities')}
+                  </TabsTrigger>
+                  {projectType !== 'backend' && (
+                    <>
+                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">
+                        {t('network.provider')}
+                      </TabsTrigger>
+                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">
+                        {t('network.asn')}
+                      </TabsTrigger>
+                    </>
+                  )}
+                </TabsList>
+              </Tabs>
+            </div>
+          </div>
           <OpWidgetBody>
             <OpRankList
               rows={geos}
-              renderIcon={(k) => <GeoRowIcon kind={geoTab} value={k} />}
+              totalVisitors={
+                geoTab === 'network_provider' || geoTab === 'asn'
+                  ? metrics?.unique_visitors
+                  : undefined
+              }
+              mono={geoTab === 'asn'}
+              renderIcon={(k) =>
+                geoTab === 'network_provider' || geoTab === 'asn' ? (
+                  <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                    <Network className="size-3.5" />
+                  </span>
+                ) : (
+                  <GeoRowIcon kind={geoTab} value={k} />
+                )
+              }
               isSelected={(k) =>
                 isFiltered(
-                  geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city',
+                  geoTab === 'countries'
+                    ? 'country'
+                    : geoTab === 'regions'
+                      ? 'region'
+                      : geoTab === 'cities'
+                        ? 'city'
+                        : geoTab,
                   k,
                 )
               }
               onPick={(k) =>
                 toggleFilter(
-                  geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city',
+                  geoTab === 'countries'
+                    ? 'country'
+                    : geoTab === 'regions'
+                      ? 'region'
+                      : geoTab === 'cities'
+                        ? 'city'
+                        : geoTab,
                   k,
                 )
               }
@@ -1644,12 +1709,14 @@ function OpDualRankTable({
 
 function OpRankList({
   rows,
+  totalVisitors,
   mono,
   renderIcon,
   isSelected,
   onPick,
 }: {
   rows: BreakdownRowDto[];
+  totalVisitors?: number;
   mono?: boolean;
   renderIcon?: (key: string) => React.ReactNode;
   isSelected: (key: string) => boolean;
@@ -1663,7 +1730,7 @@ function OpRankList({
       </div>
     );
   }
-  const total = rows.reduce((acc, r) => acc + r.value, 0) || 1;
+  const total = (totalVisitors ?? rows.reduce((acc, r) => acc + r.value, 0)) || 1;
   const max = rows[0]?.value || 1;
 
   return (
@@ -1675,6 +1742,7 @@ function OpRankList({
         return (
           <button
             key={row.key}
+            title={row.key}
             type="button"
             onClick={() => onPick(row.key)}
             className={cn(

@@ -1,3 +1,4 @@
+mod crawler;
 mod importers;
 mod migrate;
 mod seed;
@@ -364,6 +365,13 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
         });
     }
 
+    let crawler_ranges = trackdock_ingest::CrawlerRanges::default();
+    if config.verify_crawlers {
+        if let Err(err) = crawler::start_refresh(crawler_ranges.clone()) {
+            warn!(%err, "crawler verification disabled");
+        }
+    }
+    let asn = GeoIpResolver::from_optional_path(config.asn_db_path.as_deref());
     let geoip = GeoIpResolver::from_optional_path(config.geoip_db_path.as_deref());
     let cache = build_cache(&config.cache);
     let realtime = build_realtime_broker(&config.queue, &dispatcher).await;
@@ -380,6 +388,8 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
         events,
         dispatcher,
         geoip,
+        asn,
+        crawler_ranges,
         cache,
         realtime,
         auth_secret,

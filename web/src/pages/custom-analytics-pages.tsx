@@ -675,7 +675,7 @@ function LiveChartRenderer({
   if (spec.chartType === 'table') {
     const total = breakdown.reduce((a, b) => a + b.value, 0) || 1;
     const cols: TableColumn<BreakdownRowDto>[] = [
-      { key: 'key', header: spec.breakdown === 'none' ? 'Event' : spec.breakdown, sortable: true },
+      { key: 'key', header: spec.breakdown === 'none' ? 'Event' : t(DIM_LABEL_KEYS[spec.breakdown]), sortable: true },
       {
         key: 'value',
         header: 'Value',
@@ -1481,6 +1481,8 @@ const DIM_LABEL_KEYS: Record<CustomBreakdownKey, MessageKey> = {
   country: 'studio.dim.country',
   region: 'studio.dim.region',
   city: 'studio.dim.city',
+  network_provider: 'network.provider',
+  asn: 'network.asn',
   device: 'studio.dim.device',
   os: 'studio.dim.os',
   browser: 'studio.dim.browser',

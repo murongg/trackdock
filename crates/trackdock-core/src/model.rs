@@ -46,6 +46,10 @@ pub struct EnrichedEvent {
     pub country: String,
     pub region: String,
     pub city: String,
+    #[serde(default)]
+    pub asn: String,
+    #[serde(default)]
+    pub network_provider: String,
     pub device: String,
     pub browser: String,
     pub os: String,
@@ -127,12 +131,46 @@ pub enum ProfileMutation {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrawlerVerification {
+    #[default]
+    Unverified,
+    Verified,
+    Suspected,
+}
+
+impl CrawlerVerification {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Suspected => "suspected",
+            Self::Unverified => "unverified",
+        }
+    }
+}
+
+impl From<&str> for CrawlerVerification {
+    fn from(value: &str) -> Self {
+        match value {
+            "verified" => Self::Verified,
+            "suspected" => Self::Suspected,
+            _ => Self::Unverified,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiCrawlerHit {
     pub hit_id: Uuid,
     pub project_id: Uuid,
     pub bot_name: String,
     pub bot_category: String,
+    // Older WAL entries have neither field. Never serialize a raw client IP here.
+    #[serde(default)]
+    pub verification: CrawlerVerification,
+    #[serde(default)]
+    pub network: String,
     pub method: String,
     pub path: String,
     pub status_code: u16,
@@ -152,6 +190,10 @@ pub struct LiveEventDto {
     pub channel: String,
     pub ai_engine: String,
     pub country: String,
+    #[serde(default)]
+    pub asn: String,
+    #[serde(default)]
+    pub network_provider: String,
     pub created_at_ms: i64,
 }
 
@@ -166,6 +208,8 @@ impl From<&EnrichedEvent> for LiveEventDto {
             channel: e.channel.clone(),
             ai_engine: e.ai_engine.clone(),
             country: e.country.clone(),
+            asn: e.asn.clone(),
+            network_provider: e.network_provider.clone(),
             created_at_ms: e.created_at_ms,
         }
     }
@@ -267,12 +311,50 @@ pub struct CrawlerBotStat {
     pub error_hits: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrawlerSourceStat {
+    pub bot_name: String,
+    pub bot_category: String,
+    pub verification: CrawlerVerification,
+    pub network: String,
+    pub hits: u64,
+    pub error_hits: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CrawlerSummaryResult {
     pub total_hits: u64,
     pub error_hits: u64,
     pub by_bot: Vec<CrawlerBotStat>,
+    pub by_source: Vec<CrawlerSourceStat>,
     pub top_paths: Vec<(String, u64)>,
+}
+
+impl CrawlerSummaryResult {
+    // Keep the original per-bot totals even when a bot spans multiple networks or verdicts.
+    pub fn from_sources(by_source: Vec<CrawlerSourceStat>, top_paths: Vec<(String, u64)>) -> Self {
+        let mut bots = std::collections::BTreeMap::new();
+        for row in &by_source {
+            let totals = bots
+                .entry((&row.bot_name, &row.bot_category))
+                .or_insert_with(|| CrawlerBotStat {
+                    bot_name: row.bot_name.clone(),
+                    bot_category: row.bot_category.clone(),
+                    ..Default::default()
+                });
+            totals.hits += row.hits;
+            totals.error_hits += row.error_hits;
+        }
+        let mut by_bot: Vec<_> = bots.into_values().collect();
+        by_bot.sort_by_key(|row| std::cmp::Reverse(row.hits));
+        Self {
+            total_hits: by_bot.iter().map(|b| b.hits).sum(),
+            error_hits: by_bot.iter().map(|b| b.error_hits).sum(),
+            by_bot,
+            by_source,
+            top_paths,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

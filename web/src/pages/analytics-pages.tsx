@@ -34,6 +34,7 @@ import {
   buildDateRange,
   subscribeLive,
   formatAmount,
+  formatNetwork,
   formatRevenue,
   trackdockApi,
   type EnrichedEventDto,
@@ -387,6 +388,12 @@ export function EventsPage({
                     .join(', ') || '—'}
                 </span>
               </div>
+              {(selectedEvent.network_provider || selectedEvent.asn) && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-muted-foreground">{t('geo.network')}</span>
+                  <span className="text-right">{formatNetwork(selectedEvent)}</span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span className="text-muted-foreground">{t('events.detail.tech')}</span>
                 <span>
@@ -488,15 +495,17 @@ export function ProfilesPage({
   }, [loadProfiles, refreshTick]);
 
   useEffect(() => {
-    if (!clientId || !selectedProfile) {
-      setTimeline(null);
-      return;
-    }
+    setTimeline(null);
+    if (!clientId || !selectedProfile) return;
+    let active = true;
     void trackdockApi
       .profileTimeline(clientId, selectedProfile.profile_id, 80)
-      .then(setTimeline)
-      .catch(() => setTimeline(null));
+      .then((page) => { if (active) setTimeline(page); })
+      .catch(() => { if (active) setTimeline(null); });
+    return () => { active = false; };
   }, [clientId, selectedProfile]);
+
+  const latestNetwork = timeline?.events.find((event) => event.network_provider || event.asn);
 
   // Build 8-week activity heatmap from the profile's real event timestamps
   const { heatValues, heatMax } = useMemo(() => {
@@ -615,6 +624,12 @@ export function ProfilesPage({
               )}
             </CardHeader>
             <CardContent className="space-y-5">
+              {latestNetwork && (
+                <div className="flex flex-wrap justify-between gap-2 text-xs">
+                  <span className="text-muted-foreground">{t('network.latest')}</span>
+                  <span>{formatNetwork(latestNetwork)}</span>
+                </div>
+              )}
               {/* Activity Heatmap */}
               <div className="rounded-lg border border-border bg-muted/15 p-3">
                 <div className="mb-2 text-[11px] font-medium text-muted-foreground">
@@ -673,7 +688,7 @@ export function ProfilesPage({
                       // beUI Timeline parses `date` with `new Date()` + Intl.DateTimeFormat; pass a real Date.
                       date: new Date(e.created_at_ms),
                       title: `${e.name}${e.path ? ` · ${e.path}` : ''}${e.revenue ? ` (${formatAmount(e.revenue, e.currency)})` : ''}`,
-                      meta: [e.ai_engine || e.channel, e.browser, e.country]
+                      meta: [e.ai_engine || e.channel, e.browser, e.country, formatNetwork(e)]
                         .filter(Boolean)
                         .join(' · '),
                     }))}

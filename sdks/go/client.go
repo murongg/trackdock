@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -158,6 +160,7 @@ type CrawlerHit struct {
 	BotName       string `json:"bot_name,omitempty"`
 	BotCategory   string `json:"bot_category,omitempty"`
 	Timestamp     int64  `json:"timestamp,omitempty"`
+	ClientIP      string `json:"client_ip,omitempty"` // Direct peer or trusted proxy address.
 }
 
 // TrackCrawlerHits sends one or more AI crawler hits to POST /v1/ingest/crawlers.
@@ -165,7 +168,11 @@ func (c *Client) TrackCrawlerHits(ctx context.Context, hits []CrawlerHit) error 
 	if len(hits) == 0 {
 		return nil
 	}
+	hits = slices.Clone(hits)
 	for i := range hits {
+		if net.ParseIP(hits[i].ClientIP) == nil {
+			hits[i].ClientIP = ""
+		}
 		if hits[i].Method == "" {
 			hits[i].Method = "GET"
 		}

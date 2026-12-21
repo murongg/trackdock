@@ -25,6 +25,7 @@ import {
 } from '@/components/openpanel-layout';
 import { RealtimeWorldMap, type LiveMapPulse } from '@/components/realtime-world-map';
 import {
+  formatNetwork,
   subscribeLive,
   trackdockApi,
   type BreakdownRowDto,
@@ -43,6 +44,8 @@ interface LiveFeedItem {
   ai_engine: string;
   country: string;
   city?: string;
+  asn: string;
+  network_provider: string;
   created_at_ms: number;
 }
 
@@ -517,6 +520,7 @@ export function RealtimePage({
                 ) : (
                   <div className="space-y-2.5">
                     {visibleFeed.slice(0, 4).map((ev, idx) => {
+                      const network = formatNetwork(ev);
                       const code = ev.country?.trim().toUpperCase();
                       const isIso = Boolean(code && /^[A-Z]{2}$/.test(code));
                       const locationName =
@@ -556,6 +560,11 @@ export function RealtimePage({
                               <span className="font-mono text-muted-foreground">
                                 {ev.path || '/'} {t('realtime.fromSource', { source: rawSource })}
                               </span>
+                              {network && (
+                                <span className="block truncate text-[11px] text-muted-foreground" title={network}>
+                                  {network}
+                                </span>
+                              )}
                             </div>
                           </div>
                           <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -595,6 +604,7 @@ export function RealtimePage({
             ) : (
               <div className="grid gap-1.5 md:grid-cols-2">
                 {visibleFeed.slice(0, 20).map((ev) => {
+                  const network = formatNetwork(ev);
                   const isAi = Boolean(ev.ai_engine) || ev.channel === 'ai_search';
                   return (
                     <div
@@ -622,6 +632,11 @@ export function RealtimePage({
                           {' · '}
                           {ev.path || '/'}
                         </div>
+                        {network && (
+                          <div className="truncate text-[11px] text-muted-foreground" title={network}>
+                            {network}
+                          </div>
+                        )}
                       </div>
                       <div className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-muted-foreground">
                         {ev.country && <span>{countryCodeToFlag(ev.country)}</span>}

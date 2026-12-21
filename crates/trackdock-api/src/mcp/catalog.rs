@@ -185,7 +185,7 @@ pub(crate) fn mcp_tool_definitions(can_write: bool) -> Value {
         ),
         read_tool(
             "query_breakdown",
-            "Break down events by any standard column (name, path, channel, ai_engine, referrer, country, region, city, device, browser, os, source, currency) or custom property (`props.<key>`). Accepts full `query` or flat params.",
+            "Break down events by any standard column (name, path, channel, ai_engine, referrer, country, region, city, asn, network_provider, device, browser, os, source, currency) or custom property (`props.<key>`). Accepts full `query` or flat params.",
             json!({
                 "project_id": { "type": "string" },
                 "project_slug": { "type": "string" },

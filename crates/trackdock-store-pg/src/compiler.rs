@@ -22,6 +22,8 @@ pub fn pg_column_name(col: StandardColumn) -> &'static str {
         StandardColumn::Country => "country",
         StandardColumn::Region => "region",
         StandardColumn::City => "city",
+        StandardColumn::Asn => "asn",
+        StandardColumn::NetworkProvider => "network_provider",
         StandardColumn::Device => "device",
         StandardColumn::Browser => "browser",
         StandardColumn::Os => "os",

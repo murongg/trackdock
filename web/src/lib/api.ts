@@ -126,6 +126,8 @@ export interface EnrichedEventDto {
   country: string;
   region: string;
   city: string;
+  asn: string;
+  network_provider: string;
   device: string;
   browser: string;
   os: string;
@@ -172,10 +174,16 @@ export interface CrawlerBotStatDto {
   error_hits: number;
 }
 
+export interface CrawlerSourceStatDto extends CrawlerBotStatDto {
+  verification: 'verified' | 'suspected' | 'unverified';
+  network: string;
+}
+
 export interface CrawlerSummaryDto {
   total_hits: number;
   error_hits: number;
   by_bot: CrawlerBotStatDto[];
+  by_source: CrawlerSourceStatDto[];
   top_paths: [string, number][];
 }
 
@@ -1216,6 +1224,10 @@ export function formatAmount(amount: number, currency?: string | null) {
     return amount.toLocaleString(locale, { maximumFractionDigits: 4 }) + ' ' + (currency || 'XXX');
   }
   return amount.toLocaleString(locale, { style: 'currency', currency, currencyDisplay: 'code' });
+}
+
+export function formatNetwork(event: Pick<EnrichedEventDto, 'network_provider' | 'asn'>) {
+  return [event.network_provider, event.asn].filter(Boolean).join(' · ');
 }
 
 export function formatRevenue(totals?: Record<string, number>) {

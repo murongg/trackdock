@@ -1355,44 +1355,69 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                   </Button>
                 </div>
               ) : (
-                <>
+                <form
+                  method="post"
+                  autoComplete="on"
+                  className="space-y-3"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const form = new FormData(e.currentTarget);
+                    const emailVal = (authEmail || String(form.get('email') ?? '')).trim();
+                    const nameVal = (authName || String(form.get('name') ?? '')).trim();
+                    const passVal = authPassword || String(form.get('password') ?? '');
+                    if (!emailVal || passVal.length < 8) return;
+                    try {
+                      const res = authStatus?.has_owner
+                        ? await trackdockApi.authLogin(emailVal, passVal)
+                        : await trackdockApi.authRegister(emailVal, nameVal || 'Owner', passVal);
+                      setStoredAuthToken(res.token);
+                      setAuthPassword('');
+                      toast.success(`Signed in as ${res.user.email}`);
+                      await onRefreshAuthAndOrgs(res.orgs[0]?.org.id);
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'Authentication failed');
+                    }
+                  }}
+                >
                   <div className="grid gap-2 sm:grid-cols-3">
-                    <Input value={authEmail} onChange={setAuthEmail} placeholder="owner@example.test" />
+                    <Input
+                      name="email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      required
+                      value={authEmail}
+                      onChange={setAuthEmail}
+                      placeholder="owner@example.test"
+                    />
                     {!authStatus?.has_owner && (
                       <Input
+                        name="name"
+                        type="text"
+                        autoComplete="name"
                         value={authName}
                         onChange={setAuthName}
                         placeholder={t('settings.auth.displayNamePlaceholder')}
                       />
                     )}
                     <Input
+                      name="password"
+                      type="password"
+                      autoComplete={authStatus?.has_owner ? 'current-password' : 'new-password'}
+                      minLength={8}
+                      required
                       value={authPassword}
                       onChange={setAuthPassword}
-                      type="password"
                       placeholder={t('auth.password')}
                     />
                   </div>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={!authEmail || authPassword.length < 8}
-                    onClick={async () => {
-                      try {
-                        const res = authStatus?.has_owner
-                          ? await trackdockApi.authLogin(authEmail, authPassword)
-                          : await trackdockApi.authRegister(authEmail, authName || 'Owner', authPassword);
-                        setStoredAuthToken(res.token);
-                        setAuthPassword('');
-                        toast.success(`Signed in as ${res.user.email}`);
-                        await onRefreshAuthAndOrgs(res.orgs[0]?.org.id);
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : 'Authentication failed');
-                      }
-                    }}
-                  >
+                  <Button type="submit" size="sm" variant="primary">
                     {authStatus?.has_owner ? t('common.signIn') : t('settings.auth.registerOwner')}
                   </Button>
-                </>
+                </form>
               )}
             </CardContent>
           </Card>

@@ -92,21 +92,28 @@ export function PublicSharePage({ token }: { token: string }) {
           </CardHeader>
           <CardContent>
             <form
+              method="post"
+              autoComplete="on"
               className="space-y-3"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!password.trim()) return;
-                setSubmittedPassword(password);
+                const form = new FormData(e.currentTarget);
+                const resolved = password || String(form.get('password') ?? '');
+                if (!resolved.trim()) return;
+                setSubmittedPassword(resolved);
                 setSubmitNonce((n) => n + 1);
               }}
             >
               <Input
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
                 value={password}
                 onChange={(v) => {
                   setPassword(v);
                   if (passwordError) setPasswordError(null);
                 }}
-                type="password"
                 placeholder={t('share.passwordPlaceholder')}
               />
               {passwordError && (
@@ -119,7 +126,7 @@ export function PublicSharePage({ token }: { token: string }) {
                 size="sm"
                 variant="primary"
                 className="w-full"
-                disabled={!password.trim() || loading}
+                disabled={loading}
               >
                 {t('share.unlock')}
               </Button>

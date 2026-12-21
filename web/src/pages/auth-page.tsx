@@ -183,20 +183,29 @@ export function AuthPage({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    // Fall back to DOM FormData so browser/1Password pre-interaction autofill still submits cleanly.
+    const form = new FormData(e.currentTarget);
+    const resolvedEmail = (email || String(form.get('email') ?? '')).trim();
+    const resolvedName = (name || String(form.get('name') ?? '')).trim();
+    const resolvedPassword = password || String(form.get('password') ?? '');
+    const resolvedOrgName = (orgName || String(form.get('organization') ?? '')).trim();
+    if (!resolvedEmail || resolvedPassword.length < 8 || (mode === 'register' && !resolvedName)) {
+      return;
+    }
     setSubmitting(true);
     setError('');
     try {
       if (mode === 'register') {
-        const res = await trackdockApi.authRegister(email.trim(), name.trim(), password, {
-          org_name: inviteToken ? undefined : orgName.trim() || undefined,
+        const res = await trackdockApi.authRegister(resolvedEmail, resolvedName, resolvedPassword, {
+          org_name: inviteToken ? undefined : resolvedOrgName || undefined,
           invite_token: inviteToken || undefined,
         });
         setStoredAuthToken(res.token);
         await onAuthenticated(res.orgs[0]?.org.id);
       } else {
-        const res = await trackdockApi.authLogin(email.trim(), password);
+        const res = await trackdockApi.authLogin(resolvedEmail, resolvedPassword);
         setStoredAuthToken(res.token);
         if (inviteToken) {
           const accepted = await trackdockApi.acceptOrgInvite(inviteToken);
@@ -575,8 +584,8 @@ export function AuthPage({
                 </div>
               )}
 
-              {/* Email & Password Form */}
-              <form onSubmit={handleSubmit} className="space-y-4">
+              {/* Email & Password Form — keyed by mode so password managers re-classify login vs signup */}
+              <form key={mode} method="post" autoComplete="on" onSubmit={handleSubmit} className="space-y-4">
                 {mode === 'register' && (
                   <div className="space-y-1.5">
                     <label htmlFor="auth-name" className="block text-xs font-medium text-foreground/90">
@@ -584,6 +593,10 @@ export function AuthPage({
                     </label>
                     <Input
                       id="auth-name"
+                      name="name"
+                      type="text"
+                      autoComplete="name"
+                      required
                       value={name}
                       onChange={setName}
                       leftIcon={<User className="size-4" />}
@@ -598,6 +611,14 @@ export function AuthPage({
                   </label>
                   <Input
                     id="auth-email"
+                    name="email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
                     value={email}
                     onChange={setEmail}
                     leftIcon={<Mail className="size-4" />}
@@ -611,9 +632,13 @@ export function AuthPage({
                   </label>
                   <Input
                     id="auth-password"
+                    name="password"
+                    type="password"
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    minLength={8}
+                    required
                     value={password}
                     onChange={setPassword}
-                    type="password"
                     leftIcon={<Lock className="size-4" />}
                     placeholder="••••••••"
                   />
@@ -629,6 +654,9 @@ export function AuthPage({
                     </label>
                     <Input
                       id="auth-orgName"
+                      name="organization"
+                      type="text"
+                      autoComplete="organization"
                       value={orgName}
                       onChange={setOrgName}
                       leftIcon={<Building2 className="size-4" />}
@@ -642,12 +670,7 @@ export function AuthPage({
                   size="md"
                   variant="primary"
                   className="mt-2 h-11 w-full rounded-xl text-sm font-medium"
-                  disabled={
-                    submitting ||
-                    !email.trim() ||
-                    password.length < 8 ||
-                    (mode === 'register' && !name.trim())
-                  }
+                  disabled={submitting}
                 >
                   <ShieldCheck className="size-4" />
                   {submitting

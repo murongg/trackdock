@@ -384,14 +384,14 @@ export function DateRangePicker({
             variant="segment"
             className="min-w-0 flex-1"
           >
-            <TabsList className="grid h-7 w-full grid-cols-3 p-0.5">
-              <TabsTrigger value="m" className="h-6 whitespace-nowrap px-1.5 text-[11px]">
+            <TabsList className="grid h-7 w-full grid-cols-3 border border-border/75 bg-muted/40 p-0.5">
+              <TabsTrigger value="m" className="h-6 w-full whitespace-nowrap px-1.5 text-[11px]">
                 {t('range.rolling.unit.m')}
               </TabsTrigger>
-              <TabsTrigger value="h" className="h-6 whitespace-nowrap px-1.5 text-[11px]">
+              <TabsTrigger value="h" className="h-6 w-full whitespace-nowrap px-1.5 text-[11px]">
                 {t('range.rolling.unit.h')}
               </TabsTrigger>
-              <TabsTrigger value="d" className="h-6 whitespace-nowrap px-1.5 text-[11px]">
+              <TabsTrigger value="d" className="h-6 w-full whitespace-nowrap px-1.5 text-[11px]">
                 {t('range.rolling.unit.d')}
               </TabsTrigger>
             </TabsList>

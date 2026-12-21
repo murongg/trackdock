@@ -409,7 +409,7 @@ export function DateRangePicker({
             className={cn(
               'rounded-xl border px-2.5 py-1.5 transition-colors',
               draftStartMs !== null && draftEndMs === null
-                ? 'border-blue-500/50 bg-blue-500/10'
+                ? 'border-[#93c5fd] bg-[#eff6ff] dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.12)]'
                 : 'border-border/75 bg-muted/20',
             )}
           >
@@ -424,7 +424,7 @@ export function DateRangePicker({
             className={cn(
               'rounded-xl border px-2.5 py-1.5 transition-colors',
               draftStartMs !== null && draftEndMs === null
-                ? 'border-dashed border-blue-500/50 bg-blue-500/5'
+                ? 'border-dashed border-[#93c5fd] bg-[#eff6ff]/70 dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.08)]'
                 : 'border-border/75 bg-muted/20',
             )}
           >
@@ -504,7 +504,7 @@ export function DateRangePicker({
                   className={cn(
                     'h-9 cursor-pointer rounded-xl border text-xs font-medium transition-colors',
                     isSelectedMonth
-                      ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
+                      ? 'border-[#93c5fd] bg-[#eff6ff] text-[#2563eb] dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.15)] dark:text-[#60a5fa]'
                       : 'border-border/70 bg-muted/20 text-foreground hover:bg-muted/60',
                     futureMonth && 'cursor-not-allowed opacity-35 hover:bg-muted/20',
                   )}
@@ -629,8 +629,10 @@ export function DateRangePicker({
                     onClick={() => handleSelectPreset(preset)}
                     className={cn(
                       'flex h-7 cursor-pointer items-center justify-center rounded-lg border px-2 text-[11px] font-medium transition-colors',
+                      // Avoid Tailwind v4 `oklab` alpha `color-mix` on rounded pill borders,
+                      // which triggers a Chromium Skia corner-arc green tint artifact in light mode.
                       active
-                        ? 'border-blue-500/50 bg-blue-500/15 text-blue-400'
+                        ? 'border-[#93c5fd] bg-[#eff6ff] text-[#2563eb] dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.15)] dark:text-[#60a5fa]'
                         : 'border-border/75 bg-muted/20 text-foreground/85 hover:border-border-strong hover:bg-muted/50 hover:text-foreground',
                     )}
                   >

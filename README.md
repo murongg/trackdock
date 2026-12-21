@@ -139,7 +139,8 @@ pnpm add @trackdock/node                   # Node.js / Edge server SDK
 pnpm add @trackdock/react-native           # React Native / Expo
 pnpm add @trackdock/desktop                # Electron / Tauri desktop apps
 pip install trackdock                      # Python (PyPI)
-go get github.com/trackdock/trackdock/sdks/go # Go module
+go get github.com/trackdock/trackdock-go   # Go module
+# SwiftPM: https://github.com/trackdock/trackdock-swift.git
 ```
 
 Import `createTrackdock`, `useTrackdock` and the provider or plugin from the adapter. Initialize one client in the browser entry point. In SSR apps, avoid sharing user state across requests. The caller owns the client and should call `td.destroy()` when permanently unmounting the app.

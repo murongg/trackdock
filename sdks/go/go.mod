@@ -1,3 +1,3 @@
-module github.com/trackdock/trackdock/sdks/go
+module github.com/trackdock/trackdock-go
 
 go 1.21

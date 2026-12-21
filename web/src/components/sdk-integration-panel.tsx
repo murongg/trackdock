@@ -369,9 +369,10 @@ window.addEventListener('beforeunload', () => {
           id: 'swift',
           label: 'Swift (iOS & macOS)',
           badge: 'SwiftPM',
+          installCmd: 'https://github.com/trackdock/trackdock-swift.git',
           filename: 'Analytics.swift',
           language: 'swift',
-          code: `// Add sdks/swift as a local Swift package and link the Trackdock product.
+          code: `// Package.swift: .package(url: "https://github.com/trackdock/trackdock-swift.git", from: "0.1.0")
 import Foundation
 import Trackdock
 
@@ -525,14 +526,14 @@ with TrackdockClient(
           id: 'go',
           label: 'Go',
           badge: 'Zero Deps',
-          installCmd: 'go get github.com/trackdock/trackdock/sdks/go',
+          installCmd: 'go get github.com/trackdock/trackdock-go',
           filename: 'analytics.go',
           language: 'go',
           code: `package main
 
 import (
 	"context"
-	trackdock "github.com/trackdock/trackdock/sdks/go"
+	trackdock "github.com/trackdock/trackdock-go"
 )
 
 func main() {

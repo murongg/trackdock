@@ -16,6 +16,7 @@ on:
           - npm
           - pypi
           - go
+          - swift
       dry_run:
         description: "Build, test and pack without publishing"
         required: true
@@ -195,3 +196,59 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "${GO_TAG}" -m "Release Go SDK ${GO_TAG}"
           git push origin "${GO_TAG}"
+
+      - name: Sync Go distribution mirror (trackdock/trackdock-go)
+        env:
+          SDK_MIRROR_TOKEN: ${{ secrets.SDK_MIRROR_TOKEN }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          VER="${TAG_NAME#sdk-v}"
+          if [ -z "$VER" ]; then
+            VER="$(node -p "require('./sdks/web/package.json').version")"
+          fi
+          if [ -z "$SDK_MIRROR_TOKEN" ]; then
+            echo "::warning::SDK_MIRROR_TOKEN secret is not set; skipping mirror push to trackdock/trackdock-go (run ./scripts/sync-sdk-mirrors.sh --target go --tag v${VER} locally)."
+            exit 0
+          fi
+          ARGS=(--target go --tag "v${VER}")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          bash scripts/sync-sdk-mirrors.sh "${ARGS[@]}"
+
+  sync-swift-mirror:
+    name: Test & Sync Swift SDK (trackdock/trackdock-swift)
+    if: ${{ github.event_name == 'push' || inputs.targets == 'all' || inputs.targets == 'swift' }}
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test Swift SDK
+        run: |
+          cd sdks/swift
+          swift test
+
+      - name: Sync SwiftPM distribution mirror (trackdock/trackdock-swift)
+        env:
+          SDK_MIRROR_TOKEN: ${{ secrets.SDK_MIRROR_TOKEN }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          VER="${TAG_NAME#sdk-v}"
+          if [ -z "$VER" ]; then
+            VER="$(python3 -c 'import json; print(json.load(open("sdks/web/package.json"))["version"])')"
+          fi
+          if [ -z "$SDK_MIRROR_TOKEN" ]; then
+            echo "::warning::SDK_MIRROR_TOKEN secret is not set; skipping mirror push to trackdock/trackdock-swift (run ./scripts/sync-sdk-mirrors.sh --target swift --tag v${VER} locally)."
+            exit 0
+          fi
+          ARGS=(--target swift --tag "v${VER}")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          bash scripts/sync-sdk-mirrors.sh "${ARGS[@]}"

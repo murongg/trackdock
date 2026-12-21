@@ -1,6 +1,6 @@
 # trackdock
 
-Zero-dependency Python SDK for [Trackdock](https://github.com/murongg/trackdock) — self-hosted Product Analytics, LLM Observability (`$ai_generation`), and GEO (AI Crawler) tracking.
+Zero-dependency Python SDK for [Trackdock](https://github.com/trackdock/trackdock) — self-hosted Product Analytics, LLM Observability (`$ai_generation`), and GEO (AI Crawler) tracking.
 
 ## Install
 

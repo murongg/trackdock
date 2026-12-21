@@ -139,7 +139,7 @@ pnpm add @trackdock/node                   # Node.js / Edge server SDK
 pnpm add @trackdock/react-native           # React Native / Expo
 pnpm add @trackdock/desktop                # Electron / Tauri desktop apps
 pip install trackdock                      # Python (PyPI)
-go get github.com/murongg/trackdock/sdks/go # Go module
+go get github.com/trackdock/trackdock/sdks/go # Go module
 ```
 
 Import `createTrackdock`, `useTrackdock` and the provider or plugin from the adapter. Initialize one client in the browser entry point. In SSR apps, avoid sharing user state across requests. The caller owns the client and should call `td.destroy()` when permanently unmounting the app.
@@ -286,7 +286,7 @@ Use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to deploy any tier, upgrade f
 ./deploy/trackdock.sh upgrade l4
 
 # 5. Upgrade Trackdock app version in-place on the current tier (with pre-upgrade backup)
-./deploy/trackdock.sh update --image ghcr.io/murongg/trackdock:v0.1.0
+./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.1.0
 
 # Day-2 operations
 ./deploy/trackdock.sh status

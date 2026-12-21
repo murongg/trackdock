@@ -60,7 +60,7 @@ Commands:
   down             Stop containers while preserving all persistent data volumes.
 
 Options:
-  --image <ref>    Override TRACKDOCK_IMAGE (e.g. ghcr.io/murongg/trackdock:v0.2.0)
+  --image <ref>    Override TRACKDOCK_IMAGE (e.g. ghcr.io/trackdock/trackdock:v0.2.0)
   --build          Build the Trackdock Docker image locally from ../Dockerfile
   --port <port>    Host HTTP port (default: 3000)
   --days <N>       Historical days to backfill during migrate-store (default: 3650)
@@ -85,7 +85,7 @@ Examples:
   ./deploy/trackdock.sh upgrade l4
 
   # 6. Upgrade Trackdock version in-place on the current tier
-  ./deploy/trackdock.sh update --image ghcr.io/murongg/trackdock:v0.2.0
+  ./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.2.0
 EOF
 }
 
@@ -193,7 +193,7 @@ ensure_env_file() {
     cat > "$ENV_FILE" <<EOF
 # Managed by deploy/trackdock.sh — keep this file secret and do not commit it.
 TRACKDOCK_TIER=${init_tier}
-TRACKDOCK_IMAGE=${init_image:-ghcr.io/murongg/trackdock:latest}
+TRACKDOCK_IMAGE=${init_image:-ghcr.io/trackdock/trackdock:latest}
 TRACKDOCK_PORT=${init_port:-3000}
 TRACKDOCK_REQUIRE_AUTH=true
 ALLOW_REGISTRATION=true
@@ -207,7 +207,7 @@ EOF
   else
     # Ensure required keys exist for upgrades (never overwrite existing passwords)
     env_get TRACKDOCK_TIER >/dev/null || env_set TRACKDOCK_TIER "$init_tier"
-    env_get TRACKDOCK_IMAGE >/dev/null || env_set TRACKDOCK_IMAGE "${init_image:-ghcr.io/murongg/trackdock:latest}"
+    env_get TRACKDOCK_IMAGE >/dev/null || env_set TRACKDOCK_IMAGE "${init_image:-ghcr.io/trackdock/trackdock:latest}"
     env_get TRACKDOCK_PORT >/dev/null || env_set TRACKDOCK_PORT "${init_port:-3000}"
     env_get POSTGRES_PASSWORD >/dev/null || env_set POSTGRES_PASSWORD "$(gen_secret 24)"
     env_get CLICKHOUSE_PASSWORD >/dev/null || env_set CLICKHOUSE_PASSWORD "$(gen_secret 24)"
@@ -530,7 +530,7 @@ cmd_update() {
     env_set TRACKDOCK_IMAGE "$custom_image"
   fi
   local effective_img
-  effective_img="$(env_get TRACKDOCK_IMAGE || echo ghcr.io/murongg/trackdock:latest)"
+  effective_img="$(env_get TRACKDOCK_IMAGE || echo ghcr.io/trackdock/trackdock:latest)"
 
   info "Updating Trackdock app on $(upper "$tier") (image: ${effective_img}, local build: ${do_build})..."
   confirm_or_abort "Create backup and update Trackdock on $(upper "$tier")?" "$auto_yes"

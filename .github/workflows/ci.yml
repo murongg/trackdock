@@ -167,7 +167,7 @@ jobs:
           trap 'rm -f "$TMP_ENV"' EXIT
           cat > "$TMP_ENV" <<'EOF'
           TRACKDOCK_TIER=l0
-          TRACKDOCK_IMAGE=ghcr.io/murongg/trackdock:latest
+          TRACKDOCK_IMAGE=ghcr.io/trackdock/trackdock:latest
           TRACKDOCK_PORT=3000
           POSTGRES_PASSWORD=ci_synthetic_pg_pw_123456
           CLICKHOUSE_PASSWORD=ci_synthetic_ch_pw_123456

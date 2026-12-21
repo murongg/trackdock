@@ -24,9 +24,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/murongg/trackdock"
-Repository = "https://github.com/murongg/trackdock"
-Issues = "https://github.com/murongg/trackdock/issues"
+Homepage = "https://github.com/trackdock/trackdock"
+Repository = "https://github.com/trackdock/trackdock"
+Issues = "https://github.com/trackdock/trackdock/issues"
 
 [tool.setuptools.packages.find]
 include = ["trackdock*"]

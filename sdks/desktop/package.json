@@ -20,12 +20,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/murongg/trackdock.git",
+    "url": "git+https://github.com/trackdock/trackdock.git",
     "directory": "sdks/desktop"
   },
-  "homepage": "https://github.com/murongg/trackdock#readme",
+  "homepage": "https://github.com/trackdock/trackdock#readme",
   "bugs": {
-    "url": "https://github.com/murongg/trackdock/issues"
+    "url": "https://github.com/trackdock/trackdock/issues"
   },
   "keywords": ["trackdock", "analytics", "electron", "tauri", "desktop-analytics"],
   "scripts": {

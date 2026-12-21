@@ -18,7 +18,7 @@ version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 license = "AGPL-3.0-only"
-repository = "https://github.com/murongg/trackdock"
+repository = "https://github.com/trackdock/trackdock"
 authors = ["Trackdock Contributors"]
 
 [workspace.dependencies]

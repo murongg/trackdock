@@ -525,14 +525,14 @@ with TrackdockClient(
           id: 'go',
           label: 'Go',
           badge: 'Zero Deps',
-          installCmd: 'go get github.com/murongg/trackdock/sdks/go',
+          installCmd: 'go get github.com/trackdock/trackdock/sdks/go',
           filename: 'analytics.go',
           language: 'go',
           code: `package main
 
 import (
 	"context"
-	trackdock "github.com/murongg/trackdock/sdks/go"
+	trackdock "github.com/trackdock/trackdock/sdks/go"
 )
 
 func main() {

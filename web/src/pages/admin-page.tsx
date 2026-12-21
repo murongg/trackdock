@@ -11,7 +11,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Users,
-  X,
 } from 'lucide-react';
 import { LanguageSwitcher } from '@/components/language-switcher';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
@@ -850,87 +849,89 @@ export function AdminPage({
       >
         <CenterMorphModalContent
           ariaLabel={t('admin.editQuotaModalTitle')}
-          className="max-w-md"
+          closeButtonLabel={t('common.close')}
+          className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-card-foreground shadow-xl"
         >
-          <div className="flex items-center justify-between border-b border-border/70 pb-3">
-            <div>
-              <h2 className="text-sm font-semibold">{t('admin.editQuotaModalTitle')}</h2>
-              <p className="font-mono text-[11px] text-muted-foreground">
-                {editingOrg?.org.name} (/{editingOrg?.org.slug})
-              </p>
+          <div className="space-y-4">
+            <div className="flex items-start gap-3 border-b border-border/70 pb-3.5 pr-8">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50 text-foreground">
+                <Building2 className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold tracking-tight">
+                  {t('admin.editQuotaModalTitle')}
+                </h2>
+                <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                  {editingOrg?.org.name} (/{editingOrg?.org.slug})
+                </p>
+              </div>
             </div>
-            <CenterMorphModalClose>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 w-7 p-0 text-muted-foreground"
-                aria-label={t('common.close')}
-              >
-                <X className="size-4" />
-              </Button>
-            </CenterMorphModalClose>
+
+            <form onSubmit={(e) => void handleSaveOrg(e)} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  {t('admin.col.plan')}
+                </label>
+                <BeSelect
+                  value={editPlan}
+                  onValueChange={setEditPlan}
+                  options={PLAN_OPTIONS}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  {t('admin.col.status')}
+                </label>
+                <BeSelect
+                  value={editStatus}
+                  onValueChange={(v) => setEditStatus(v as 'active' | 'suspended')}
+                  options={[
+                    { value: 'active', label: t('admin.status.active') },
+                    { value: 'suspended', label: t('admin.status.suspended') },
+                  ]}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  {t('admin.monthlyLimitLabel')}
+                </label>
+                <Input
+                  type="number"
+                  min={1}
+                  value={editLimit}
+                  onChange={setEditLimit}
+                  placeholder={t('admin.unlimitedPlaceholder')}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  {t('admin.retentionLabel')}
+                </label>
+                <Input
+                  type="number"
+                  min={7}
+                  max={3650}
+                  value={editRetention}
+                  onChange={setEditRetention}
+                  placeholder={t('admin.defaultRetentionPlaceholder')}
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <CenterMorphModalClose>
+                  <Button type="button" variant="outline" size="sm">
+                    {t('common.cancel')}
+                  </Button>
+                </CenterMorphModalClose>
+                <Button type="submit" variant="primary" size="sm" disabled={savingOrg}>
+                  {savingOrg ? t('common.saving') : t('common.save')}
+                </Button>
+              </div>
+            </form>
           </div>
-
-          <form onSubmit={(e) => void handleSaveOrg(e)} className="mt-4 space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium">{t('admin.col.plan')}</label>
-              <BeSelect
-                value={editPlan}
-                onValueChange={setEditPlan}
-                options={PLAN_OPTIONS}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium">{t('admin.col.status')}</label>
-              <BeSelect
-                value={editStatus}
-                onValueChange={(v) => setEditStatus(v as 'active' | 'suspended')}
-                options={[
-                  { value: 'active', label: t('admin.status.active') },
-                  { value: 'suspended', label: t('admin.status.suspended') },
-                ]}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium">{t('admin.monthlyLimitLabel')}</label>
-              <Input
-                type="number"
-                min={1}
-                value={editLimit}
-                onChange={setEditLimit}
-                placeholder={t('admin.unlimitedPlaceholder')}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium">{t('admin.retentionLabel')}</label>
-              <Input
-                type="number"
-                min={7}
-                max={3650}
-                value={editRetention}
-                onChange={setEditRetention}
-                placeholder={t('admin.defaultRetentionPlaceholder')}
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setEditingOrg(null)}
-              >
-                {t('common.cancel')}
-              </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={savingOrg}>
-                {savingOrg ? t('common.saving') : t('common.save')}
-              </Button>
-            </div>
-          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
     </div>

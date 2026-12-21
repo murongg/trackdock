@@ -26,7 +26,7 @@ import {
   useState,
 } from "react";
 import { MENU_ITEM_CLASS, MenuItemHighlight } from "@/components/motion/menu/menu-item-highlight";
-import { DropdownSearch, useDropdownSearch } from "@/components/DropdownSearch";
+import { DropdownSearch, useDropdownSearch } from "@/components/dropdown-search";
 import { filterDropdown } from "@/lib/dropdown-search";
 import { EASE_OUT } from "@/lib/ease";
 import { type DismissReason, useDismiss } from "@/lib/hooks/use-dismiss";
@@ -613,7 +613,7 @@ export function SelectContent({ className, children }: SelectContentProps) {
       {searchable && (
         <DropdownSearch
           ref={inputRef}
-          className="mx-2 mt-2"
+          sticky={false}
           value={query}
           onChange={setQuery}
           empty={rows.length === 0}

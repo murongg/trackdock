@@ -5,7 +5,7 @@ import {
   LayoutGrid,
   Plus,
 } from 'lucide-react';
-import { DropdownSearch, useDropdownSearch } from '@/components/DropdownSearch';
+import { DropdownSearch, useDropdownSearch } from '@/components/dropdown-search';
 import { filterDropdown } from '@/lib/dropdown-search';
 import { ProjectTypeIcon } from '@/components/analytics-icons';
 import { Button } from '@/components/motion/button/base';

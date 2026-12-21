@@ -1,5 +1,5 @@
 import { Check, Globe } from 'lucide-react';
-import { MenuChoices } from '@/components/DropdownSearch';
+import { MenuChoices } from '@/components/dropdown-search';
 import { Button } from '@/components/motion/button/base';
 import {
   DropdownMenu,

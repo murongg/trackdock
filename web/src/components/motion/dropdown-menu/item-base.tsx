@@ -87,26 +87,31 @@ export function ItemBase({
       }}
       onPointerMove={(event) => {
         if (event.pointerType === "touch") return;
-        // Hovering a result must not interrupt typing in the menu search.
-        if (document.activeElement instanceof HTMLInputElement) return;
         // On the way to an open submenu, crossing this row changes nothing.
         const grace = level.grace.current;
         if (grace && Date.now() < grace.until && insidePolygon({ x: event.clientX, y: event.clientY }, grace.polygon)) {
           return;
         }
         level.grace.current = null;
+        const typingInSearch = document.activeElement instanceof HTMLInputElement;
         if (subTrigger) {
-          subTrigger.onPointerMove(event);
+          if (typingInSearch) level.setActiveId(id);
+          else subTrigger.onPointerMove(event);
           return;
         }
         if (level.openSub) level.setOpenSub(null);
         if (disabled) {
-          if (level.panelRef.current?.contains(document.activeElement)) {
+          if (typingInSearch) {
+            level.setActiveId(null);
+          } else if (level.panelRef.current?.contains(document.activeElement)) {
             level.panelRef.current.focus({ preventScroll: true });
           }
           return;
         }
-        if (document.activeElement !== event.currentTarget) {
+        // Keep DOM focus in the search input while still updating hover highlight.
+        if (typingInSearch) {
+          level.setActiveId(id);
+        } else if (document.activeElement !== event.currentTarget) {
           event.currentTarget.focus({ preventScroll: true });
         }
       }}

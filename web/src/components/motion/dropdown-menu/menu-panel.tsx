@@ -254,7 +254,10 @@ export function MenuPanel({
       exit="gone"
       onKeyDown={handleKeyDown}
       onInput={(event) => {
-        if (event.target instanceof HTMLInputElement) event.currentTarget.scrollTop = 0;
+        if (event.target instanceof HTMLInputElement) {
+          event.currentTarget.scrollTop = 0;
+          setActiveId(null);
+        }
       }}
       onPointerMove={(event) => {
         if (event.pointerType !== "touch") setGlide(true);
@@ -269,7 +272,11 @@ export function MenuPanel({
       onPointerLeave={(event) => {
         // Leaving the panel drops the highlight, unless the row it sits on
         // owns the open submenu the pointer is heading into.
-        if (event.pointerType === "touch" || openSub || document.activeElement instanceof HTMLInputElement) return;
+        if (event.pointerType === "touch" || openSub) return;
+        if (document.activeElement instanceof HTMLInputElement) {
+          setActiveId(null);
+          return;
+        }
         const panel = panelRef.current;
         if (panel?.contains(document.activeElement)) panel.focus({ preventScroll: true });
       }}

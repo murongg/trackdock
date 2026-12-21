@@ -23,7 +23,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import { MenuChoices } from '@/components/DropdownSearch';
+import { MenuChoices } from '@/components/dropdown-search';
 import {
   BeSelect,
   OpWidget,

@@ -11,10 +11,20 @@ export function useDropdownSearch(count: number) {
   return { searchable, query, setQuery };
 }
 
-export function DropdownSearch({ empty, ...props }: ComponentProps<typeof Input> & { empty: boolean }) {
+export function DropdownSearch({
+  empty,
+  sticky = true,
+  ...props
+}: ComponentProps<typeof Input> & { empty: boolean; sticky?: boolean }) {
   const t = useT();
   return (
-    <div className="sticky -top-2 z-10 -mt-2 shrink-0 bg-background pt-2 pb-1.5">
+    <div
+      className={
+        sticky
+          ? 'sticky -top-2 z-10 -mt-2 shrink-0 bg-background pt-2 pb-1.5'
+          : 'shrink-0 bg-background px-2 pt-2 pb-1.5'
+      }
+    >
       <Input
         type="search"
         autoComplete="off"

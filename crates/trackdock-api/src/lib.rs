@@ -39,8 +39,8 @@ use trackdock_core::{
 };
 use trackdock_ingest::{
     clamp_timestamp_ms, classify_ai_crawler, classify_traffic, compute_device_id, extract_client_ip,
-    parse_user_agent_with_hints, sanitize_properties, GeoIpResolver, IncomingTrackRequest,
-    MAX_EVENT_BYTES,
+    normalize_referrer, parse_user_agent_with_hints, sanitize_properties, GeoIpResolver,
+    IncomingTrackRequest, MAX_EVENT_BYTES,
 };
 use trackdock_worker::{ShardedIngestDispatcher, WorkerItem};
 use uuid::Uuid;
@@ -426,6 +426,11 @@ async fn ingest_track(
         &client.cors_origins,
         project.as_ref().map(|p| p.cors_origins.as_slice()).unwrap_or(&[]),
     )?;
+    let project_domain = project.as_ref().map(|p| p.domain.clone()).unwrap_or_default();
+    let header_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let default_source = match project.map(|p| p.project_type).unwrap_or_default() {
         trackdock_core::ProjectType::Web => EventSource::Web,
         trackdock_core::ProjectType::App => EventSource::Mobile,
@@ -594,20 +599,14 @@ async fn ingest_track(
                     p.name.unwrap_or_else(|| "event".to_string())
                 };
                 truncate_utf8(&mut name, 100);
+                let origin = p.origin.unwrap_or_default();
                 let raw_referrer = p.referrer.unwrap_or_default();
-                // Desktop/hybrid WebViews (Electron, Tauri, Capacitor) emit synthetic app-scheme
-                // referrers on internal screen transitions; strip them so traffic classifies cleanly as direct.
-                let ref_lower = raw_referrer.trim().to_ascii_lowercase();
-                let referrer = if ref_lower.starts_with("tauri://")
-                    || ref_lower.starts_with("file://")
-                    || ref_lower.starts_with("app://")
-                    || ref_lower.starts_with("capacitor://")
-                    || ref_lower.starts_with("ionic://")
-                {
-                    String::new()
-                } else {
-                    raw_referrer
-                };
+                let referrer = normalize_referrer(
+                    &raw_referrer,
+                    Some(origin.as_str()),
+                    header_origin.as_deref(),
+                    Some(project_domain.as_str()),
+                );
                 let utm_source = p.utm_source.unwrap_or_default();
                 let (channel, ai_engine) = classify_traffic(&referrer, &utm_source);
                 if let Some(obj) = props.as_object_mut() {
@@ -725,7 +724,7 @@ async fn ingest_track(
                     session_id: p.session_id.unwrap_or_default(),
                     created_at_ms: ts,
                     path: p.path.unwrap_or_default(),
-                    origin: p.origin.unwrap_or_default(),
+                    origin,
                     referrer,
                     channel: channel.to_string(),
                     ai_engine: ai_engine.to_string(),

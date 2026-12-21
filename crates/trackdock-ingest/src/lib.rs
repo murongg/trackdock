@@ -5,7 +5,7 @@ pub mod sanitize;
 pub mod ua;
 pub mod webhook;
 
-pub use classify::{classify_ai_crawler, classify_traffic, compute_device_id};
+pub use classify::{classify_ai_crawler, classify_traffic, compute_device_id, normalize_referrer};
 pub use crawler::CrawlerRanges;
 pub use geoip::{extract_client_ip, GeoIpResolver, GeoLocation};
 pub use sanitize::{

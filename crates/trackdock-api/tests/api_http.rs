@@ -4032,3 +4032,79 @@ async fn dodo_payments_webhook_ingests_payment_and_refund_with_attribution() {
         .iter()
         .all(|e| e["properties"]["provider"] == "dodo_payments" && e["ai_engine"] == "chatgpt"));
 }
+
+#[tokio::test]
+async fn track_strips_self_referrals_matching_origin_or_project_domain() {
+    let (app, cid, _pid) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // Self-referral matching event origin (including www. variant)
+    let (st1, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "path": "/pricing",
+                "origin": "https://synth.example.test",
+                "referrer": "https://www.synth.example.test/features",
+                "timestamp": now
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::ACCEPTED);
+
+    // External referral must still be preserved
+    let (st2, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "path": "/",
+                "origin": "https://synth.example.test",
+                "referrer": "https://chatgpt.com/",
+                "timestamp": now + 10
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::ACCEPTED);
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let (st_ev, ev_page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": "00000000-0000-0000-0000-000000000000",
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000, "timezone": "UTC" },
+            "event_name": "screen_view",
+            "filters": [],
+            "limit": 10
+        })),
+    )
+    .await;
+    assert_eq!(st_ev, StatusCode::OK);
+    let events = ev_page["events"].as_array().unwrap();
+    let self_ref_ev = events.iter().find(|e| e["path"] == "/pricing").unwrap();
+    assert_eq!(self_ref_ev["referrer"], "");
+    assert_eq!(self_ref_ev["channel"], "direct");
+
+    let ext_ref_ev = events.iter().find(|e| e["path"] == "/").unwrap();
+    assert_eq!(ext_ref_ev["referrer"], "https://chatgpt.com/");
+    assert_eq!(ext_ref_ev["channel"], "ai_search");
+    assert_eq!(ext_ref_ev["ai_engine"], "chatgpt");
+}

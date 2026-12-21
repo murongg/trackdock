@@ -1,5 +1,72 @@
 use uuid::Uuid;
 
+/// Extracts a lowercased, port-free, `www.`-normalized host from a URL or bare domain.
+fn canonical_host(input: &str) -> Option<String> {
+    let mut s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(idx) = s.find("://") {
+        s = &s[idx + 3..];
+    } else if let Some(rest) = s.strip_prefix("//") {
+        s = rest;
+    }
+    let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        &host_port[..=end + 1]
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let stripped = lower
+        .strip_prefix("www.")
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(&lower);
+    Some(stripped.to_owned())
+}
+
+/// Strips synthetic desktop/hybrid WebView referrers and same-host self-referrals
+/// (ignoring case and `www.` prefix) so internal navigation is not counted as an
+/// external referral source.
+pub fn normalize_referrer(
+    raw_referrer: &str,
+    event_origin: Option<&str>,
+    header_origin: Option<&str>,
+    project_domain: Option<&str>,
+) -> String {
+    let trimmed = raw_referrer.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let ref_lower = trimmed.to_ascii_lowercase();
+    if ref_lower.starts_with("tauri://")
+        || ref_lower.starts_with("file://")
+        || ref_lower.starts_with("app://")
+        || ref_lower.starts_with("capacitor://")
+        || ref_lower.starts_with("ionic://")
+        || ref_lower.starts_with("chrome-extension://")
+        || ref_lower.starts_with("moz-extension://")
+    {
+        return String::new();
+    }
+    if let Some(ref_host) = canonical_host(trimmed) {
+        let is_self = [event_origin, header_origin, project_domain]
+            .into_iter()
+            .flatten()
+            .filter_map(canonical_host)
+            .any(|candidate| candidate == ref_host);
+        if is_self {
+            return String::new();
+        }
+    }
+    trimmed.to_owned()
+}
+
 /// Classifies incoming traffic into `(channel, ai_engine)` using referrer and `utm_source`.
 /// Captures both global and Chinese generative AI search engines for GEO attribution.
 pub fn classify_traffic(referrer: &str, utm_source: &str) -> (&'static str, &'static str) {
@@ -153,5 +220,74 @@ mod tests {
         let d2 = compute_device_id("203.0.113.10", "SyntheticUA/1.0", project, "2026-12-20");
         assert!(d1.starts_with("dev_"));
         assert_ne!(d1, d2);
+    }
+
+    #[test]
+    fn normalizes_and_strips_self_and_webview_referrers() {
+        // Same-host and www-variant self-referrals against event origin or project domain
+        assert_eq!(
+            normalize_referrer(
+                "https://synth.example.test/docs/getting-started",
+                Some("https://synth.example.test"),
+                None,
+                None,
+            ),
+            ""
+        );
+        assert_eq!(
+            normalize_referrer(
+                "https://www.synth.example.test/pricing?ref=nav",
+                Some("https://synth.example.test"),
+                None,
+                None,
+            ),
+            ""
+        );
+        assert_eq!(
+            normalize_referrer(
+                "https://SYNTH.EXAMPLE.TEST:443/home",
+                None,
+                Some("https://www.synth.example.test"),
+                None,
+            ),
+            ""
+        );
+        assert_eq!(
+            normalize_referrer(
+                "https://synth.example.test/a",
+                None,
+                None,
+                Some("www.synth.example.test"),
+            ),
+            ""
+        );
+        // Synthetic desktop/hybrid WebView schemes are stripped
+        assert_eq!(
+            normalize_referrer("tauri://localhost/dashboard", None, None, None),
+            ""
+        );
+        assert_eq!(
+            normalize_referrer("file:///Users/demo/index.html", None, None, None),
+            ""
+        );
+        // External referrers and distinct subdomains are preserved
+        assert_eq!(
+            normalize_referrer(
+                "https://chatgpt.com/",
+                Some("https://synth.example.test"),
+                None,
+                Some("synth.example.test"),
+            ),
+            "https://chatgpt.com/"
+        );
+        assert_eq!(
+            normalize_referrer(
+                "https://blog.synth.example.test/post-1",
+                Some("https://synth.example.test"),
+                None,
+                Some("synth.example.test"),
+            ),
+            "https://blog.synth.example.test/post-1"
+        );
     }
 }

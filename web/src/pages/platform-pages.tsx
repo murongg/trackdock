@@ -55,6 +55,7 @@ import {
 } from '@/lib/api';
 import { buildAlertConditionSpec } from '@/lib/analytics-spec';
 import { useT } from '@/lib/app-i18n';
+import { parseOrigins } from '@/lib/cors';
 import { useProjectEvents } from '@/lib/use-project-events';
 
 const MIGRATE_SNIPPET = `# Zero-downtime L0 (SQLite) -> L1 (PostgreSQL) -> L2 (ClickHouse) Playbook
@@ -403,6 +404,30 @@ interface SettingsPageProps {
   onSignOut: () => void;
 }
 
+function OriginField({ value, onChange, invalid, readOnly, hint }: {
+  value: string;
+  onChange: (value: string) => void;
+  invalid: boolean;
+  readOnly?: boolean;
+  hint: string;
+}) {
+  const t = useT();
+  return (
+    <div className="space-y-1 text-xs">
+      <Input
+        label={t('settings.corsOrigins')}
+        placeholder="https://app.example.test, https://shop.example.test"
+        value={value}
+        onChange={onChange}
+        readOnly={readOnly}
+        spellCheck={false}
+        error={invalid && t('settings.corsInvalid')}
+      />
+      <p className="text-muted-foreground">{hint}</p>
+    </div>
+  );
+}
+
 export function SettingsPage({
   clientId,
   projects,
@@ -427,6 +452,9 @@ export function SettingsPage({
   const [projName, setProjName] = useState(activeProj?.name ?? '');
   const [projType, setProjType] = useState<ProjectType>(activeProj?.project_type ?? 'web');
   const [projDomain, setProjDomain] = useState(activeProj?.domain ?? '');
+  const [projCors, setProjCors] = useState<string | null>(null);
+  // Preserve API-configured origins verbatim when editing unrelated settings.
+  const projectOrigins = projCors === null ? activeProj?.cors_origins : parseOrigins(projCors);
   const [projRetention, setProjRetention] = useState(String(activeProj?.retention_days ?? 365));
   const [projSaving, setProjSaving] = useState(false);
   const transferTargets = orgs.filter(
@@ -446,7 +474,10 @@ export function SettingsPage({
   const [clients, setClients] = useState<ClientDto[]>([]);
   const [shares, setShares] = useState<ShareLinkDto[]>([]);
   const [newKeyName, setNewKeyName] = useState('');
+  const [keyCors, setKeyCors] = useState('');
   const [newKeyMode, setNewKeyMode] = useState<'write' | 'read' | 'root'>('write');
+  const keyOrigins = newKeyMode === 'write' ? parseOrigins(keyCors) : [];
+  useEffect(() => setKeyCors(''), [activeProjectId]);
   const [mintedSecret, setMintedSecret] = useState<{
     client_id: string;
     secret: string;
@@ -473,6 +504,7 @@ export function SettingsPage({
       setProjName(activeProj.name);
       setProjType(activeProj.project_type ?? 'web');
       setProjDomain(activeProj.domain);
+      setProjCors(null);
       setProjRetention(String(activeProj.retention_days));
     }
   }, [activeProj]);
@@ -671,20 +703,28 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                   <Input value={projRetention} onChange={setProjRetention} />
                 </div>
               </div>
+              <OriginField
+                value={projCors ?? activeProj.cors_origins.join(', ')}
+                onChange={setProjCors}
+                invalid={!projectOrigins}
+                readOnly={!canManageOrg || projSaving}
+                hint={t('settings.corsProjectHint')}
+              />
               {canManageOrg && (
                 <div className="flex items-center gap-2 pt-1">
                   <Button
                     size="sm"
                     variant="primary"
-                    disabled={projSaving}
+                    disabled={projSaving || !projectOrigins}
                     onClick={async () => {
+                      if (!projectOrigins) return;
                       setProjSaving(true);
                       try {
                         await trackdockApi.updateProject(clientId, activeProj.id, {
                           name: projName.trim() || activeProj.name,
                           project_type: projType,
                           domain: projDomain.trim(),
-                          cors_origins: activeProj.cors_origins,
+                          cors_origins: projectOrigins,
                           retention_days: Math.max(7, Number(projRetention) || 365),
                         });
                         toast.success(t('common.saved'));
@@ -872,10 +912,11 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={!newKeyName.trim()}
+                  disabled={!newKeyName.trim() || !keyOrigins}
                   onClick={async () => {
+                    if (!keyOrigins) return;
                     try {
-                      const res = await trackdockApi.createClient(clientId, newKeyName.trim(), newKeyMode);
+                      const res = await trackdockApi.createClient(clientId, newKeyName.trim(), newKeyMode, keyOrigins);
                       const mcpToken =
                         res.client.mode !== 'write' && typeof btoa === 'function'
                           ? btoa(`${res.client.client_id}:${res.client_secret}`)
@@ -887,6 +928,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                         mcp_token: mcpToken,
                       });
                       setNewKeyName('');
+                      setKeyCors('');
                       toast.success(`Created ${newKeyMode} client "${res.client.name}"`);
                       await loadSettingsData();
                     } catch (err) {
@@ -897,6 +939,11 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                   <Plus className="size-3.5" />
                   {t('settings.clients.createBtn')}
                 </Button>
+                {newKeyMode === 'write' && (
+                  <div className="sm:col-span-3">
+                    <OriginField value={keyCors} onChange={setKeyCors} invalid={!keyOrigins} hint={t('settings.corsKeyHint')} />
+                  </div>
+                )}
               </div>
             )}
 

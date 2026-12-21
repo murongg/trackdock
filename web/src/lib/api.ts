@@ -617,10 +617,10 @@ export const trackdockApi = {
 
   listClients: (cid: string) => apiFetch<{ clients: ClientDto[] }>('/v1/clients', cid),
 
-  createClient: (cid: string, name: string, mode: 'read' | 'write' | 'root') =>
+  createClient: (cid: string, name: string, mode: 'read' | 'write' | 'root', corsOrigins: string[] = []) =>
     apiFetch<{ client: ClientDto; client_secret: string }>('/v1/clients', cid, {
       method: 'POST',
-      body: JSON.stringify({ name, mode }),
+      body: JSON.stringify({ name, mode, cors_origins: corsOrigins }),
     }),
 
   revokeClient: (cid: string, clientRecordId: string) =>

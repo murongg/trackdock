@@ -265,6 +265,14 @@ pub trait MetadataStore: Send + Sync {
     async fn delete_project(&self, project_id: Uuid) -> TrackdockResult<bool>;
 
     async fn list_clients(&self, project_id: Uuid) -> TrackdockResult<Vec<ClientRecord>>;
+    async fn set_security(&self, project: Uuid, policy: serde_json::Value) -> TrackdockResult<()>;
+    async fn update_client(
+        &self,
+        project: Uuid,
+        id: Uuid,
+        policy: crate::ClientPolicy,
+    ) -> TrackdockResult<ClientRecord>;
+    async fn rotate_client(&self, project: Uuid, id: Uuid) -> TrackdockResult<CreatedClient>;
     async fn create_client(
         &self,
         project_id: Uuid,

@@ -386,6 +386,7 @@ pub async fn resolve_or_create_auth_secret(
 pub fn pick_preferred_client_id(clients: &[ClientRecord]) -> Option<String> {
     clients
         .iter()
+        .filter(|c| c.is_active())
         .min_by_key(|c| match c.mode {
             ClientMode::Root => 0,
             ClientMode::Read => 1,

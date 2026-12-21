@@ -201,6 +201,7 @@ pub async fn decode(
     project: Uuid,
     headers: &HeaderMap,
     body: &[u8],
+    admission: &crate::security::Admission,
 ) -> Result<Request, ApiError> {
     let raw: Value = serde_json::from_slice(body).map_err(|_| invalid("invalid JSON"))?;
     let events = match raw {
@@ -235,6 +236,8 @@ pub async fn decode(
         }
         if kind == "replay" {
             let req = replay(&p)?;
+            admission.policy.page(None, None, headers)?;
+            admission.events(1)?;
             let start = req.started_at_ms;
             let mut result = store_replay(state, project, req, start).await?;
             result["sessionId"] = p["sessionId"].take();
@@ -249,8 +252,11 @@ pub async fn decode(
         match kind.as_str() {
             "group" => {
                 let id = text(&p, "id")?;
-                let data = json!({"name":text(&p,"name")?, "type":text(&p,"type")?,
+                admission.policy.page(None, None, headers)?;
+                admission.events(1)?;
+                let mut data = json!({"name":text(&p,"name")?, "type":text(&p,"type")?,
                     "properties":sanitize_properties(Value::Object(props))});
+                admission.policy.scrub(&mut data["properties"]);
                 if data.to_string().len() > trackdock_ingest::MAX_EVENT_BYTES {
                     return Err(invalid("group too large").into());
                 }
@@ -292,6 +298,9 @@ pub async fn decode(
         }
         if let Some(Value::String(path)) = props.remove("__path") {
             if !path.is_empty() {
+                admission
+                    .policy
+                    .page(Some(&path), p["origin"].as_str(), headers)?;
                 page(&mut p, &path)?;
             }
         }

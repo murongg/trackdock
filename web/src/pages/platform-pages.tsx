@@ -41,6 +41,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { LanguageSwitcher } from '@/components/language-switcher';
 import { BeSelect } from '@/components/openpanel-layout';
 import { SdkIntegrationPanel } from '@/components/sdk-integration-panel';
+import { ClientSettings, SecuritySettings } from '@/components/SecuritySettings';
 import {
   setStoredAuthToken,
   trackdockApi,
@@ -447,7 +448,7 @@ export function SettingsPage({
   onSignOut,
 }: SettingsPageProps) {
   const t = useT();
-  const [tab, setTab] = useState<'general' | 'clients' | 'sdk' | 'shares' | 'engine'>('general');
+  const [tab, setTab] = useState<'general' | 'security' | 'clients' | 'sdk' | 'shares' | 'engine'>('general');
   const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
   const [projName, setProjName] = useState(activeProj?.name ?? '');
   const [projType, setProjType] = useState<ProjectType>(activeProj?.project_type ?? 'web');
@@ -477,13 +478,21 @@ export function SettingsPage({
   const [keyCors, setKeyCors] = useState('');
   const [newKeyMode, setNewKeyMode] = useState<'write' | 'read' | 'root'>('write');
   const keyOrigins = newKeyMode === 'write' ? parseOrigins(keyCors) : [];
-  useEffect(() => setKeyCors(''), [activeProjectId]);
   const [mintedSecret, setMintedSecret] = useState<{
     client_id: string;
     secret: string;
     mode: 'write' | 'read' | 'root';
     mcp_token?: string;
   } | null>(null);
+  function showCredentials({ client, client_secret }: Awaited<ReturnType<typeof trackdockApi.createClient>>) {
+    setMintedSecret({
+      client_id: client.client_id,
+      secret: client_secret,
+      mode: client.mode,
+      mcp_token: client.mode !== 'write' && typeof btoa === 'function'
+        ? btoa(`${client.client_id}:${client_secret}`) : undefined,
+    });
+  }
   const [sharePass, setSharePass] = useState('');
 
   // MCP live discovery & playground + Local Auth
@@ -613,6 +622,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
         <Tabs className="min-w-0 max-w-full" value={tab} onValueChange={(v) => setTab(v as typeof tab)} variant="underline">
           <TabsList>
             <TabsTrigger value="general">{t('settings.tab.general')}</TabsTrigger>
+            {canManageOrg && <TabsTrigger value="security">{t('security.title')}</TabsTrigger>}
             <TabsTrigger value="clients">{t('settings.tab.clients')}</TabsTrigger>
             <TabsTrigger value="sdk">{t('settings.tab.sdk')}</TabsTrigger>
             <TabsTrigger value="shares">{t('settings.tab.shares')}</TabsTrigger>
@@ -627,7 +637,8 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
         </Button>
       </div>
 
-      {tab === 'general' && activeProj && (
+      {tab === 'security' && canManageOrg && clientId && <SecuritySettings key={clientId} cid={clientId} />}
+      {(tab === 'general' || (tab === 'security' && !canManageOrg)) && activeProj && (
         <div className="space-y-5">
           <Card size="compact">
             <CardHeader>
@@ -917,16 +928,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                     if (!keyOrigins) return;
                     try {
                       const res = await trackdockApi.createClient(clientId, newKeyName.trim(), newKeyMode, keyOrigins);
-                      const mcpToken =
-                        res.client.mode !== 'write' && typeof btoa === 'function'
-                          ? btoa(`${res.client.client_id}:${res.client_secret}`)
-                          : undefined;
-                      setMintedSecret({
-                        client_id: res.client.client_id,
-                        secret: res.client_secret,
-                        mode: res.client.mode,
-                        mcp_token: mcpToken,
-                      });
+                      showCredentials(res);
                       setNewKeyName('');
                       setKeyCors('');
                       toast.success(`Created ${newKeyMode} client "${res.client.name}"`);
@@ -947,7 +949,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
               </div>
             )}
 
-            {mintedSecret && (
+            {canManageOrg && mintedSecret && (
               <Alert variant="info">
                 <AlertIcon />
                 <AlertContent>
@@ -971,7 +973,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
             )}
 
             <div className="space-y-2">
-              {clients.map((c) => (
+              {clients.filter((c) => c.project_id === activeProjectId).map((c) => (
                 <div
                   key={c.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-xs"
@@ -982,6 +984,20 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                       <AnimatedBadge status="neutral" size="sm" showIcon={false}>
                         {c.mode}
                       </AnimatedBadge>
+                      {c.disabled && (
+                        <AnimatedBadge status="danger" size="sm" showIcon={false}>
+                          {t('security.disabled')}
+                        </AnimatedBadge>
+                      )}
+                      {c.expires_at !== null && (
+                        <AnimatedBadge
+                          status={c.expires_at <= Date.now() ? 'danger' : 'warning'}
+                          size="sm"
+                          showIcon={false}
+                        >
+                          {t('security.expiry')}: {new Date(c.expires_at).toLocaleString()}
+                        </AnimatedBadge>
+                      )}
                     </div>
                     <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
                       <span>{c.client_id}</span>
@@ -991,6 +1007,8 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                       CORS · ({activeProj?.cors_origins.join(', ') || '*'}) ∩ ({c.cors_origins.join(', ') || '*'})
                     </div>
                   </div>
+                  {canManageOrg && <ClientSettings key={c.client_id} cid={clientId} client={c}
+                    onRefresh={loadSettingsData} onRotate={showCredentials} />}
                   {canManageOrg && c.client_id !== clientId && (
                     <DeleteButton
                       labels={{

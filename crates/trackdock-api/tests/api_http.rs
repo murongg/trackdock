@@ -1931,6 +1931,211 @@ async fn metadata_guards_owner_and_expired_invites() {
 }
 
 #[tokio::test]
+async fn security_policy_checks_batches_and_excludes_networks() {
+    let (app, cid, _) = setup_app().await;
+    let send = async |method, path: &str, data| {
+        send_json(&app, method, path, &cid, "application/json", Some(data)).await
+    };
+    let path = "/v1/security";
+    let (status, mut policy) = send_json(&app, Method::GET, path, &cid, "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(policy["sensitive_fields"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("password")));
+    policy["excluded_ips"] = json!(["invalid"]);
+    assert_eq!(
+        send(Method::PUT, path, policy.clone()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    policy["excluded_ips"] = json!(["192.0.2.0/24", "2001:db8::1"]);
+    policy["domains"] = json!(["app.example.test"]);
+    policy["project"]["events"] = json!(2);
+    assert_eq!(send(Method::PUT, path, policy).await.0, StatusCode::OK);
+    let event = json!({"type":"track","payload":{"name":"example","path":"/"}});
+    let req = Request::post("/track")
+        .header("trackdock-client-id", &cid)
+        .extension(axum::extract::ConnectInfo(
+            "192.0.2.8:3030".parse::<std::net::SocketAddr>().unwrap(),
+        ))
+        .body(Body::from(event.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap()["accepted"],
+        0
+    );
+    let mut bad = event.clone();
+    bad["payload"]["path"] = json!("https://app.example.test.other.test/path");
+    assert_eq!(
+        send(Method::POST, "/track", json!([event, bad])).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(Method::POST, "/track", json!([event, event])).await.0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        send(Method::POST, "/track", event).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn security_limits_cover_replay_crawlers_and_openpanel() {
+    let (app, cid, _) = setup_app().await;
+    let (_, mut policy) = send_json(&app, Method::GET, "/v1/security", &cid, "", None).await;
+    policy["key"]["requests"] = json!(1);
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/security",
+        &cid,
+        "application/json",
+        Some(policy),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let event = json!({"type":"track","payload":{"name":"synthetic"}});
+    assert_eq!(op_send(&app, &cid, event).await.0, StatusCode::ACCEPTED);
+    for (path, body) in [
+        (
+            "/v1/ingest/replay",
+            json!({"session_id":"synth_session","events":[]}),
+        ),
+        ("/v1/ingest/crawlers", json!({"path":"/"})),
+    ] {
+        assert_eq!(
+            send_json(
+                &app,
+                Method::POST,
+                path,
+                &cid,
+                "application/json",
+                Some(body)
+            )
+            .await
+            .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+}
+
+#[tokio::test]
+async fn security_scrubs_before_deriving_event_properties() {
+    let (app, cid, pid) = setup_app().await;
+    let (_, mut policy) = send_json(&app, Method::GET, "/v1/security", &cid, "", None).await;
+    policy["sensitive_fields"] = json!(["model", "token"]);
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/security",
+        &cid,
+        "application/json",
+        Some(policy),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json!({"type":"track","payload":{"name":"synth","properties":{"model":"synth_hidden","token":"synth_hidden","keep":1}}});
+    assert_eq!(
+        send_json(
+            &app,
+            Method::POST,
+            "/track",
+            &cid,
+            "application/json",
+            Some(body)
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let query = json!({"project_id":pid,"range":{"start_ms":now-60000,"end_ms":now+60000,"timezone":"UTC"},"filters":[],"limit":10});
+    let (_, page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(query),
+    )
+    .await;
+    assert_eq!(page["events"][0]["properties"]["keep"], 1);
+    assert!(!page.to_string().contains("synth_hidden"));
+}
+
+#[tokio::test]
+async fn security_client_lifecycle() {
+    let (app, cid, _) = setup_app().await;
+    let send = async |method, path: &str, data| {
+        send_json(&app, method, path, &cid, "application/json", Some(data)).await
+    };
+    let (_, created) = send(
+        Method::POST,
+        "/v1/clients",
+        json!({"name":"synthetic","mode":"write"}),
+    )
+    .await;
+    let client = &created["client"];
+    let key = client["client_id"].as_str().unwrap();
+    let path = format!("/v1/clients/{}", client["id"].as_str().unwrap());
+    let track = async |id: &str| {
+        send_json(
+            &app,
+            Method::POST,
+            "/track",
+            id,
+            "application/json",
+            Some(json!({"type":"track","payload":{"name":"example"}})),
+        )
+        .await
+        .0
+    };
+    let mut update =
+        json!({"disabled":true,"expires_at":null,"cors_origins":["https://app.example.test"]});
+    assert_eq!(
+        send(Method::PATCH, &path, update.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(track(key).await, StatusCode::UNAUTHORIZED);
+    update["disabled"] = json!(false);
+    update["expires_at"] = json!(i64::MAX);
+    assert_eq!(
+        send(Method::PATCH, &path, update.clone()).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    update["expires_at"] = json!(1);
+    assert_eq!(
+        send(Method::PATCH, &path, update.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(track(key).await, StatusCode::UNAUTHORIZED);
+    update["expires_at"] = Value::Null;
+    assert_eq!(send(Method::PATCH, &path, update).await.0, StatusCode::OK);
+    assert_eq!(track(key).await, StatusCode::ACCEPTED);
+    let (status, rotated) = send(Method::POST, &format!("{path}/rotate"), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(rotated["client_secret"], created["client_secret"]);
+    assert_eq!(
+        rotated["client"]["cors_origins"][0],
+        "https://app.example.test"
+    );
+    assert_eq!(track(key).await, StatusCode::UNAUTHORIZED);
+    let new_key = rotated["client"]["client_id"].as_str().unwrap();
+    assert_eq!(track(new_key).await, StatusCode::ACCEPTED);
+    assert_eq!(
+        send_json(&app, Method::GET, "/v1/security", new_key, "", None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn project_origins_restrict_default_client() {
     let (app, cid, project) = setup_app().await;
     let (status, _) = send_json(

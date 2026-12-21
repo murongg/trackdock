@@ -333,9 +333,19 @@ async fn run_serve(config: Arc<TrackdockConfig>, seed_if_empty: bool) -> Result<
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(6 * 3600));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            interval.tick().await; // skip immediate run at boot
+            let mut first_tick = true;
             loop {
                 interval.tick().await;
+                if let Err(err) = meta_bg
+                    .prune_event_receipts(chrono::Utc::now().timestamp_millis())
+                    .await
+                {
+                    warn!(%err, "scheduled event receipt maintenance failed");
+                }
+                // Clear expired receipts even on short-lived instances, but defer event-store maintenance.
+                if std::mem::take(&mut first_tick) {
+                    continue;
+                }
                 let projects = match meta_bg.list_projects().await {
                     Ok(projects) => projects,
                     Err(err) => {

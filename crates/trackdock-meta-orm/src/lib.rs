@@ -404,31 +404,29 @@ impl MetadataStore for SeaOrmMetadataStore {
     async fn claim_event_id(
         &self,
         project_id: Uuid,
-        event_id: Uuid,
-        name_hash: &str,
+        receipt_id: Uuid,
         created_at_ms: i64,
     ) -> TrackdockResult<Option<EventClaim>> {
-        use event_receipts::Column::{EventId, LeaseUntil, NameHash, ProjectId};
+        use event_receipts::Column::{EventId, LeaseUntil, ProjectId};
         use sea_orm::sea_query::Expr;
 
         let now = Utc::now().timestamp_millis();
         let lease_until = now + 30_000;
         let claimed = event_receipts::Entity::insert(event_receipts::ActiveModel {
             project_id: Set(project_id),
-            event_id: Set(event_id),
-            name_hash: Set(name_hash.into()),
+            event_id: Set(receipt_id),
+            received_at: Set(now),
             created_at: Set(created_at_ms),
             lease_until: Set(lease_until),
         })
         .on_conflict(
             OnConflict::columns([ProjectId, EventId])
                 .update_column(LeaseUntil)
-                // Keep the first event's timestamp so storage retries use the same primary key.
+                // Keep both original timestamps so storage retries use the same primary key.
                 .action_and_where(
                     Expr::col((event_receipts::Entity, LeaseUntil))
                         .gt(0)
-                        .and(Expr::col((event_receipts::Entity, LeaseUntil)).lte(now))
-                        .and(Expr::col((event_receipts::Entity, NameHash)).eq(name_hash)),
+                        .and(Expr::col((event_receipts::Entity, LeaseUntil)).lte(now)),
                 )
                 .to_owned(),
         )
@@ -437,18 +435,16 @@ impl MetadataStore for SeaOrmMetadataStore {
         match claimed {
             Ok(row) => Ok(Some(EventClaim {
                 created_at_ms: row.created_at,
+                received_at_ms: row.received_at,
                 lease_until_ms: row.lease_until,
             })),
             // PostgreSQL RETURNING and the SQLite fallback use different errors for a no-op.
             Err(DbErr::RecordNotInserted | DbErr::RecordNotFound(_)) => {
-                let receipt = event_receipts::Entity::find_by_id((project_id, event_id))
+                let receipt = event_receipts::Entity::find_by_id((project_id, receipt_id))
                     .one(&self.write_db)
                     .await
                     .map_err(map_db)?;
                 match receipt {
-                    Some(row) if row.name_hash != name_hash => Err(TrackdockError::InvalidInput(
-                        "eventId already belongs to a different event name".into(),
-                    )),
                     Some(row) if row.lease_until == 0 => Ok(None),
                     _ => Err(TrackdockError::Unavailable("eventId is being queued; retry the request".into())),
                 }
@@ -460,7 +456,7 @@ impl MetadataStore for SeaOrmMetadataStore {
     async fn finish_event_claim(
         &self,
         project_id: Uuid,
-        event_id: Uuid,
+        receipt_id: Uuid,
         claim: EventClaim,
         accepted: bool,
     ) -> TrackdockResult<()> {
@@ -469,8 +465,19 @@ impl MetadataStore for SeaOrmMetadataStore {
         event_receipts::Entity::update_many()
             .col_expr(LeaseUntil, sea_orm::sea_query::Expr::value(if accepted { 0_i64 } else { 1_i64 }))
             .filter(ProjectId.eq(project_id))
-            .filter(EventId.eq(event_id))
+            .filter(EventId.eq(receipt_id))
             .filter(LeaseUntil.eq(claim.lease_until_ms))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(())
+    }
+
+    async fn prune_event_receipts(&self, now_ms: i64) -> TrackdockResult<()> {
+        const RETENTION_MS: i64 = 7 * 86_400_000;
+        event_receipts::Entity::delete_many()
+            .filter(event_receipts::Column::ReceivedAt.lte(now_ms - RETENTION_MS))
+            .filter(event_receipts::Column::LeaseUntil.lte(now_ms))
             .exec(&self.write_db)
             .await
             .map_err(map_db)?;
@@ -2300,20 +2307,22 @@ macro_rules! delegate_metadata_store {
             async fn claim_event_id(
                 &self,
                 project_id: uuid::Uuid,
-                event_id: uuid::Uuid,
-                name_hash: &str,
+                receipt_id: uuid::Uuid,
                 created_at_ms: i64,
             ) -> trackdock_core::TrackdockResult<Option<trackdock_core::EventClaim>> {
-                self.$field.claim_event_id(project_id, event_id, name_hash, created_at_ms).await
+                self.$field.claim_event_id(project_id, receipt_id, created_at_ms).await
             }
             async fn finish_event_claim(
                 &self,
                 project_id: uuid::Uuid,
-                event_id: uuid::Uuid,
+                receipt_id: uuid::Uuid,
                 claim: trackdock_core::EventClaim,
                 accepted: bool,
             ) -> trackdock_core::TrackdockResult<()> {
-                self.$field.finish_event_claim(project_id, event_id, claim, accepted).await
+                self.$field.finish_event_claim(project_id, receipt_id, claim, accepted).await
+            }
+            async fn prune_event_receipts(&self, now_ms: i64) -> trackdock_core::TrackdockResult<()> {
+                self.$field.prune_event_receipts(now_ms).await
             }
             async fn resolve_client(
                 &self,

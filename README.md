@@ -183,7 +183,7 @@ For automatic browser events from React, mount `Trackdock` from `@trackdock/reac
 
 `excludePaths` matches exact paths or a subtree ending in `/*`, including its root. The Web and Next.js SDKs remove `token`, `key`, `email`, and any additional `redactParams` from tracked URL query strings. For event attributes, continue to pass only the data you intend to collect.
 
-For manually tracked events, reuse the same `eventId` when retrying a business action. It is scoped to a project and may be up to 128 bytes. Use the last options argument with the Web and Next.js helpers or set `eventId` on the existing Node options object. The Trackdock ingest API reports duplicate submissions in `duplicates`.
+For manually tracked events, reuse the same `eventId` when retrying a business action. Each ID may be up to 128 bytes. Trackdock deduplicates within a project and event name for at least seven days from first receipt. Public submissions and submissions with a verified client secret use separate scopes. Send each confirmed payment from a single source, preferably your backend with its client secret. Use the last options argument with the Web and Next.js helpers or set `eventId` on the existing Node options object. The Trackdock ingest API reports duplicate submissions in `duplicates`.
 
 ```ts
 const td = createTrackdock<{ signup: { plan: 'free' | 'paid' } }>({ clientId: 'td_pub_demo' });

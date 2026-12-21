@@ -32,7 +32,8 @@ pub mod event_receipts {
         pub project_id: Uuid,
         #[sea_orm(primary_key, auto_increment = false)]
         pub event_id: Uuid,
-        pub name_hash: String,
+        #[serde(default)]
+        pub received_at: i64,
         pub created_at: i64,
         pub lease_until: i64,
     }

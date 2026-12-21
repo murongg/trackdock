@@ -496,6 +496,23 @@ async fn ingest_track(
             }
         },
     };
+    let verified_sender = match headers
+        .get("trackdock-client-secret")
+        .or_else(|| headers.get("openpanel-client-secret"))
+    {
+        Some(header) if envelopes.iter().any(|env| env.payload.event_id.is_some()) => {
+            let secret = header.to_str().unwrap_or_default();
+            if client.secret_hash.is_empty()
+                || !auth::verify_secret_cached(secret, &client.secret_hash).await
+            {
+                return Err(
+                    TrackdockError::Unauthorized("invalid trackdock-client-secret".into()).into(),
+                );
+            }
+            true
+        }
+        _ => false,
+    };
     let accepted = envelopes.len();
     let mut pending = Vec::with_capacity(accepted);
     let mut result = json!({ "accepted": accepted });
@@ -729,16 +746,20 @@ async fn ingest_track(
                     EventSource::Server | EventSource::Webhook => Default::default(),
                     _ => network.clone().unwrap_or_default(),
                 };
-                let receipt = p.event_id.as_ref().map(|_| blake3::hash(name.as_bytes()).to_hex().to_string());
+                let receipt = p.event_id.as_deref().map(|id| {
+                    // A payload's `source` can be set by the browser, so only the verified header changes scope.
+                    let hash = blake3::Hasher::new()
+                        .update(b"trackdock:receipt:")
+                        .update(client.project_id.as_bytes())
+                        .update(&[u8::from(verified_sender)])
+                        .update(&(name.len() as u32).to_le_bytes())
+                        .update(name.as_bytes())
+                        .update(id.as_bytes())
+                        .finalize();
+                    Uuid::from_bytes(*hash.as_bytes().first_chunk::<16>().unwrap())
+                });
                 let event = EnrichedEvent {
-                    event_id: p.event_id.as_deref().map_or_else(Uuid::now_v7, |id| {
-                        let hash = blake3::Hasher::new()
-                            .update(b"trackdock:event-id:")
-                            .update(client.project_id.as_bytes())
-                            .update(id.as_bytes())
-                            .finalize();
-                        Uuid::from_bytes(*hash.as_bytes().first_chunk::<16>().unwrap())
-                    }),
+                    event_id: Uuid::now_v7(),
                     project_id: client.project_id,
                     name,
                     source,
@@ -779,19 +800,30 @@ async fn ingest_track(
     let mut duplicates = 0;
     for (key, item, receipt) in pending {
         match (item, receipt) {
-            (WorkerItem::Event(mut event), Some(name_hash)) => {
-                let event_id = event.event_id;
-                let Some(claim) = state.meta.claim_event_id(
-                    client.project_id, event_id, &name_hash, event.created_at_ms,
-                ).await? else {
+            (WorkerItem::Event(mut event), Some(receipt_id)) => {
+                let Some(claim) = state
+                    .meta
+                    .claim_event_id(client.project_id, receipt_id, event.created_at_ms)
+                    .await?
+                else {
                     duplicates += 1;
                     continue;
                 };
                 event.created_at_ms = claim.created_at_ms;
+                // Reusing an expired receipt must not collide with an earlier stored event.
+                let hash = blake3::Hasher::new()
+                    .update(b"trackdock:event-id:")
+                    .update(receipt_id.as_bytes())
+                    .update(&claim.received_at_ms.to_le_bytes())
+                    .finalize();
+                event.event_id = Uuid::from_bytes(*hash.as_bytes().first_chunk::<16>().unwrap());
                 let queued = tokio::time::timeout(
                     Duration::from_secs(5), ingest.submit(&key, WorkerItem::Event(event)),
                 ).await.unwrap_or_else(|_| Err(TrackdockError::Unavailable("ingest queue is busy".into())));
-                state.meta.finish_event_claim(client.project_id, event_id, claim, queued.is_ok()).await?;
+                state
+                    .meta
+                    .finish_event_claim(client.project_id, receipt_id, claim, queued.is_ok())
+                    .await?;
                 queued?;
             }
             (WorkerItem::Event(event), _) if is_openpanel && accepted == 1 => {

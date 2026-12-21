@@ -206,6 +206,7 @@ pub trait EventStore: Send + Sync {
 
 pub struct EventClaim {
     pub created_at_ms: i64,
+    pub received_at_ms: i64,
     pub lease_until_ms: i64,
 }
 
@@ -214,17 +215,17 @@ pub trait MetadataStore: Send + Sync {
     async fn claim_event_id(
         &self,
         project_id: Uuid,
-        event_id: Uuid,
-        name_hash: &str,
+        receipt_id: Uuid,
         created_at_ms: i64,
     ) -> TrackdockResult<Option<EventClaim>>;
     async fn finish_event_claim(
         &self,
         project_id: Uuid,
-        event_id: Uuid,
+        receipt_id: Uuid,
         claim: EventClaim,
         accepted: bool,
     ) -> TrackdockResult<()>;
+    async fn prune_event_receipts(&self, now_ms: i64) -> TrackdockResult<()>;
     async fn resolve_client(&self, client_id: &str) -> TrackdockResult<Option<ClientRecord>>;
     async fn get_project(&self, project_id: Uuid) -> TrackdockResult<Option<ProjectRecord>>;
     async fn list_projects(&self) -> TrackdockResult<Vec<ProjectRecord>>;

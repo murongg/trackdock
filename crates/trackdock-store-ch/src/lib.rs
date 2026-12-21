@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tracing::info;
 use trackdock_core::{
     AiCrawlerHit, AiModelStat, AiObservabilityResult, BreakdownQuery, BreakdownResult,
-    BreakdownRow, CrawlerBotStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
+    BreakdownRow, CrawlerSourceStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
     EventPage, EventSource, EventStore, FieldRef, FilterRule, FunnelOrder, FunnelQuery,
     FunnelResult, FunnelStepResult, LiveStatsResult, MaintenanceStats, MetricAgg, MetricsQuery,
     MetricsResult, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileSummary,
@@ -189,6 +189,8 @@ impl ClickHouseStore {
             ROLLUP_MIGRATION_SQL,
             OVERVIEW_DIM_ROLLUP_MIGRATION_SQL,
             include_str!("../../../migrations/clickhouse/0004_counter_operations.sql"),
+            include_str!("../../../migrations/clickhouse/0005_crawler_sources.sql"),
+            include_str!("../../../migrations/clickhouse/0006_visitor_networks.sql"),
         ] {
             for stmt in migration_sql.split(';') {
                 let trimmed = stmt.trim();
@@ -632,6 +634,8 @@ impl EventStore for ClickHouseStore {
                     "country": e.country,
                     "region": e.region,
                     "city": e.city,
+                    "asn": e.asn,
+                    "network_provider": e.network_provider,
                     "device": e.device,
                     "browser": e.browser,
                     "os": e.os,
@@ -793,6 +797,8 @@ impl EventStore for ClickHouseStore {
                     "project_id": h.project_id.to_string(),
                     "bot_name": h.bot_name,
                     "bot_category": h.bot_category,
+                    "verification": h.verification,
+                    "network": h.network,
                     "method": h.method,
                     "path": h.path,
                     "status_code": h.status_code,
@@ -1703,7 +1709,7 @@ impl EventStore for ClickHouseStore {
         let sql = format!(
             "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
              FROM events FINAL \
              WHERE project_id = toUUID({pid}) AND created_at >= {} AND created_at < {}{extra}{filter_sql} \
              ORDER BY created_at DESC, event_id DESC LIMIT {}",
@@ -1885,7 +1891,7 @@ impl EventStore for ClickHouseStore {
         let sql = format!(
             "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
              FROM events FINAL WHERE project_id = toUUID({pid}) AND {identity_clause}{cursor_clause} \
              ORDER BY created_at DESC, event_id DESC LIMIT {}",
             limit + 1
@@ -2017,6 +2023,8 @@ impl EventStore for ClickHouseStore {
             project_id: String,
             bot_name: String,
             bot_category: String,
+            verification: trackdock_core::CrawlerVerification,
+            network: String,
             method: String,
             path: String,
             status_code: Value,
@@ -2028,7 +2036,7 @@ impl EventStore for ClickHouseStore {
 
         let rows = self
             .query_json::<ChCrawlerRow>(&format!(
-                "SELECT hit_id, project_id, bot_name, bot_category, method, path, \
+                "SELECT hit_id, project_id, bot_name, bot_category, verification, network, method, path, \
                         status_code, latency_ms, response_bytes, user_agent, created_at \
                  FROM ai_crawler_hits FINAL \
                  WHERE project_id = toUUID({pid}) AND created_at >= {} AND created_at < {}{cursor_sql} \
@@ -2048,6 +2056,8 @@ impl EventStore for ClickHouseStore {
                 project_id: Uuid::parse_str(&r.project_id).unwrap_or(project_id),
                 bot_name: r.bot_name,
                 bot_category: r.bot_category,
+                verification: r.verification,
+                network: r.network,
                 method: r.method,
                 path: r.path,
                 status_code: val_u64(&r.status_code).min(u16::MAX as u64) as u16,
@@ -2078,34 +2088,30 @@ impl EventStore for ClickHouseStore {
         struct BotRow {
             bot_name: String,
             bot_category: String,
+            verification: trackdock_core::CrawlerVerification,
+            network: String,
             hits: Value,
             errs: Value,
         }
         let bot_rows = self
             .query_json::<BotRow>(&format!(
-                "SELECT bot_name, bot_category, count() AS hits, countIf(status_code >= 400) AS errs \
+                "SELECT bot_name, bot_category, verification, network, count() AS hits, countIf(status_code >= 400) AS errs \
                  FROM ai_crawler_hits FINAL \
                  WHERE project_id = toUUID({pid}) AND created_at >= {} AND created_at < {} \
-                 GROUP BY bot_name, bot_category ORDER BY hits DESC",
+                 GROUP BY bot_name, bot_category, verification, network ORDER BY hits DESC",
                 range.start_ms, range.end_ms
             ))
             .await?;
 
-        let mut total_hits = 0u64;
-        let mut error_hits = 0u64;
-        let by_bot = bot_rows
+        let by_source = bot_rows
             .into_iter()
-            .map(|r| {
-                let hits = val_u64(&r.hits);
-                let errs = val_u64(&r.errs);
-                total_hits += hits;
-                error_hits += errs;
-                CrawlerBotStat {
-                    bot_name: r.bot_name,
-                    bot_category: r.bot_category,
-                    hits,
-                    error_hits: errs,
-                }
+            .map(|r| CrawlerSourceStat {
+                bot_name: r.bot_name,
+                bot_category: r.bot_category,
+                verification: r.verification,
+                network: r.network,
+                hits: val_u64(&r.hits),
+                error_hits: val_u64(&r.errs),
             })
             .collect();
 
@@ -2126,12 +2132,7 @@ impl EventStore for ClickHouseStore {
             .map(|r| (r.path, val_u64(&r.hits)))
             .collect();
 
-        Ok(CrawlerSummaryResult {
-            total_hits,
-            error_hits,
-            by_bot,
-            top_paths,
-        })
+        Ok(CrawlerSummaryResult::from_sources(by_source, top_paths))
     }
 
     async fn list_replay_sessions(
@@ -2653,6 +2654,10 @@ struct ChEventRow {
     country: String,
     region: String,
     city: String,
+    #[serde(default)]
+    asn: String,
+    #[serde(default)]
+    network_provider: String,
     device: String,
     browser: String,
     os: String,
@@ -2692,6 +2697,8 @@ impl ChEventRow {
             country: self.country,
             region: self.region,
             city: self.city,
+            asn: self.asn,
+            network_provider: self.network_provider,
             device: self.device,
             browser: self.browser,
             os: self.os,
@@ -3109,6 +3116,8 @@ mod tests {
                     country: "US".into(),
                     region: String::new(),
                     city: String::new(),
+                    asn: String::new(),
+                    network_provider: String::new(),
                     device: "desktop".into(),
                     browser: "Chrome".into(),
                     os: "macOS".into(),

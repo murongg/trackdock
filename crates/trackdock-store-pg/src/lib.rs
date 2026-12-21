@@ -12,7 +12,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use tracing::{debug, info};
 use trackdock_core::{
     AiCrawlerHit, AiModelStat, AiObservabilityResult, BreakdownQuery, BreakdownResult,
-    BreakdownRow, CrawlerBotStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
+    BreakdownRow, CrawlerSourceStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
     EventPage, EventSource, EventStore, FieldRef, FilterRule, FunnelOrder, FunnelQuery,
     FunnelResult, FunnelStepResult, LiveStatsResult, MaintenanceStats, MetricAgg, MetricsQuery,
     MetricsResult, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileSummary,
@@ -244,14 +244,14 @@ impl EventStore for PgStore {
         if batch.is_empty() {
             return Ok(());
         }
-        // Chunk to stay comfortably below PostgreSQL's 65,535 bind-parameter limit (25 cols * 250 = 6,250).
+        // Chunk to stay comfortably below PostgreSQL's 65,535 bind-parameter limit (27 cols * 250 = 6,750).
         let now_ms = Utc::now().timestamp_millis();
         for chunk in batch.chunks(250) {
             let mut qb = QueryBuilder::<Postgres>::new(
                 "WITH inserted AS (INSERT INTO events ( \
                     event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
                  ) ",
             );
             qb.push_values(chunk, |mut b, e| {
@@ -274,6 +274,8 @@ impl EventStore for PgStore {
                     .push_bind(&e.country)
                     .push_bind(&e.region)
                     .push_bind(&e.city)
+                    .push_bind(&e.asn)
+                    .push_bind(&e.network_provider)
                     .push_bind(&e.device)
                     .push_bind(&e.browser)
                     .push_bind(&e.os)
@@ -503,7 +505,7 @@ impl EventStore for PgStore {
         for chunk in batch.chunks(250) {
             let mut qb = QueryBuilder::<Postgres>::new(
                 "INSERT INTO ai_crawler_hits ( \
-                    hit_id, project_id, bot_name, bot_category, method, path, status_code, \
+                    hit_id, project_id, bot_name, bot_category, verification, network, method, path, status_code, \
                     latency_ms, response_bytes, user_agent, created_at \
                  ) ",
             );
@@ -512,6 +514,8 @@ impl EventStore for PgStore {
                     .push_bind(h.project_id)
                     .push_bind(&h.bot_name)
                     .push_bind(&h.bot_category)
+                    .push_bind(h.verification.as_str())
+                    .push_bind(&h.network)
                     .push_bind(&h.method)
                     .push_bind(&h.path)
                     .push_bind(h.status_code as i32)
@@ -1324,7 +1328,7 @@ impl EventStore for PgStore {
         let mut qb = QueryBuilder::<Postgres>::new(
             "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
              FROM events WHERE project_id = ",
         );
         qb.push_bind(q.project_id);
@@ -1505,7 +1509,7 @@ impl EventStore for PgStore {
         let mut qb = QueryBuilder::<Postgres>::new(
             "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
              FROM events WHERE project_id = ",
         );
         qb.push_bind(q.project_id);
@@ -1617,7 +1621,7 @@ impl EventStore for PgStore {
         range.validate()?;
         let limit = limit.clamp(1, 500) as i64;
         let mut qb = QueryBuilder::<Postgres>::new(
-            "SELECT hit_id, project_id, bot_name, bot_category, method, path, \
+            "SELECT hit_id, project_id, bot_name, bot_category, verification, network, method, path, \
                     status_code, latency_ms, response_bytes, user_agent, created_at \
              FROM ai_crawler_hits WHERE project_id = ",
         );
@@ -1648,6 +1652,8 @@ impl EventStore for PgStore {
                 project_id: r.get("project_id"),
                 bot_name: r.get("bot_name"),
                 bot_category: r.get("bot_category"),
+                verification: r.get::<&str, _>("verification").into(),
+                network: r.get("network"),
                 method: r.get("method"),
                 path: r.get("path"),
                 status_code: r.get::<i32, _>("status_code").clamp(0, u16::MAX as i32) as u16,
@@ -1672,10 +1678,10 @@ impl EventStore for PgStore {
     ) -> TrackdockResult<CrawlerSummaryResult> {
         range.validate()?;
         let bot_rows = sqlx::query(
-            "SELECT bot_name, bot_category, COUNT(*) AS hits, \
+            "SELECT bot_name, bot_category, verification, network, COUNT(*) AS hits, \
                     COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0) AS errs \
              FROM ai_crawler_hits WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
-             GROUP BY bot_name, bot_category ORDER BY hits DESC",
+             GROUP BY bot_name, bot_category, verification, network ORDER BY hits DESC",
         )
         .bind(project_id)
         .bind(range.start_ms)
@@ -1684,21 +1690,17 @@ impl EventStore for PgStore {
         .await
         .map_err(map_sqlx)?;
 
-        let mut total_hits = 0u64;
-        let mut error_hits = 0u64;
-        let mut by_bot = Vec::with_capacity(bot_rows.len());
-        for r in bot_rows {
-            let hits = r.get::<i64, _>("hits").max(0) as u64;
-            let errs = r.get::<i64, _>("errs").max(0) as u64;
-            total_hits += hits;
-            error_hits += errs;
-            by_bot.push(CrawlerBotStat {
+        let by_source = bot_rows
+            .into_iter()
+            .map(|r| CrawlerSourceStat {
                 bot_name: r.get("bot_name"),
                 bot_category: r.get("bot_category"),
-                hits,
-                error_hits: errs,
-            });
-        }
+                verification: r.get::<&str, _>("verification").into(),
+                network: r.get("network"),
+                hits: r.get::<i64, _>("hits").max(0) as u64,
+                error_hits: r.get::<i64, _>("errs").max(0) as u64,
+            })
+            .collect();
 
         let path_rows = sqlx::query(
             "SELECT path, COUNT(*) AS hits FROM ai_crawler_hits \
@@ -1712,15 +1714,11 @@ impl EventStore for PgStore {
         .await
         .map_err(map_sqlx)?;
 
-        Ok(CrawlerSummaryResult {
-            total_hits,
-            error_hits,
-            by_bot,
-            top_paths: path_rows
-                .into_iter()
-                .map(|r| (r.get("path"), r.get::<i64, _>("hits").max(0) as u64))
-                .collect(),
-        })
+        let top_paths = path_rows
+            .into_iter()
+            .map(|r| (r.get("path"), r.get::<i64, _>("hits").max(0) as u64))
+            .collect();
+        Ok(CrawlerSummaryResult::from_sources(by_source, top_paths))
     }
 
     async fn list_replay_sessions(
@@ -2299,6 +2297,8 @@ fn parse_event_row(r: sqlx::postgres::PgRow) -> EnrichedEvent {
         country: r.get("country"),
         region: r.get("region"),
         city: r.get("city"),
+        asn: r.get("asn"),
+        network_provider: r.get("network_provider"),
         device: r.get("device"),
         browser: r.get("browser"),
         os: r.get("os"),

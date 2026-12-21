@@ -36,6 +36,8 @@ fn synthetic_event(
         country: "US".to_string(),
         region: String::new(),
         city: String::new(),
+        asn: String::new(),
+        network_provider: String::new(),
         device: "desktop".to_string(),
         browser: "Chrome".to_string(),
         os: "macOS".to_string(),
@@ -69,6 +71,7 @@ pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
     test_keyset_pagination_order(store).await;
     test_profile_mutations_and_timeline(store).await;
     test_filters_with_json_properties(store).await;
+    test_visitor_networks(store).await;
     test_funnel_loose_strict_and_window(store).await;
     test_retention_cohorts(store).await;
     test_crawler_summary_and_gdpr_delete(store).await;
@@ -290,6 +293,93 @@ async fn test_profile_mutations_and_timeline<S: EventStore>(store: &S) {
     assert!((timeline.counters[0].1 - 15.0).abs() < 1e-6);
 }
 
+async fn test_visitor_networks<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let ts = 1_766_030_000_000_i64;
+    let range = DateRange {
+        start_ms: ts,
+        end_ms: ts + 10_000,
+        timezone: "UTC".into(),
+    };
+    let mut events = Vec::new();
+    for (i, (user, asn)) in [
+        ("synth_a", "AS64500"),
+        ("synth_a", "AS64500"),
+        ("synth_b", "AS64501"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut event = synthetic_event(project_id, "visit", user, user, ts + i as i64, None);
+        event.asn = asn.to_string();
+        event.network_provider = "Synthetic Network".into();
+        events.push(event);
+    }
+    let mut legacy = serde_json::to_value(&events[0]).unwrap();
+    legacy.as_object_mut().unwrap().remove("asn");
+    legacy.as_object_mut().unwrap().remove("network_provider");
+    let old: EnrichedEvent = serde_json::from_value(legacy).unwrap();
+    assert!(old.asn.is_empty() && old.network_provider.is_empty());
+    let live = trackdock_core::LiveEventDto::from(&events[0]);
+    assert_eq!(live.asn, "AS64500");
+    assert_eq!(live.network_provider, "Synthetic Network");
+    store.insert_events(&events, true).await.unwrap();
+
+    let mut query = BreakdownQuery {
+        project_id,
+        range: range.clone(),
+        event_name: None,
+        dimension: FieldRef::Column(StandardColumn::NetworkProvider),
+        agg: MetricAgg::UniqueUsers,
+        agg_field: None,
+        filters: vec![],
+        limit: 10,
+    };
+    let rows = store.query_breakdown(&query).await.unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "Synthetic Network");
+    assert_eq!(rows[0].value, 2.0);
+    query.filters.push(FilterRule {
+        field: query.dimension.clone(),
+        op: FilterOp::Eq,
+        value: Some(json!("Synthetic Network")),
+    });
+    query.dimension = FieldRef::Column(StandardColumn::Asn);
+    let rows = store.query_breakdown(&query).await.unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.value == 1.0));
+    let page = store
+        .query_events(&EventListQuery {
+            project_id,
+            range,
+            event_name: None,
+            profile_id: None,
+            cursor: None,
+            limit: 10,
+            filters: vec![FilterRule {
+                field: query.dimension,
+                op: FilterOp::Eq,
+                value: Some(json!("AS64501")),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].profile_id, "synth_b");
+    assert_eq!(page.events[0].network_provider, "Synthetic Network");
+    let timeline = store
+        .query_profile_timeline(&ProfileTimelineQuery {
+            project_id,
+            profile_id: "synth_b".into(),
+            include_anonymous_history: true,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(timeline.events[0].asn, "AS64501");
+}
+
 async fn test_filters_with_json_properties<S: EventStore>(store: &S) {
     let project_id = Uuid::now_v7();
     let ts = 1_766_030_000_000_i64;
@@ -476,6 +566,8 @@ async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {
                 project_id,
                 bot_name: "OAI-SearchBot".into(),
                 bot_category: "search_index".into(),
+                verification: trackdock_core::CrawlerVerification::Verified,
+                network: "AS64500 Synthetic".into(),
                 method: "GET".into(),
                 path: "/llms.txt".into(),
                 status_code: 200,
@@ -489,6 +581,8 @@ async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {
                 project_id,
                 bot_name: "OAI-SearchBot".into(),
                 bot_category: "search_index".into(),
+                verification: trackdock_core::CrawlerVerification::Unverified,
+                network: "".into(),
                 method: "GET".into(),
                 path: "/pricing".into(),
                 status_code: 403,
@@ -515,6 +609,40 @@ async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {
     assert_eq!(summary.total_hits, 2);
     assert_eq!(summary.error_hits, 1);
     assert_eq!(summary.by_bot[0].bot_name, "OAI-SearchBot");
+
+    assert_eq!(summary.by_bot.len(), 1);
+    assert_eq!(summary.by_bot[0].hits, 2);
+    assert_eq!(summary.by_source.len(), 2);
+    let verified = summary
+        .by_source
+        .iter()
+        .find(|r| r.network == "AS64500 Synthetic")
+        .unwrap();
+    assert_eq!(
+        verified.verification,
+        trackdock_core::CrawlerVerification::Verified
+    );
+    assert_eq!((verified.hits, verified.error_hits), (1, 0));
+    let range = DateRange {
+        start_ms: ts,
+        end_ms: ts + 2000,
+        timezone: "UTC".into(),
+    };
+    let (hits, _) = store
+        .query_crawler_hits(project_id, &range, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(hits[1].network, verified.network);
+    assert_eq!(hits[1].verification, verified.verification);
+    let mut legacy = serde_json::to_value(&hits[1]).unwrap();
+    legacy.as_object_mut().unwrap().remove("network");
+    legacy.as_object_mut().unwrap().remove("verification");
+    let old: AiCrawlerHit = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        old.verification,
+        trackdock_core::CrawlerVerification::Unverified
+    );
+    assert!(old.network.is_empty());
 
     // GDPR delete must remove events, profile, and counters for target profile_id
     let ev = synthetic_event(project_id, "signup", "gdpr_user", "s_g", ts, None);

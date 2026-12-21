@@ -64,6 +64,8 @@ pub struct AppState {
     pub events: Arc<dyn EventStore>,
     pub dispatcher: ShardedIngestDispatcher,
     pub geoip: GeoIpResolver,
+    pub asn: GeoIpResolver,
+    pub crawler_ranges: trackdock_ingest::CrawlerRanges,
     pub cache: Arc<dyn CacheStore>,
     pub realtime: Arc<dyn RealtimeBroker>,
     pub auth_secret: String,
@@ -429,6 +431,7 @@ async fn ingest_track(
             .unwrap_or_else(|| "0.0.0.0".to_string())
     };
     let geo = state.geoip.lookup_str(&ip);
+    let network = ip.parse().ok().and_then(|ip| state.asn.lookup_network(ip));
     let country = if trust_headers {
         headers
             .get("cf-ipcountry")
@@ -683,6 +686,11 @@ async fn ingest_track(
                     browser.to_string()
                 };
 
+                // Server and webhook requests originate from the sender's infrastructure.
+                let (asn, network_provider) = match source {
+                    EventSource::Server | EventSource::Webhook => Default::default(),
+                    _ => network.clone().unwrap_or_default(),
+                };
                 let event = EnrichedEvent {
                     event_id: Uuid::now_v7(),
                     project_id: client.project_id,
@@ -703,6 +711,8 @@ async fn ingest_track(
                     country: country.clone(),
                     region: region.clone(),
                     city: city.clone(),
+                    asn,
+                    network_provider,
                     device: resolved_device,
                     browser: resolved_browser,
                     os: resolved_os,
@@ -991,7 +1001,7 @@ async fn export_events(
     let mut cursor: Option<(i64, Uuid)> = None;
     let mut out = String::new();
     if as_csv {
-        out.push_str("event_id,created_at_ms,name,profile_id,session_id,path,channel,ai_engine,country,browser,os,device,revenue,currency\n");
+        out.push_str("event_id,created_at_ms,name,profile_id,session_id,path,channel,ai_engine,country,browser,os,device,revenue,currency,asn,network_provider\n");
     }
     let mut emitted = 0usize;
 
@@ -1030,6 +1040,8 @@ async fn export_events(
                     csv_escape(&ev.device),
                     ev.revenue.map(|r| format!("{r:.2}")).unwrap_or_default(),
                     csv_escape(ev.currency.as_deref().unwrap_or("")),
+                    csv_escape(&ev.asn),
+                    csv_escape(&ev.network_provider),
                 ]
                 .join(",");
                 out.push_str(&row);
@@ -1098,6 +1110,7 @@ struct IncomingCrawlerHit {
     response_bytes: u32,
     #[serde(default)]
     user_agent: String,
+    client_ip: Option<String>,
     bot_name: Option<String>,
     bot_category: Option<String>,
     timestamp: Option<i64>,
@@ -1141,6 +1154,13 @@ async fn ingest_crawlers(
     let mut accepted = 0usize;
     let mut ignored = 0usize;
 
+    // A public write ID alone cannot attest the original peer behind a server-side reporter.
+    let trusted_reporter = !client.secret_hash.is_empty()
+        && headers
+            .get("trackdock-client-secret")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|secret| trackdock_ingest::verify_secret(secret, &client.secret_hash));
+
     for h in hits {
         let classified = classify_ai_crawler(&h.user_agent);
         let (bot_name, bot_category) = match (
@@ -1165,12 +1185,28 @@ async fn ingest_crawlers(
         let mut user_agent = h.user_agent;
         truncate_utf8(&mut user_agent, 512);
 
+        // The socket peer is the SDK server. Only use the per-hit IP, never the transport IP.
+        let ip = h
+            .client_ip
+            .as_deref()
+            .filter(|_| trusted_reporter)
+            .and_then(|raw| raw.parse::<std::net::IpAddr>().ok())
+            .map(|ip| ip.to_canonical());
+        let network = ip.and_then(|ip| state.asn.lookup_asn(ip)).unwrap_or_default();
+        let verification = match (ip, classified) {
+            (Some(ip), Some((name, category))) if name == bot_name && category == bot_category => {
+                state.crawler_ranges.verify(name, &user_agent, ip)
+            }
+            _ => Default::default(),
+        };
         let shard_key = format!("{}:crawler:{}", client.project_id, bot_name);
         let hit = AiCrawlerHit {
             hit_id: Uuid::now_v7(),
             project_id: client.project_id,
             bot_name,
             bot_category,
+            verification,
+            network,
             method,
             path,
             status_code: h.status_code,

@@ -1,10 +1,12 @@
 pub mod classify;
+mod crawler;
 pub mod geoip;
 pub mod sanitize;
 pub mod ua;
 pub mod webhook;
 
 pub use classify::{classify_ai_crawler, classify_traffic, compute_device_id};
+pub use crawler::CrawlerRanges;
 pub use geoip::{extract_client_ip, GeoIpResolver, GeoLocation};
 pub use sanitize::{
     clamp_timestamp_ms, sanitize_properties, IncomingEventEnvelope, IncomingPayload,

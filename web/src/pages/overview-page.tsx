@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   ArrowRight,
@@ -12,6 +13,7 @@ import {
   Globe,
   Layers,
   Link2,
+  Network,
   Radio,
   Search,
   Sparkles,
@@ -180,6 +182,7 @@ export function OverviewPage({
   const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
   const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
   const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities'>('countries');
+  const [networkDim, setNetworkDim] = useState<'network_provider' | 'asn'>('network_provider');
   const [techTab, setTechTab] = useState<TechDimensionTab>('devices');
   const [techSort, setTechSort] = useState<'views' | 'secondary'>('views');
   const [sourceSearch, setSourceSearch] = useState('');
@@ -229,6 +232,21 @@ export function OverviewPage({
     () => toBackendFilterRules(filters),
     [filters],
   );
+
+  const networks = useQuery({
+    queryKey: ['visitor-networks', clientId, range, filterRules, networkDim, refreshTick],
+    enabled: Boolean(clientId) && projectType !== 'backend',
+    queryFn: ({ signal }) => {
+      const dimension = toFieldRef(networkDim);
+      return trackdockApi.queryBreakdown(clientId, {
+        range: buildDateRange(range),
+        dimension,
+        agg: 'unique_users',
+        filters: [...filterRules, { field: dimension, op: 'is_set' }],
+        limit: 8,
+      }, signal);
+    },
+  });
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -1429,8 +1447,8 @@ export function OverviewPage({
           </OpWidgetBody>
         </OpWidget>
 
-        {/* Row 3: Top Geography (col-span-3) + Acquisition Mix Donut (col-span-3) */}
-        <OpWidget className="col-span-6 md:col-span-3">
+        {/* Geography, acquisition and visitor networks */}
+        <OpWidget className={cn('col-span-6 md:col-span-3', projectType !== 'backend' && '2xl:col-span-2')}>
           <OpWidgetHead
             title={t('overview.geography')}
             icon={<Globe className="size-3.5" />}
@@ -1466,7 +1484,7 @@ export function OverviewPage({
           </OpWidgetBody>
         </OpWidget>
 
-        <OpWidget className="col-span-6 md:col-span-3">
+        <OpWidget className={cn('col-span-6 md:col-span-3', projectType !== 'backend' && '2xl:col-span-2')}>
           <OpWidgetHead
             title={t('overview.channelMix')}
           />
@@ -1497,6 +1515,41 @@ export function OverviewPage({
             )}
           </OpWidgetBody>
         </OpWidget>
+
+        {projectType !== 'backend' && (
+          <OpWidget className="col-span-6 2xl:col-span-2">
+            <OpWidgetHead
+              title={t('network.provider')}
+              subtitle={t('common.visitors')}
+              icon={<Network className="size-3.5" />}
+              actions={
+                <OpWidgetTabs
+                  value={networkDim}
+                  onChange={setNetworkDim}
+                  items={[
+                    { value: 'network_provider', label: t('network.name') },
+                    { value: 'asn', label: t('network.asn') },
+                  ]}
+                />
+              }
+            />
+            <OpWidgetBody>
+              {networks.data ? (
+                <OpRankList
+                  rows={networks.data.rows}
+                  totalVisitors={metrics?.unique_visitors}
+                  mono={networkDim === 'asn'}
+                  isSelected={(key) => isFiltered(networkDim, key)}
+                  onPick={(key) => toggleFilter(networkDim, key)}
+                />
+              ) : (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  {networks.isError ? t('common.error') : t('common.loading')}
+                </div>
+              )}
+            </OpWidgetBody>
+          </OpWidget>
+        )}
 
         {/* Row 4: Full-Width Weekly Activity & Live 30m Pulse (`col-span-6`) */}
         <OpWidget className="col-span-6">
@@ -1644,12 +1697,14 @@ function OpDualRankTable({
 
 function OpRankList({
   rows,
+  totalVisitors,
   mono,
   renderIcon,
   isSelected,
   onPick,
 }: {
   rows: BreakdownRowDto[];
+  totalVisitors?: number;
   mono?: boolean;
   renderIcon?: (key: string) => React.ReactNode;
   isSelected: (key: string) => boolean;
@@ -1663,7 +1718,7 @@ function OpRankList({
       </div>
     );
   }
-  const total = rows.reduce((acc, r) => acc + r.value, 0) || 1;
+  const total = (totalVisitors ?? rows.reduce((acc, r) => acc + r.value, 0)) || 1;
   const max = rows[0]?.value || 1;
 
   return (
@@ -1675,6 +1730,7 @@ function OpRankList({
         return (
           <button
             key={row.key}
+            title={row.key}
             type="button"
             onClick={() => onPick(row.key)}
             className={cn(

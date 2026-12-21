@@ -346,6 +346,8 @@ pub async fn import_umami(
                     country: sm.map(|s| s.country.clone()).unwrap_or_default(),
                     region: sm.map(|s| s.region.clone()).unwrap_or_default(),
                     city: sm.map(|s| s.city.clone()).unwrap_or_default(),
+                    asn: String::new(),
+                    network_provider: String::new(),
                     device: sm.map(|s| s.device.clone()).unwrap_or_default(),
                     browser: sm.map(|s| s.browser.clone()).unwrap_or_default(),
                     os: sm.map(|s| s.os.clone()).unwrap_or_default(),

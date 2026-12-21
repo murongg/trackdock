@@ -49,12 +49,21 @@ async fn setup_app_with_auth(require_auth: bool) -> (axum::Router, String, Uuid)
         .await
         .expect("auth secret");
 
+    let crawler_ranges = trackdock_ingest::CrawlerRanges::default();
+    crawler_ranges
+        .update(
+            &["OAI-SearchBot"],
+            br#"{"prefixes":[{"ipv4Prefix":"192.0.2.0/24"},{"ipv6Prefix":"2001:db8::/48"}]}"#,
+        )
+        .unwrap();
     let router = build_router(AppState {
         config: Arc::new(config),
         meta: store.clone(),
         events: store,
         dispatcher,
         geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        asn: Default::default(),
+        crawler_ranges,
         cache,
         realtime,
         auth_secret,
@@ -114,6 +123,8 @@ async fn end_to_end_ingest_sessions_queries_export_and_gdpr() {
             "payload": {
                 "name": "screen_view",
                 "deviceId": "synth_dev_alpha",
+                "asn": "AS64500",
+                "network_provider": "Untrusted",
                 "path": "/pricing",
                 "referrer": "https://chatgpt.com/",
                 "timestamp": t0,
@@ -252,6 +263,10 @@ async fn end_to_end_ingest_sessions_queries_export_and_gdpr() {
     .await;
     assert_eq!(status, StatusCode::OK, "timeline={timeline}");
     assert_eq!(timeline["events"].as_array().unwrap().len(), 2);
+    for event in timeline["events"].as_array().unwrap() {
+        assert_eq!(event["asn"], "");
+        assert_eq!(event["network_provider"], "");
+    }
     assert_eq!(timeline["counters"][0][0], "logins");
     assert_eq!(timeline["counters"][0][1], 3.0);
 
@@ -323,6 +338,9 @@ async fn geo_crawler_ingest_and_summary_endpoint() {
         "hits": [
             {
                 "path": "/docs/quickstart",
+                "client_ip": "192.0.2.5",
+                "verification": "verified",
+                "network": "AS64500 Synthetic",
                 "status_code": 200,
                 "latency_ms": 42,
                 "user_agent": "Mozilla/5.0 (compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot)",
@@ -377,6 +395,10 @@ async fn geo_crawler_ingest_and_summary_endpoint() {
     assert_eq!(summary["total_hits"], 2);
     assert_eq!(summary["error_hits"], 1);
     assert_eq!(summary["by_bot"].as_array().unwrap().len(), 2);
+    let rows = summary["by_source"].as_array().expect("source breakdown");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["verification"] == "unverified" && r["network"] == ""));
+    assert!(!summary.to_string().contains("192.0.2.5"));
 }
 
 #[tokio::test]
@@ -2894,6 +2916,8 @@ async fn oauth_google_github_and_oidc_login_security_and_invites() {
         events: store,
         dispatcher,
         geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        asn: Default::default(),
+        crawler_ranges: Default::default(),
         cache,
         realtime,
         auth_secret,
@@ -3445,4 +3469,67 @@ async fn transfer_project_enforces_dual_org_admin_resolves_slug_clash_and_preser
     .unwrap();
     assert_eq!(q_body["events"].as_array().unwrap().len(), 1);
     assert_eq!(q_body["events"][0]["name"], "before_transfer");
+}
+
+#[tokio::test]
+async fn crawler_verification_requires_a_trusted_reporter_and_matching_bot() {
+    let (app, cid, _) = setup_app().await;
+    let (_, key) = send_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        &cid,
+        "application/json",
+        Some(json!({"name":"Synthetic reporter","mode":"write"})),
+    )
+    .await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let hit = json!({"path":"/docs","user_agent":"OAI-SearchBot/1.0","client_ip":"192.0.2.5"});
+    for secret in ["invalid", key["client_secret"].as_str().unwrap()] {
+        let payload = if secret == "invalid" {
+            json!([hit])
+        } else {
+            json!([hit,
+                {"path":"/","user_agent":"OAI-SearchBot/1.0","client_ip":"2001:db8::1"},
+                {"path":"/","user_agent":"OAI-SearchBot/1.0","client_ip":"198.51.100.2"},
+                {"path":"/","user_agent":"OAI-SearchBot/1.0","client_ip":"invalid"},
+                {"path":"/","user_agent":"GPTBot/1.0","bot_name":"OAI-SearchBot","client_ip":"192.0.2.5"},
+                {"path":"/","user_agent":"NotOAI-SearchBot/1.0","client_ip":"192.0.2.5"},
+                {"path":"/","user_agent":"ClaudeBot/1.0","client_ip":"192.0.2.5"}
+            ])
+        };
+        let req = Request::post("/v1/ingest/crawlers")
+            .header(
+                "trackdock-client-id",
+                key["client"]["client_id"].as_str().unwrap(),
+            )
+            .header("trackdock-client-secret", secret)
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (_, summary) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/crawlers/summary",
+        &cid,
+        "application/json",
+        Some(json!({"range":{
+            "start_ms":now-10000,"end_ms":now+10000,"timezone":"UTC"
+        }})),
+    )
+    .await;
+    let rows = summary["by_source"].as_array().unwrap();
+    for (status, count) in [("verified", 2), ("suspected", 1), ("unverified", 5)] {
+        let hits: u64 = rows
+            .iter()
+            .filter(|r| r["verification"] == status)
+            .map(|r| r["hits"].as_u64().unwrap())
+            .sum();
+        assert_eq!(hits, count, "{summary}");
+    }
 }

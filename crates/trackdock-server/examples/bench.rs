@@ -110,6 +110,8 @@ fn generate_synthetic_dataset(project_id: Uuid) -> (Vec<EnrichedEvent>, Vec<Sess
             country: country.to_string(),
             region: String::new(),
             city: String::new(),
+            asn: String::new(),
+            network_provider: String::new(),
             device: (*rng.pick(&devices)).to_string(),
             browser: (*rng.pick(&browsers)).to_string(),
             os: (*rng.pick(&os_list)).to_string(),

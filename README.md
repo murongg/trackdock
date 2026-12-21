@@ -178,6 +178,53 @@ const usage = {
 };
 ```
 
+### Visitor networks
+
+Set `TRACKDOCK_ASN_DB=./data/GeoLite2-ASN.mmdb` on the server and restart it. For web, mobile and desktop events, Trackdock looks up the request IP locally and stores `network_provider` (the network organization) and `asn` (for example `AS64500`). Forwarded IP headers only apply with `TRACKDOCK_TRUST_PROXY=true` behind a trusted proxy. No client SDK changes or crawler verification are required. The lookup adds no raw IP to the event. Historical events, server events, webhooks and unknown networks have empty fields.
+
+In Overview, switch between provider and ASN or select a row to filter. Each percentage uses all distinct visitors in the filtered period, including unknown networks. A visitor using multiple networks can appear in multiple rows. Realtime, event details and profile timelines show the network for each visit. Both fields are also available in chart dimensions and exports.
+
+### Crawler source IP (server SDKs)
+
+Each crawler hit can carry one original IPv4 or IPv6 address. Use `clientIp` in Next.js and Node.js, `ClientIP` in Go, or `client_ip` in Python. Missing addresses, malformed values and proxy chains are omitted without dropping the hit.
+
+Use an HTTPS endpoint. When enabled, the SDK sends the raw address as `client_ip` in the request body to `/v1/ingest/crawlers`. Create a dedicated Write client and keep its secret on the reporting server. Trackdock only processes the IP when the client secret matches. Reports using a public ID alone still count as unverified. The original IP is discarded before queuing the hit.
+
+Enable either option independently on the Trackdock server and restart it.
+
+```dotenv
+TRACKDOCK_VERIFY_CRAWLERS=true
+TRACKDOCK_ASN_DB=./data/GeoLite2-ASN.mmdb
+```
+
+- Verification is off by default. When enabled, Trackdock fetches ranges from [OpenAI](https://developers.openai.com/api/docs/bots), [Perplexity](https://docs.perplexity.ai/docs/resources/perplexity-crawlers) and [Anthropic](https://claude.com/crawling/bots.json) at startup and daily. It retries failures hourly. No client IP is sent to these providers.
+- A matching User-Agent and published range give a verified result. An address outside the listed ranges indicates possible spoofing. Missing, unsupported or conflicting evidence stays unverified, as do older records and feeds last refreshed over 48 hours ago. Verification depends on the reporting server supplying the correct IP.
+- Supply a local [GeoLite2 ASN](https://dev.maxmind.com/geoip/docs/databases/asn/) database for optional network labels. Network ownership alone does not verify a bot.
+- `POST /v1/geo/crawlers/summary` retains `by_bot` totals and adds `by_source` rows grouped by bot, intent, verification and network.
+
+For Next.js, enable header lookup only if the origin accepts requests exclusively through a trusted proxy that **overwrites** the selected header. Otherwise omit `trustedIpHeader` and supply a trusted `clientIp` directly when available. Explicit addresses take precedence.
+
+```ts
+import { createAiCrawlerReporter } from '@trackdock/nextjs';
+import type { NextFetchEvent, NextRequest } from 'next/server';
+
+const report = createAiCrawlerReporter({
+  clientId: process.env.TRACKDOCK_CLIENT_ID!,
+  clientSecret: process.env.TRACKDOCK_CLIENT_SECRET,
+  apiUrl: 'https://analytics.example.test',
+  trustedIpHeader: 'cf-connecting-ip',
+});
+
+export function middleware(request: NextRequest, event: NextFetchEvent) {
+  event.waitUntil(report({
+    path: request.nextUrl.pathname,
+    method: request.method,
+    userAgent: request.headers.get('user-agent') ?? '',
+    headers: request.headers,
+  }));
+}
+```
+
 ### Swift and Kotlin
 
 Both clients accept the server base URL and append `/track`. Each async call sends one request and surfaces transport and HTTP errors. Handle failures in your app. These clients have no offline queue or automatic retry. Keep one client per app session. Pass a stable, app-scoped `deviceId` for continuity across restarts. The default UUID lasts for the client lifetime. `clear()` removes the local profile ID and keeps the device ID.

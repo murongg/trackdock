@@ -41,6 +41,20 @@ class TrackdockPythonSdkTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
+    def test_crawler_ip_is_optional_per_hit(self):
+        td = TrackdockClient("td_pub_demo", api_url=f"http://127.0.0.1:{self.port}")
+        hit = {"path": "/docs", "user_agent": "GPTBot/1.0"}
+        invalid = dict(hit, client_ip="192.0.2.10, 192.0.2.11")
+        td.track_crawler_hits([
+            dict(hit, client_ip="192.0.2.10"), dict(hit, client_ip="2001:db8::7"), invalid, hit,
+        ])
+        hits = _RecorderHandler.received[0]["body"]["hits"]
+        self.assertEqual(hits[0]["client_ip"], "192.0.2.10")
+        self.assertEqual(hits[1]["client_ip"], "2001:db8::7")
+        self.assertNotIn("client_ip", hits[2])
+        self.assertNotIn("client_ip", hits[3])
+        self.assertIn("client_ip", invalid)
+
     def test_batch_track_revenue_and_ai_generation(self):
         with TrackdockClient(
             client_id="td_pub_py123",

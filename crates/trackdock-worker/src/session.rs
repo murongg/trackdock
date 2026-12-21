@@ -158,6 +158,8 @@ mod tests {
             country: "US".into(),
             region: String::new(),
             city: String::new(),
+            asn: String::new(),
+            network_provider: String::new(),
             device: "desktop".into(),
             browser: "Chrome".into(),
             os: "macOS".into(),

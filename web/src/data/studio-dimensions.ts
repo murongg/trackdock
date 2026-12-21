@@ -44,6 +44,8 @@ export type CustomBreakdownKey =
   | 'country'
   | 'region'
   | 'city'
+  | 'network_provider'
+  | 'asn'
   | 'device'
   | 'os'
   | 'browser'
@@ -133,6 +135,8 @@ export const DIMENSION_GROUPS: DimensionGroup[] = [
       { id: 'country', label: 'Country', kind: 'column' },
       { id: 'region', label: 'Region / State', kind: 'column' },
       { id: 'city', label: 'City', kind: 'column' },
+      { id: 'network_provider', label: 'Network provider', kind: 'column' },
+      { id: 'asn', label: 'ASN', kind: 'column' },
       { id: 'device', label: 'Device Type', kind: 'column' },
       { id: 'os', label: 'Operating System', kind: 'column' },
       { id: 'browser', label: 'Browser', kind: 'column' },
@@ -225,6 +229,8 @@ export const DIMENSION_BUCKETS: Record<Exclude<CustomBreakdownKey, 'none'>, Arra
     { key: 'US-NY', weight: 0.16 },
     { key: 'GB-LND', weight: 0.13 },
   ],
+  network_provider: [],
+  asn: [],
   city: [
     { key: 'San Francisco', weight: 0.26 },
     { key: 'Shanghai', weight: 0.21 },

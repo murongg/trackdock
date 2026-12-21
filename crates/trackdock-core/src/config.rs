@@ -97,6 +97,8 @@ pub struct TrackdockConfig {
     pub require_auth: bool,
     /// Optional path to a MaxMind GeoLite2-City / GeoLite2-Country `.mmdb` file for offline GeoIP.
     pub geoip_db_path: Option<PathBuf>,
+    pub asn_db_path: Option<PathBuf>,
+    pub verify_crawlers: bool,
     /// When true, trust reverse-proxy headers (`cf-connecting-ip`, `x-forwarded-for`, `cf-ipcountry`).
     /// Leave false for direct internet exposure so clients cannot spoof IP/country headers.
     pub trust_proxy: bool,
@@ -345,6 +347,8 @@ impl TrackdockConfig {
             allow_invitation,
             require_auth,
             geoip_db_path,
+            asn_db_path: lookup("TRACKDOCK_ASN_DB").map(PathBuf::from),
+            verify_crawlers: parse_bool("TRACKDOCK_VERIFY_CRAWLERS", None, false),
             trust_proxy,
             oauth,
         })

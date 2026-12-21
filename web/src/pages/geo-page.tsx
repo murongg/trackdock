@@ -22,7 +22,7 @@ import {
   type AiModelStatDto,
   type AiObservabilityDto,
   type BreakdownRowDto,
-  type CrawlerBotStatDto,
+  type CrawlerSourceStatDto,
   type CrawlerSummaryDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
@@ -100,16 +100,16 @@ export function GeoPage({
     }
   };
 
-  const botCols: TableColumn<CrawlerBotStatDto>[] = [
+  const botCols: TableColumn<CrawlerSourceStatDto>[] = [
     {
       key: 'bot_name',
-      header: 'Crawler Bot',
+      header: t('geo.bot'),
       sortable: true,
       cell: (r) => <span className="font-mono text-xs font-semibold">{r.bot_name}</span>,
     },
     {
       key: 'bot_category',
-      header: 'Intent',
+      header: t('geo.intent'),
       cell: (r) => (
         <AnimatedBadge
           status={
@@ -127,8 +127,27 @@ export function GeoPage({
       ),
     },
     {
+      key: 'verification',
+      header: t('geo.verification'),
+      cell: (r) => (
+        <AnimatedBadge
+          status={r.verification === 'verified' ? 'success' : r.verification === 'suspected' ? 'warning' : 'neutral'}
+          size="sm"
+          showIcon={false}
+        >
+          {t(`geo.${r.verification}`)}
+        </AnimatedBadge>
+      ),
+    },
+    {
+      key: 'network',
+      header: t('geo.network'),
+      cell: (r) => <span className="block truncate" title={r.network}>{r.network || '—'}</span>,
+    },
+    {
       key: 'hits',
-      header: 'Hits',
+      header: t('geo.hits'),
+      width: '90px',
       align: 'right',
       sortable: true,
       cell: (r) => <span className="font-mono text-xs tabular-nums">{r.hits.toLocaleString()}</span>,
@@ -136,6 +155,7 @@ export function GeoPage({
     {
       key: 'error_hits',
       header: '4xx/5xx',
+      width: '90px',
       align: 'right',
       cell: (r) => (
         <span className={`font-mono text-xs tabular-nums ${r.error_hits > 0 ? 'text-rose-500' : 'text-muted-foreground'}`}>
@@ -329,9 +349,9 @@ export function GeoPage({
         </CardHeader>
         <CardContent>
           <Table
-            data={crawlers?.by_bot ?? []}
+            data={crawlers?.by_source ?? []}
             columns={botCols}
-            getRowId={(r) => `${r.bot_name}:${r.bot_category}`}
+            getRowId={(r) => JSON.stringify([r.bot_name, r.bot_category, r.verification, r.network])}
             height={240}
             rowHeight={40}
           />

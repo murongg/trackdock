@@ -42,6 +42,8 @@ export interface AiGenerationPayload {
 export interface CrawlerHitPayload {
   path: string;
   userAgent: string;
+  /** Original request IP from the direct peer or a trusted proxy. */
+  clientIp?: string;
   method?: string;
   statusCode?: number;
   latencyMs?: number;
@@ -49,6 +51,20 @@ export interface CrawlerHitPayload {
   botName?: string;
   botCategory?: string;
   timestamp?: number;
+}
+
+// Edge runtimes lack node:net. Restrict URL parsing to IP literals and reject shorthand IPv4.
+function crawlerIp(value?: string | null): string | undefined {
+  if (typeof value !== 'string' || !/^[a-f0-9:.]{2,45}$/i.test(value)) return;
+  try {
+    if (value.includes(':')) {
+      new URL(`http://[${value}]/`);
+      return value;
+    }
+    if (/^\d+(\.\d+){3}$/.test(value) && new URL(`http://${value}/`).hostname === value) return value;
+  } catch {
+    return;
+  }
 }
 
 interface QueuedEnvelope {
@@ -203,6 +219,7 @@ export class TrackdockServerClient {
         hits: hits.map((h) => ({
           path: h.path,
           user_agent: h.userAgent,
+          client_ip: crawlerIp(h.clientIp),
           method: h.method ?? 'GET',
           status_code: h.statusCode ?? 200,
           latency_ms: h.latencyMs ?? 0,

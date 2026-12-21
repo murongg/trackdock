@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+func TestCrawlerIPPerHit(t *testing.T) {
+	var batch struct{ Hits []map[string]any }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	td := New(Config{ClientID: "td_pub_demo", APIURL: srv.URL})
+	hits := []CrawlerHit{
+		{Path: "/docs", UserAgent: "GPTBot/1.0", ClientIP: "192.0.2.10"},
+		{Path: "/docs", UserAgent: "GPTBot/1.0", ClientIP: "2001:db8::7"},
+		{Path: "/docs", UserAgent: "GPTBot/1.0", ClientIP: "192.0.2.10, 192.0.2.11"},
+		{Path: "/docs", UserAgent: "GPTBot/1.0"},
+	}
+	if err := td.TrackCrawlerHits(context.Background(), hits); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Hits) != 4 || batch.Hits[0]["client_ip"] != "192.0.2.10" || batch.Hits[1]["client_ip"] != "2001:db8::7" {
+		t.Fatalf("unexpected crawler hits: %v", batch.Hits)
+	}
+	for _, hit := range batch.Hits[2:] {
+		if _, ok := hit["client_ip"]; ok {
+			t.Error("unexpected client_ip")
+		}
+	}
+}
+
 func TestClientFlushTrackRevenueAndAiGeneration(t *testing.T) {
 	var gotClientID, gotSecret string
 	var gotBatch []map[string]any

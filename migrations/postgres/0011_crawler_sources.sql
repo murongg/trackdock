@@ -1,0 +1,2 @@
+ALTER TABLE ai_crawler_hits ADD COLUMN IF NOT EXISTS verification TEXT NOT NULL DEFAULT 'unverified';
+ALTER TABLE ai_crawler_hits ADD COLUMN IF NOT EXISTS network TEXT NOT NULL DEFAULT '';

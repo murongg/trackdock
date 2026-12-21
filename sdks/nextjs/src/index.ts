@@ -148,7 +148,23 @@ export interface AiCrawlerMiddlewareConfig {
   clientId: string;
   apiUrl: string;
   clientSecret?: string;
+  /** Only enable behind a trusted proxy that overwrites this header with one address. */
+  trustedIpHeader?: 'cf-connecting-ip' | 'x-real-ip' | 'x-forwarded-for';
   fetchImpl?: typeof fetch;
+}
+
+// Edge runtimes lack node:net. Restrict URL parsing to IP literals and reject shorthand IPv4.
+function crawlerIp(value?: string | null): string | undefined {
+  if (typeof value !== 'string' || !/^[a-f0-9:.]{2,45}$/i.test(value)) return;
+  try {
+    if (value.includes(':')) {
+      new URL(`http://[${value}]/`);
+      return value;
+    }
+    if (/^\d+(\.\d+){3}$/.test(value) && new URL(`http://${value}/`).hostname === value) return value;
+  } catch {
+    return;
+  }
 }
 
 /**
@@ -162,6 +178,9 @@ export function createAiCrawlerReporter(config: AiCrawlerMiddlewareConfig) {
   return async function reportIfAiBot(req: {
     path: string;
     userAgent: string;
+    /** Direct peer or trusted platform address. Takes precedence over trustedIpHeader. */
+    clientIp?: string;
+    headers?: Pick<Headers, 'get'>;
     method?: string;
     statusCode?: number;
   }): Promise<boolean> {
@@ -176,12 +195,14 @@ export function createAiCrawlerReporter(config: AiCrawlerMiddlewareConfig) {
       headers['trackdock-client-secret'] = config.clientSecret;
     }
     try {
+      const ip = req.clientIp ?? (config.trustedIpHeader && req.headers?.get(config.trustedIpHeader));
       const resp = await fetchFn(`${base}/v1/ingest/crawlers`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
           path: req.path,
           user_agent: req.userAgent,
+          client_ip: crawlerIp(ip),
           method: req.method ?? 'GET',
           status_code: req.statusCode ?? 200,
         }),

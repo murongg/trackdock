@@ -46,6 +46,22 @@ impl GeoIpResolver {
         self.reader.is_some()
     }
 
+    pub fn lookup_asn(&self, ip: IpAddr) -> Option<String> {
+        let (asn, provider) = self.lookup_network(ip)?;
+        Some(format!("{asn} {provider}").trim_end().to_owned())
+    }
+
+    pub fn lookup_network(&self, ip: IpAddr) -> Option<(String, String)> {
+        let record = self
+            .reader
+            .as_ref()?
+            .lookup::<geoip2::Asn<'_>>(ip.to_canonical())
+            .ok()?;
+        let number = record.autonomous_system_number?;
+        let organization = record.autonomous_system_organization.unwrap_or_default();
+        Some((format!("AS{number}"), organization.trim().to_owned()))
+    }
+
     pub fn lookup_str(&self, ip_raw: &str) -> GeoLocation {
         let Ok(ip) = ip_raw.trim().parse::<IpAddr>() else {
             return GeoLocation::default();

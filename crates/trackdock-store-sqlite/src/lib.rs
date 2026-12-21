@@ -14,7 +14,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use tracing::info;
 use trackdock_core::{
     AiCrawlerHit, AiModelStat, AiObservabilityResult, BreakdownQuery, BreakdownResult,
-    BreakdownRow, CrawlerBotStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
+    BreakdownRow, CrawlerSourceStat, CrawlerSummaryResult, DateRange, EnrichedEvent, EventListQuery,
     EventPage, EventSource, EventStore, FieldRef, FilterRule, FunnelOrder, FunnelQuery,
     FunnelResult, FunnelStepResult, LiveStatsResult, MaintenanceStats, MetricAgg, MetricsQuery,
     MetricsResult, ProfileListPage, ProfileListQuery, ProfileMutation, ProfileSummary,
@@ -325,14 +325,14 @@ impl EventStore for SqliteStore {
             "INSERT OR IGNORE INTO events ( \
                 event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                 path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                country, region, city, device, browser, os, revenue, currency, properties \
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)"
+                country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)"
         } else {
             "INSERT INTO events ( \
                 event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                 path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                country, region, city, device, browser, os, revenue, currency, properties \
-            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)"
+                country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)"
         };
 
         let mut tx = self.write_pool.begin().await.map_err(map_sqlx)?;
@@ -364,6 +364,8 @@ impl EventStore for SqliteStore {
                 .bind(&e.country)
                 .bind(&e.region)
                 .bind(&e.city)
+                .bind(&e.asn)
+                .bind(&e.network_provider)
                 .bind(&e.device)
                 .bind(&e.browser)
                 .bind(&e.os)
@@ -622,13 +624,15 @@ impl EventStore for SqliteStore {
         for h in batch {
             sqlx::query(
                 "INSERT OR IGNORE INTO ai_crawler_hits \
-                 (hit_id, project_id, bot_name, bot_category, method, path, status_code, latency_ms, response_bytes, user_agent, created_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                 (hit_id, project_id, bot_name, bot_category, verification, network, method, path, status_code, latency_ms, response_bytes, user_agent, created_at) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             )
             .bind(h.hit_id.to_string())
             .bind(h.project_id.to_string())
             .bind(&h.bot_name)
             .bind(&h.bot_category)
+            .bind(h.verification.as_str())
+            .bind(&h.network)
             .bind(&h.method)
             .bind(&h.path)
             .bind(h.status_code as i64)
@@ -1465,7 +1469,7 @@ impl EventStore for SqliteStore {
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
              FROM events WHERE project_id = ",
         );
         qb.push_bind(&pid);
@@ -1532,7 +1536,7 @@ impl EventStore for SqliteStore {
         let mut qb = QueryBuilder::<Sqlite>::new(
             "SELECT event_id, project_id, name, source, profile_id, device_id, session_id, created_at, \
                     path, origin, referrer, channel, ai_engine, utm_source, utm_medium, utm_campaign, \
-                    country, region, city, device, browser, os, revenue, currency, properties \
+                    country, region, city, asn, network_provider, device, browser, os, revenue, currency, properties \
              FROM events WHERE project_id = ",
         );
         qb.push_bind(&pid);
@@ -1651,7 +1655,7 @@ impl EventStore for SqliteStore {
         range.validate()?;
         let limit = limit.clamp(1, 500) as i64;
         let mut qb = QueryBuilder::<Sqlite>::new(
-            "SELECT hit_id, project_id, bot_name, bot_category, method, path, \
+            "SELECT hit_id, project_id, bot_name, bot_category, verification, network, method, path, \
                     status_code, latency_ms, response_bytes, user_agent, created_at \
              FROM ai_crawler_hits WHERE project_id = ",
         );
@@ -1685,6 +1689,8 @@ impl EventStore for SqliteStore {
                 project_id: pid,
                 bot_name: r.get("bot_name"),
                 bot_category: r.get("bot_category"),
+                verification: r.get::<&str, _>("verification").into(),
+                network: r.get("network"),
                 method: r.get("method"),
                 path: r.get("path"),
                 status_code: r.get::<i64, _>("status_code").clamp(0, u16::MAX as i64) as u16,
@@ -1711,11 +1717,11 @@ impl EventStore for SqliteStore {
         let pid = project_id.to_string();
 
         let bot_rows = sqlx::query(
-            "SELECT bot_name, bot_category, COUNT(*) AS hits, \
+            "SELECT bot_name, bot_category, verification, network, COUNT(*) AS hits, \
                     SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) AS error_hits \
              FROM ai_crawler_hits \
              WHERE project_id = ?1 AND created_at >= ?2 AND created_at < ?3 \
-             GROUP BY bot_name, bot_category \
+             GROUP BY bot_name, bot_category, verification, network \
              ORDER BY hits DESC",
         )
         .bind(&pid)
@@ -1725,21 +1731,17 @@ impl EventStore for SqliteStore {
         .await
         .map_err(map_sqlx)?;
 
-        let mut total_hits = 0_u64;
-        let mut error_hits = 0_u64;
-        let mut by_bot = Vec::with_capacity(bot_rows.len());
-        for r in bot_rows {
-            let hits = r.get::<i64, _>("hits") as u64;
-            let errs = r.get::<Option<i64>, _>("error_hits").unwrap_or(0) as u64;
-            total_hits += hits;
-            error_hits += errs;
-            by_bot.push(CrawlerBotStat {
+        let by_source = bot_rows
+            .into_iter()
+            .map(|r| CrawlerSourceStat {
                 bot_name: r.get("bot_name"),
                 bot_category: r.get("bot_category"),
-                hits,
-                error_hits: errs,
-            });
-        }
+                verification: r.get::<&str, _>("verification").into(),
+                network: r.get("network"),
+                hits: r.get::<i64, _>("hits").max(0) as u64,
+                error_hits: r.get::<Option<i64>, _>("error_hits").unwrap_or(0) as u64,
+            })
+            .collect();
 
         let path_rows = sqlx::query(
             "SELECT path, COUNT(*) AS hits \
@@ -1759,12 +1761,7 @@ impl EventStore for SqliteStore {
             .map(|r| (r.get::<String, _>("path"), r.get::<i64, _>("hits") as u64))
             .collect();
 
-        Ok(CrawlerSummaryResult {
-            total_hits,
-            error_hits,
-            by_bot,
-            top_paths,
-        })
+        Ok(CrawlerSummaryResult::from_sources(by_source, top_paths))
     }
 
     async fn delete_profile_data(
@@ -2696,6 +2693,8 @@ fn parse_event_row(row: sqlx::sqlite::SqliteRow) -> TrackdockResult<EnrichedEven
         country: row.get("country"),
         region: row.get("region"),
         city: row.get("city"),
+        asn: row.get("asn"),
+        network_provider: row.get("network_provider"),
         device: row.get("device"),
         browser: row.get("browser"),
         os: row.get("os"),
@@ -2852,6 +2851,8 @@ mod tests {
             country: "US".into(),
             region: String::new(),
             city: String::new(),
+            asn: String::new(),
+            network_provider: String::new(),
             device: "desktop".into(),
             browser: "Chrome".into(),
             os: "macOS".into(),

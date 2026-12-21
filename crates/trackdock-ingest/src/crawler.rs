@@ -22,12 +22,14 @@ struct Feed {
     prefixes: Vec<Prefix>,
 }
 
+// Struct (not externally-tagged enum) so future extra metadata keys on official
+// bot feed entries (e.g. `service` or `region`) never break range refreshes.
 #[derive(Deserialize)]
-enum Prefix {
+struct Prefix {
     #[serde(rename = "ipv4Prefix")]
-    V4(String),
+    ipv4: Option<String>,
     #[serde(rename = "ipv6Prefix")]
-    V6(String),
+    ipv6: Option<String>,
 }
 
 impl CrawlerRanges {
@@ -38,9 +40,10 @@ impl CrawlerRanges {
         }
         let mut networks = Vec::with_capacity(feed.prefixes.len());
         for prefix in feed.prefixes {
-            let net = match prefix {
-                Prefix::V4(s) => IpNet::V4(s.parse().map_err(|_| "invalid IPv4 range")?),
-                Prefix::V6(s) => IpNet::V6(s.parse().map_err(|_| "invalid IPv6 range")?),
+            let net = match (prefix.ipv4, prefix.ipv6) {
+                (Some(s), None) => IpNet::V4(s.parse().map_err(|_| "invalid IPv4 range")?),
+                (None, Some(s)) => IpNet::V6(s.parse().map_err(|_| "invalid IPv6 range")?),
+                _ => return Err("invalid crawler network"),
             };
             if net.prefix_len() == 0 || net.addr() != net.network() {
                 return Err("invalid crawler network");
@@ -99,10 +102,15 @@ mod verification_tests {
         let bot = "GPTBot";
         let ip = "::ffff:192.0.2.8".parse().unwrap();
         ranges
-            .update(&[bot], br#"{"prefixes":[{"ipv4Prefix":"192.0.2.0/24"}]}"#)
+            .update(
+                &[bot],
+                br#"{"prefixes":[{"ipv4Prefix":"192.0.2.0/24","service":"openai"}]}"#,
+            )
             .unwrap();
         for bad in [
             r#"{"prefixes":[]}"#,
+            r#"{"prefixes":[{}]}"#,
+            r#"{"prefixes":[{"ipv4Prefix":"192.0.2.0/24","ipv6Prefix":"2001:db8::/32"}]}"#,
             r#"{"prefixes":[{"ipv4Prefix":"0.0.0.0/0"}]}"#,
             r#"{"prefixes":[{"ipv6Prefix":"invalid"}]}"#,
         ] {

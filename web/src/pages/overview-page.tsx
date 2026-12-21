@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   ArrowRight,
@@ -181,8 +180,7 @@ export function OverviewPage({
   const [sourceSort, setSourceSort] = useState<'views' | 'secondary'>('views');
   const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
   const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
-  const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities'>('countries');
-  const [networkDim, setNetworkDim] = useState<'network_provider' | 'asn'>('network_provider');
+  const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities' | 'network_provider' | 'asn'>('countries');
   const [techTab, setTechTab] = useState<TechDimensionTab>('devices');
   const [techSort, setTechSort] = useState<'views' | 'secondary'>('views');
   const [sourceSearch, setSourceSearch] = useState('');
@@ -225,6 +223,7 @@ export function OverviewPage({
     setTechSearch('');
     setActiveMetric('visitors');
     setPageTab('top');
+    setGeoTab('countries');
     setTechTab('devices');
   }, [clientId]);
 
@@ -232,21 +231,6 @@ export function OverviewPage({
     () => toBackendFilterRules(filters),
     [filters],
   );
-
-  const networks = useQuery({
-    queryKey: ['visitor-networks', clientId, range, filterRules, networkDim, refreshTick],
-    enabled: Boolean(clientId) && projectType !== 'backend',
-    queryFn: ({ signal }) => {
-      const dimension = toFieldRef(networkDim);
-      return trackdockApi.queryBreakdown(clientId, {
-        range: buildDateRange(range),
-        dimension,
-        agg: 'unique_users',
-        filters: [...filterRules, { field: dimension, op: 'is_set' }],
-        limit: 8,
-      }, signal);
-    },
-  });
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -287,7 +271,21 @@ export function OverviewPage({
         sourceTab === 'ai_engines'
           ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
           : filterRules;
-      const geoDim = geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city';
+      const geoIsNetwork =
+        projectType !== 'backend' && (geoTab === 'network_provider' || geoTab === 'asn');
+      const geoDim =
+        geoTab === 'countries'
+          ? 'country'
+          : geoTab === 'regions'
+            ? 'region'
+            : geoTab === 'cities'
+              ? 'city'
+              : geoIsNetwork
+                ? geoTab
+                : 'country';
+      const geoFilters = geoIsNetwork
+        ? [...filterRules, { field: { kind: 'column' as const, name: geoDim }, op: 'is_set' }]
+        : filterRules;
       const techDimKey =
         techTab === 'devices'
           ? 'device'
@@ -456,7 +454,7 @@ export function OverviewPage({
           range: dateRange,
           dimension: { kind: 'column', name: geoDim },
           agg: 'unique_users',
-          filters: filterRules,
+          filters: geoFilters,
           limit: 10,
         }),
         projectType === 'backend'
@@ -1447,36 +1445,85 @@ export function OverviewPage({
           </OpWidgetBody>
         </OpWidget>
 
-        {/* Geography, acquisition and visitor networks */}
-        <OpWidget className={cn('col-span-6 md:col-span-3', projectType !== 'backend' && '2xl:col-span-2')}>
-          <OpWidgetHead
-            title={t('overview.geography')}
-            icon={<Globe className="size-3.5" />}
-            actions={
-              <OpWidgetTabs
+        {/* Row 3: Geography & Networks (col-span-3) + Acquisition Mix Donut (col-span-3) */}
+        <OpWidget className="col-span-6 md:col-span-3">
+          <div className="flex items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+            <div className="flex items-center gap-2">
+              <span className="pb-1 text-muted-foreground">
+                {geoTab === 'network_provider' || geoTab === 'asn' ? (
+                  <Network className="size-3.5" />
+                ) : (
+                  <Globe className="size-3.5" />
+                )}
+              </span>
+              <Tabs
                 value={geoTab}
-                onChange={setGeoTab}
-                items={[
-                  { value: 'countries', label: t('overview.countries') },
-                  { value: 'regions', label: t('overview.regions') },
-                  { value: 'cities', label: t('overview.cities') },
-                ]}
-              />
-            }
-          />
+                onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                variant="underline"
+              >
+                <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                  <TabsTrigger value="countries" className="px-2 py-2 text-xs">
+                    {t('overview.countries')}
+                  </TabsTrigger>
+                  <TabsTrigger value="regions" className="px-2 py-2 text-xs">
+                    {t('overview.regions')}
+                  </TabsTrigger>
+                  <TabsTrigger value="cities" className="px-2 py-2 text-xs">
+                    {t('overview.cities')}
+                  </TabsTrigger>
+                  {projectType !== 'backend' && (
+                    <>
+                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">
+                        {t('network.provider')}
+                      </TabsTrigger>
+                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">
+                        {t('network.asn')}
+                      </TabsTrigger>
+                    </>
+                  )}
+                </TabsList>
+              </Tabs>
+            </div>
+          </div>
           <OpWidgetBody>
             <OpRankList
               rows={geos}
-              renderIcon={(k) => <GeoRowIcon kind={geoTab} value={k} />}
+              totalVisitors={
+                geoTab === 'network_provider' || geoTab === 'asn'
+                  ? metrics?.unique_visitors
+                  : undefined
+              }
+              mono={geoTab === 'asn'}
+              renderIcon={(k) =>
+                geoTab === 'network_provider' || geoTab === 'asn' ? (
+                  <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                    <Network className="size-3.5" />
+                  </span>
+                ) : (
+                  <GeoRowIcon kind={geoTab} value={k} />
+                )
+              }
               isSelected={(k) =>
                 isFiltered(
-                  geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city',
+                  geoTab === 'countries'
+                    ? 'country'
+                    : geoTab === 'regions'
+                      ? 'region'
+                      : geoTab === 'cities'
+                        ? 'city'
+                        : geoTab,
                   k,
                 )
               }
               onPick={(k) =>
                 toggleFilter(
-                  geoTab === 'countries' ? 'country' : geoTab === 'regions' ? 'region' : 'city',
+                  geoTab === 'countries'
+                    ? 'country'
+                    : geoTab === 'regions'
+                      ? 'region'
+                      : geoTab === 'cities'
+                        ? 'city'
+                        : geoTab,
                   k,
                 )
               }
@@ -1484,7 +1531,7 @@ export function OverviewPage({
           </OpWidgetBody>
         </OpWidget>
 
-        <OpWidget className={cn('col-span-6 md:col-span-3', projectType !== 'backend' && '2xl:col-span-2')}>
+        <OpWidget className="col-span-6 md:col-span-3">
           <OpWidgetHead
             title={t('overview.channelMix')}
           />
@@ -1515,41 +1562,6 @@ export function OverviewPage({
             )}
           </OpWidgetBody>
         </OpWidget>
-
-        {projectType !== 'backend' && (
-          <OpWidget className="col-span-6 2xl:col-span-2">
-            <OpWidgetHead
-              title={t('network.provider')}
-              subtitle={t('common.visitors')}
-              icon={<Network className="size-3.5" />}
-              actions={
-                <OpWidgetTabs
-                  value={networkDim}
-                  onChange={setNetworkDim}
-                  items={[
-                    { value: 'network_provider', label: t('network.name') },
-                    { value: 'asn', label: t('network.asn') },
-                  ]}
-                />
-              }
-            />
-            <OpWidgetBody>
-              {networks.data ? (
-                <OpRankList
-                  rows={networks.data.rows}
-                  totalVisitors={metrics?.unique_visitors}
-                  mono={networkDim === 'asn'}
-                  isSelected={(key) => isFiltered(networkDim, key)}
-                  onPick={(key) => toggleFilter(networkDim, key)}
-                />
-              ) : (
-                <div className="py-8 text-center text-xs text-muted-foreground">
-                  {networks.isError ? t('common.error') : t('common.loading')}
-                </div>
-              )}
-            </OpWidgetBody>
-          </OpWidget>
-        )}
 
         {/* Row 4: Full-Width Weekly Activity & Live 30m Pulse (`col-span-6`) */}
         <OpWidget className="col-span-6">

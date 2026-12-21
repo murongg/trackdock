@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   ChevronDown,
@@ -20,6 +20,7 @@ import {
   DateRangePickerTrigger,
   type DateRange as BeDateRange,
 } from '@/components/motion/date-range-picker';
+import { useDateRangePickerContext } from '@/components/motion/date-range-picker/context';
 import { Input } from '@/components/motion/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { BeSelect } from '@/components/openpanel-layout';
@@ -154,6 +155,36 @@ function resolveCalendarRange(range: TimeRangeKey): Required<BeDateRange> {
   return from <= to ? { from, to } : { from: to, to: from };
 }
 
+/**
+ * Syncs the internal beUI calendar month (and closes any leftover month/year picker view)
+ * to the active range whenever the popover transitions from closed to open.
+ *
+ * Why: `@beui/date-range-picker` initializes `requestedMonth` once via `useState`, so
+ * picking historical presets like "Last month" / "Last year" or stepping `<` / `>` would
+ * otherwise reopen the calendar still showing the previous month.
+ */
+function CalendarMonthSync({
+  open,
+  targetIso,
+}: {
+  open: boolean;
+  targetIso: string | undefined;
+}) {
+  const { goToMonth } = useDateRangePickerContext('CalendarMonthSync');
+  const wasOpen = useRef(false);
+  const goToMonthRef = useRef(goToMonth);
+  goToMonthRef.current = goToMonth;
+
+  useEffect(() => {
+    if (open && !wasOpen.current && targetIso) {
+      goToMonthRef.current(`${targetIso.slice(0, 7)}-01`);
+    }
+    wasOpen.current = open;
+  }, [open, targetIso]);
+
+  return null;
+}
+
 export interface DateRangePickerProps {
   value: TimeRangeKey;
   onChange: (next: TimeRangeKey) => void;
@@ -189,9 +220,8 @@ export function DateRangePicker({
   );
 
   const todayIso = useMemo(() => toLocalIsoDate(new Date()), [open]);
-  const [draftRange, setDraftRange] = useState<BeDateRange | null>(() =>
-    resolveCalendarRange(value),
-  );
+  const resolvedCalendar = useMemo(() => resolveCalendarRange(value), [value, open]);
+  const [draftRange, setDraftRange] = useState<BeDateRange | null>(resolvedCalendar);
   const [calendarDirty, setCalendarDirty] = useState(false);
 
   // Custom rolling draft state
@@ -201,13 +231,13 @@ export function DateRangePicker({
   // Re-sync draft calendar & rolling values every time the popover opens.
   useEffect(() => {
     if (!open) return;
-    setDraftRange(resolveCalendarRange(value));
+    setDraftRange(resolvedCalendar);
     setCalendarDirty(false);
     if (parsed.kind === 'rolling') {
       setRollingAmount(String(parsed.amount));
       setRollingUnit(parsed.unit);
     }
-  }, [open, value, parsed]);
+  }, [open, resolvedCalendar, parsed]);
 
   // Enforce the backend 366-day max span while selecting the second endpoint in the beUI grid.
   const isDateDisabled = useMemo(() => {
@@ -363,11 +393,10 @@ export function DateRangePicker({
           <div className="w-14 shrink-0">
             <Input
               size="xs"
-              type="number"
-              min={1}
-              max={rollingMax}
+              type="text"
+              inputMode="numeric"
               value={rollingAmount}
-              onChange={setRollingAmount}
+              onChange={(raw) => setRollingAmount(raw.replace(/\D+/g, '').slice(0, 4))}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
@@ -442,6 +471,7 @@ export function DateRangePicker({
         labels={beuiLabels}
         label={triggerLabel}
       >
+        <CalendarMonthSync open={open} targetIso={resolvedCalendar.to} />
         <DateRangePickerTrigger
           aria-label={triggerLabel}
           className={cn(
@@ -495,11 +525,17 @@ export function DateRangePicker({
                 onValueChange={(v) => setMobileTab(v as 'presets' | 'calendar')}
                 variant="segment"
               >
-                <TabsList className="h-7 p-0.5">
-                  <TabsTrigger value="presets" className="h-6 px-2 text-[11px]">
+                <TabsList className="h-7 items-center border border-border/75 bg-muted/40 p-0.5">
+                  <TabsTrigger
+                    value="presets"
+                    className="flex h-[22px] whitespace-nowrap px-2.5 py-0 text-[11px] leading-none"
+                  >
                     {t('range.tab.presets')}
                   </TabsTrigger>
-                  <TabsTrigger value="calendar" className="h-6 px-2 text-[11px]">
+                  <TabsTrigger
+                    value="calendar"
+                    className="flex h-[22px] whitespace-nowrap px-2.5 py-0 text-[11px] leading-none"
+                  >
                     {t('range.tab.calendar')}
                   </TabsTrigger>
                 </TabsList>

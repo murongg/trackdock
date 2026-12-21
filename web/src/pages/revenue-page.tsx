@@ -31,6 +31,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { formatBucketLabel, getDefaultBucket } from '@/lib/date-range';
 
 interface RevenuePageProps {
   clientId: string;
@@ -76,7 +77,7 @@ export function RevenuePage({
         units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], true, signal) : all,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
-          bucket: range === '24h' ? 'hour' : 'day',
+          bucket: getDefaultBucket(range),
           series: [
             {
               id: 'revenue',
@@ -152,13 +153,11 @@ export function RevenuePage({
     const uVals = (byId.get('paying_users')?.points ?? []).map((p) => p.value);
     const oVals = (byId.get('orders')?.points ?? []).map((p) => p.value);
     const rVals = revPts.map((p) => p.value);
+    const revBucket = getDefaultBucket(range);
+    const revDateRange = buildDateRange(range);
+    const spanMs = revDateRange.end_ms - revDateRange.start_ms;
     return {
-      categories: revPts.map((p) => {
-        const d = new Date(p.bucket_ms);
-        return range === '24h'
-          ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
-          : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
-      }),
+      categories: revPts.map((p) => formatBucketLabel(p.bucket_ms, revBucket, spanMs)),
       revVals: rVals,
       userVals: uVals,
       arpuVals: rVals.map((r, i) => ((uVals[i] ?? 0) > 0 ? Number((r / uVals[i]).toFixed(2)) : 0)),

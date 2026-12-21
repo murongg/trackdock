@@ -72,8 +72,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/motion/dropdown-menu';
+import { DateRangePicker } from '@/components/date-range-picker';
 import { RefreshButton } from '@/components/motion/refresh-button';
-import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { ThemeToggle } from '@/components/motion/theme-toggle';
 import { PageStickyHeader, SidebarToggle } from '@/components/openpanel-layout';
 import { Input } from '@/components/motion/input';
@@ -1401,7 +1401,6 @@ function ProjectPageFrame({
   showRange?: boolean;
   children: ReactNode;
 }) {
-  const t = useT();
   const ws = useWorkspace();
   return (
     <div className="min-h-full">
@@ -1413,19 +1412,11 @@ function ProjectPageFrame({
           </div>
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             {showRange && (
-              <Tabs
-                className="min-w-0 max-w-full"
+              <DateRangePicker
                 value={ws.range}
-                onValueChange={(v) => ws.setRange(v as TimeRangeKey)}
-                variant="segment"
-              >
-                <TabsList>
-                  <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
-                  <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
-                  <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
-                  <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
-                </TabsList>
-              </Tabs>
+                onChange={ws.setRange}
+                align="end"
+              />
             )}
             <RefreshButton
               onRefresh={async () => {
@@ -1895,9 +1886,10 @@ const projectEventsRoute = createRoute({
     const navigate = useNavigate();
     const pslug = ws.projectSlug ?? '';
     return (
-      <ProjectPageFrame title={t('nav.events')}>
+      <ProjectPageFrame title={t('nav.events')} showRange>
         <EventsPage
           clientId={ws.clientId}
+          range={ws.range}
           refreshTick={ws.refreshTick}
           onOpenProfile={(profileId) =>
             void navigate({
@@ -1998,8 +1990,12 @@ const projectGeoRoute = createRoute({
     const t = useT();
     const ws = useWorkspace();
     return (
-      <ProjectPageFrame title={t('nav.aiGeo')}>
-        <GeoPage clientId={ws.clientId} refreshTick={ws.refreshTick} />
+      <ProjectPageFrame title={t('nav.aiGeo')} showRange>
+        <GeoPage
+          clientId={ws.clientId}
+          range={ws.range}
+          refreshTick={ws.refreshTick}
+        />
       </ProjectPageFrame>
     );
   },

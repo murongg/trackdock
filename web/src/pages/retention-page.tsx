@@ -23,6 +23,7 @@ import {
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { resolveRetentionRange } from '@/lib/date-range';
 import { computeRetentionCurve } from '@/lib/analytics-spec';
 import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { useProjectEvents } from '@/lib/use-project-events';
@@ -88,7 +89,7 @@ export function RetentionPage({
     if (!clientId) return;
     setLoading(true);
     try {
-      const effectiveRange: TimeRangeKey = range === '24h' ? '7d' : range;
+      const effectiveRange = resolveRetentionRange(range);
       const res = await trackdockApi.queryRetention(clientId, {
         range: buildDateRange(effectiveRange),
         start_event: { label: startEvent, event_name: startEvent, filters: [] },
@@ -136,7 +137,7 @@ export function RetentionPage({
         series: [{ id: 's1', event: startEvent, agg: 'unique_users' }],
         filters: [],
         breakdown: 'none',
-        range: range === '24h' ? '7d' : range,
+        range: resolveRetentionRange(range),
         bucket: period,
         cumulative: false,
         comparePrevious: false,

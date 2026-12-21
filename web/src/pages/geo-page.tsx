@@ -24,14 +24,17 @@ import {
   type BreakdownRowDto,
   type CrawlerSourceStatDto,
   type CrawlerSummaryDto,
+  type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 
 export function GeoPage({
   clientId,
+  range = '30d',
   refreshTick,
 }: {
   clientId: string;
+  range?: TimeRangeKey;
   refreshTick: number;
 }) {
   const t = useT();
@@ -44,17 +47,17 @@ export function GeoPage({
   const loadGeo = useCallback(async () => {
     if (!clientId) return;
     try {
-      const range = buildDateRange('30d');
+      const dateRange = buildDateRange(range);
       const [crawlerRes, engineRes, llmRes] = await Promise.all([
-        trackdockApi.crawlerSummary(clientId, range),
+        trackdockApi.crawlerSummary(clientId, dateRange),
         trackdockApi.queryBreakdown(clientId, {
-          range,
+          range: dateRange,
           dimension: { kind: 'column', name: 'ai_engine' },
           agg: 'unique_users',
           filters: [{ field: { kind: 'column', name: 'ai_engine' }, op: 'is_set' }],
           limit: 10,
         }),
-        trackdockApi.aiObservability(clientId, range),
+        trackdockApi.aiObservability(clientId, dateRange),
       ]);
       setCrawlers(crawlerRes);
       setAiEngines(engineRes.rows);
@@ -62,7 +65,7 @@ export function GeoPage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load AI & GEO telemetry');
     }
-  }, [clientId]);
+  }, [clientId, range]);
 
   useEffect(() => {
     void loadGeo();

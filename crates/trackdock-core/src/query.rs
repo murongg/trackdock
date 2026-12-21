@@ -332,6 +332,34 @@ pub struct RetentionResult {
     pub cohorts: Vec<RetentionCohortRow>,
 }
 
+/// Computes the effective observation cutoff timestamp for a retention query.
+///
+/// - For live ranges (`range.end_ms ≈ now`), the cutoff is `now` so cohorts that have not yet
+///   reached period `k` do not emit misleading `0` retention cells.
+/// - For historical ranges (`scan_end <= now`), all `periods` after `range.end_ms` have already
+///   elapsed, so `scan_end` allows full cohort maturity.
+pub fn retention_observation_cutoff_ms(range_end_ms: i64, scan_end_ms: i64, now_ms: i64) -> i64 {
+    now_ms.max(range_end_ms).min(scan_end_ms)
+}
+
+/// Returns how many retention periods (`1..=periods`) have started for `cohort_ms` as of
+/// `as_of_ms`. Period 0 is always mature; period `k` becomes mature once `cohort_ms + k * period_ms <= as_of_ms`.
+pub fn mature_retention_periods(
+    cohort_ms: i64,
+    period_ms: i64,
+    periods: usize,
+    as_of_ms: i64,
+) -> usize {
+    if periods == 0 || period_ms <= 0 {
+        return 0;
+    }
+    if as_of_ms <= cohort_ms {
+        return 1;
+    }
+    let elapsed = ((as_of_ms - cohort_ms) / period_ms) as usize;
+    (elapsed + 1).min(periods)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BreakdownQuery {
     #[serde(default)]
@@ -529,5 +557,24 @@ mod tests {
         assert_eq!(range_90d.effective_bucket(TimeBucket::Hour), TimeBucket::Day);
         assert_eq!(range_90d.effective_bucket(TimeBucket::Minute), TimeBucket::Day);
         assert_eq!(range_90d.effective_bucket(TimeBucket::Week), TimeBucket::Week);
+    }
+
+    #[test]
+    fn mature_retention_periods_excludes_immature_future_buckets() {
+        let day = 86_400_000_i64;
+        let today = 20_000 * day;
+        let now = today + 10 * 3_600_000; // 10:00 UTC today
+
+        // Live 7d range ending now: today's cohort only has D0 mature; 2-day-old cohort has D0..D2.
+        let live_cutoff = retention_observation_cutoff_ms(now, now + 7 * day, now);
+        assert_eq!(mature_retention_periods(today, day, 7, live_cutoff), 1);
+        assert_eq!(mature_retention_periods(today - day, day, 7, live_cutoff), 2);
+        assert_eq!(mature_retention_periods(today - 2 * day, day, 7, live_cutoff), 3);
+        assert_eq!(mature_retention_periods(today - 6 * day, day, 7, live_cutoff), 7);
+
+        // Historical range from 30 days ago: all 7 periods have already elapsed.
+        let hist_end = today - 30 * day;
+        let hist_cutoff = retention_observation_cutoff_ms(hist_end, hist_end + 7 * day, now);
+        assert_eq!(mature_retention_periods(hist_end - day, day, 7, hist_cutoff), 7);
     }
 }

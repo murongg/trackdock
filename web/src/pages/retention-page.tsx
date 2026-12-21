@@ -22,6 +22,7 @@ import {
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { computeRetentionCurve } from '@/lib/analytics-spec';
 import { useProjectEvents } from '@/lib/use-project-events';
 import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
 
@@ -89,22 +90,15 @@ export function RetentionPage({
   const cohorts = result?.cohorts ?? [];
   const prefix = period === 'day' ? 'D' : period === 'week' ? 'W' : 'M';
 
-  // Weighted average retention curve across all cohorts
-  const { curveCategories, curveValues } = useMemo(() => {
-    const cats = Array.from({ length: periods }, (_, i) => `${prefix}${i}`);
-    const vals = Array.from({ length: periods }, (_, idx) => {
-      let totalSize = 0;
-      let totalRetained = 0;
-      for (const c of cohorts) {
-        if (idx < c.retained.length) {
-          totalSize += c.cohort_size;
-          totalRetained += c.retained[idx];
-        }
-      }
-      return totalSize > 0 ? Number(((totalRetained / totalSize) * 100).toFixed(1)) : 0;
-    });
-    return { curveCategories: cats, curveValues: vals };
-  }, [cohorts, periods, prefix]);
+  // Weighted average retention curve across mature cohorts only (immature cohorts excluded).
+  const tableColumns = useMemo(
+    () => Array.from({ length: periods }, (_, i) => `${prefix}${i}`),
+    [periods, prefix],
+  );
+  const { categories: curveCategories, values: curveValues, perPeriod } = useMemo(
+    () => computeRetentionCurve(cohorts, periods, prefix),
+    [cohorts, periods, prefix],
+  );
 
   const handleSave = async () => {
     const dashId = targetDash || dashboards[0]?.id;
@@ -219,7 +213,7 @@ export function RetentionPage({
           </CardDescription>
           <CardAction>
             <span className="font-mono text-xs text-blue-400">
-              {prefix}1: {curveValues[1] ?? 0}%
+              {prefix}1: {perPeriod[1] !== null && perPeriod[1] !== undefined ? `${perPeriod[1]}%` : '—'}
             </span>
           </CardAction>
         </CardHeader>
@@ -262,7 +256,7 @@ export function RetentionPage({
                   <tr className="border-b border-border text-muted-foreground">
                     <th className="py-2 pr-3 text-left font-medium">{t('retention.cohortDate')}</th>
                     <th className="px-2 py-2 text-right font-medium">{t('common.users')}</th>
-                    {curveCategories.map((col) => (
+                    {tableColumns.map((col) => (
                       <th key={col} className="px-1.5 py-2 text-center font-mono font-medium">
                         {col}
                       </th>
@@ -278,7 +272,17 @@ export function RetentionPage({
                         <td className="px-2 py-2 text-right font-mono text-[11px] tabular-nums">
                           {c.cohort_size}
                         </td>
-                        {c.retained.map((count, idx) => {
+                        {tableColumns.map((_, idx) => {
+                          if (idx >= c.retained.length) {
+                            return (
+                              <td key={idx} className="p-1 text-center">
+                                <div className="rounded bg-muted/25 px-2 py-1.5 font-mono text-[11px] text-muted-foreground/60">
+                                  —
+                                </div>
+                              </td>
+                            );
+                          }
+                          const count = c.retained[idx];
                           const pct =
                             c.cohort_size > 0 ? Math.round((count / c.cohort_size) * 100) : 0;
                           const alpha = idx === 0 ? 0.55 : Math.max(0.06, (pct / 100) * 0.5);

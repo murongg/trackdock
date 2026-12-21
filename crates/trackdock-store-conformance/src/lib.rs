@@ -553,6 +553,65 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
     assert_eq!(ret.cohorts.len(), 1);
     assert_eq!(ret.cohorts[0].cohort_size, 2);
     assert_eq!(ret.cohorts[0].retained, vec![2, 2, 1]);
+
+    // Live-range maturity check: adding new signups today must not emit immature D1/D2 zero slots
+    // that would dilute the D2 retention rate of cohorts from 2 days ago.
+    let live_pid = Uuid::now_v7();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let today_start = (now_ms / day_ms) * day_ms;
+    let two_days_ago = today_start - 2 * day_ms + 60_000;
+    let live_events = vec![
+        synthetic_event(live_pid, "signup", "old_1", "ls1", two_days_ago, None),
+        synthetic_event(live_pid, "signup", "old_2", "ls2", two_days_ago + 1000, None),
+        synthetic_event(live_pid, "signup", "old_3", "ls3", two_days_ago + 2000, None),
+        synthetic_event(live_pid, "signup", "old_4", "ls4", two_days_ago + 3000, None),
+        synthetic_event(live_pid, "signup", "old_5", "ls5", two_days_ago + 4000, None),
+        // 2 of 5 (40%) return on day 2 (today)
+        synthetic_event(live_pid, "signup", "old_1", "ls6", today_start + 10_000, None),
+        synthetic_event(live_pid, "signup", "old_2", "ls7", today_start + 11_000, None),
+        // 5 brand-new users sign up today — they haven't reached D1 or D2 yet
+        synthetic_event(live_pid, "signup", "new_1", "ls8", today_start + 20_000, None),
+        synthetic_event(live_pid, "signup", "new_2", "ls9", today_start + 21_000, None),
+        synthetic_event(live_pid, "signup", "new_3", "ls10", today_start + 22_000, None),
+        synthetic_event(live_pid, "signup", "new_4", "ls11", today_start + 23_000, None),
+        synthetic_event(live_pid, "signup", "new_5", "ls12", today_start + 24_000, None),
+    ];
+    store.insert_events(&live_events, true).await.unwrap();
+
+    let live_ret = store
+        .query_retention(&RetentionQuery {
+            project_id: live_pid,
+            range: DateRange {
+                start_ms: today_start - 3 * day_ms,
+                end_ms: now_ms + 60_000,
+                timezone: "UTC".into(),
+            },
+            start_event: FunnelStep {
+                label: "Signup".into(),
+                event_name: "signup".into(),
+                filters: vec![],
+            },
+            return_event: Some(FunnelStep {
+                label: "Signup".into(),
+                event_name: "signup".into(),
+                filters: vec![],
+            }),
+            period: TimeBucket::Day,
+            periods: 7,
+        })
+        .await
+        .expect("live retention query");
+
+    assert_eq!(live_ret.cohorts.len(), 2);
+    // Cohort from 2 days ago has D0, D1, D2 mature (len 3) with 2/5 (40%) retained on D2.
+    assert_eq!(live_ret.cohorts[0].cohort_size, 5);
+    assert_eq!(live_ret.cohorts[0].retained, vec![5, 0, 2]);
+    // Today's cohort only has D0 mature (len 1), so it cannot dilute D1 or D2.
+    assert_eq!(live_ret.cohorts[1].cohort_size, 5);
+    assert_eq!(live_ret.cohorts[1].retained, vec![5]);
 }
 
 async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {

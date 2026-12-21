@@ -53,6 +53,7 @@ import {
   type ProjectType,
   type ShareLinkDto,
 } from '@/lib/api';
+import { buildAlertConditionSpec } from '@/lib/analytics-spec';
 import { useT } from '@/lib/app-i18n';
 import { useProjectEvents } from '@/lib/use-project-events';
 
@@ -133,29 +134,11 @@ export function AlertsPage({
     if (!clientId || !newName.trim()) return;
     setCreating(true);
     try {
-      const cond: Record<string, unknown> = {};
-      const parsedNum = Number(newMinRev);
-      if (newKind === 'event_realtime') {
-        const evTarget = newEventName === '$all' ? '*' : newEventName.trim() || '*';
-        cond.event_name = evTarget;
-        if (evTarget === '$revenue' && Number.isFinite(parsedNum) && parsedNum > 0) {
-          cond.min_revenue = parsedNum;
-        }
-      } else if (newKind === 'metric_threshold') {
-        cond.metric = newEventName === '$revenue' ? 'total_revenue' : 'total_events';
-        cond.op = 'gt';
-        cond.threshold = Number.isFinite(parsedNum) ? parsedNum : 100;
-        cond.window_minutes = 60;
-      } else if (newKind === 'funnel_drop') {
-        cond.steps = [
-          { label: 'View', event_name: 'screen_view' },
-          { label: 'Target', event_name: newEventName === '$all' ? 'signup_completed' : newEventName },
-        ];
-        cond.min_conversion_rate = Number.isFinite(parsedNum) ? parsedNum : 10;
-        cond.window_minutes = 24 * 60;
-      } else if (newKind === 'digest') {
-        cond.window_minutes = Number.isFinite(parsedNum) && parsedNum > 0 ? Math.round(parsedNum * 60) : 24 * 60;
-      }
+      const cond = buildAlertConditionSpec({
+        kind: newKind,
+        eventName: newEventName,
+        thresholdValue: newMinRev,
+      });
       const url = newWebhookUrl.trim();
       const channels = url
         ? [{ type: inferWebhookType(url), url }]
@@ -793,24 +776,49 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                   {t('settings.deleteProjectDesc')}
                 </CardDescription>
               </CardHeader>
-              <CardContent>
-                <DeleteButton
-                  disabled={projects.length <= 1}
-                  labels={{
-                    delete: t('settings.deleteProject'),
-                    confirm: t('settings.confirmDeleteProject'),
-                    deleted: t('common.delete'),
-                  }}
-                  onDelete={async () => {
-                    try {
-                      await trackdockApi.deleteProject(clientId, activeProj.id);
-                      toast.success(`Deleted project "${activeProj.name}"`);
-                      await onProjectDeleted();
-                    } catch (err) {
-                      toast.error(err instanceof Error ? err.message : 'Failed to delete project');
-                    }
-                  }}
-                />
+              <CardContent className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-medium">{t('settings.clearSampleData')}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {t('settings.clearSampleDataDesc')}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        const res = await trackdockApi.clearSampleData(clientId);
+                        toast.success(
+                          t('settings.clearSampleDataToast', { count: res.deletedEvents }),
+                        );
+                        await onRefreshProjects();
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Failed to clear sample data');
+                      }
+                    }}
+                  >
+                    {t('settings.clearSampleData')}
+                  </Button>
+                  <DeleteButton
+                    disabled={projects.length <= 1}
+                    labels={{
+                      delete: t('settings.deleteProject'),
+                      confirm: t('settings.confirmDeleteProject'),
+                      deleted: t('common.delete'),
+                    }}
+                    onDelete={async () => {
+                      try {
+                        await trackdockApi.deleteProject(clientId, activeProj.id);
+                        toast.success(`Deleted project "${activeProj.name}"`);
+                        await onProjectDeleted();
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Failed to delete project');
+                      }
+                    }}
+                  />
+                </div>
               </CardContent>
             </Card>
           )}

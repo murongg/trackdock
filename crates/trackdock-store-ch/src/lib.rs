@@ -1282,6 +1282,8 @@ impl EventStore for ClickHouseStore {
         };
         let periods = q.periods.clamp(1, 30) as usize;
         let scan_end = q.range.end_ms + (periods as i64) * period_ms;
+        let as_of_ms =
+            trackdock_core::retention_observation_cutoff_ms(q.range.end_ms, scan_end, Utc::now().timestamp_millis());
 
         let mut params = ChParams::new();
         let start_name = if !q.start_event.event_name.is_empty() && q.start_event.event_name != "$all" {
@@ -1365,10 +1367,15 @@ impl EventStore for ClickHouseStore {
         Ok(RetentionResult {
             cohorts: matrix
                 .into_iter()
-                .map(|(cohort_ms, retained)| RetentionCohortRow {
-                    cohort_ms,
-                    cohort_size: retained.first().copied().unwrap_or(0),
-                    retained,
+                .map(|(cohort_ms, mut retained)| {
+                    let mature =
+                        trackdock_core::mature_retention_periods(cohort_ms, period_ms, periods, as_of_ms);
+                    retained.truncate(mature);
+                    RetentionCohortRow {
+                        cohort_ms,
+                        cohort_size: retained.first().copied().unwrap_or(0),
+                        retained,
+                    }
                 })
                 .collect(),
         })

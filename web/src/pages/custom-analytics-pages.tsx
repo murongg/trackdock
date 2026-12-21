@@ -64,6 +64,10 @@ import { Table } from '@/components/motion/table';
 import type { TableColumn } from '@/components/motion/table/types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import {
+  RETENTION_SAME_AS_ENTRY,
+  resolveRetentionReturnEvent,
+} from '@/lib/analytics-spec';
+import {
   DIMENSION_GROUPS,
   MONO_STEEL_PALETTE,
   NUMERIC_FIELDS,
@@ -305,20 +309,20 @@ function LiveChartRenderer({
           if (!cancelled) setFunnel(res);
         } else if (spec.chartType === 'retention') {
           const primary = spec.series[0]?.event ?? 'screen_view';
-          const retEv = spec.retentionReturnEvent;
+          const startEventName = primary === '$all' ? 'screen_view' : primary;
+          const resolvedReturn = resolveRetentionReturnEvent(startEventName, spec.retentionReturnEvent);
           const res = await trackdockApi.queryRetention(
             clientId,
             {
               range: dateRange,
               start_event: {
-                label: primary,
-                event_name: primary === '$all' ? 'screen_view' : primary,
+                label: startEventName,
+                event_name: startEventName,
                 filters,
               },
-              return_event:
-                retEv && retEv !== '$all'
-                  ? { label: retEv, event_name: retEv, filters }
-                  : null,
+              return_event: resolvedReturn
+                ? { label: resolvedReturn, event_name: resolvedReturn, filters }
+                : null,
               period: spec.retentionPeriod,
               periods: spec.retentionPeriods ?? 7,
             },
@@ -517,7 +521,11 @@ function LiveChartRenderer({
     if (cohorts.length === 0) {
       return <div className="py-10 text-center text-xs text-muted-foreground">{t('studio.noRetentionCohorts')}</div>;
     }
-    const maxCols = Math.max(...cohorts.map((c) => c.retained.length), 1);
+    const maxCols = Math.max(
+      spec.retentionPeriods ?? 7,
+      ...cohorts.map((c) => c.retained.length),
+      1,
+    );
     const prefix = spec.retentionPeriod === 'day' ? 'D' : spec.retentionPeriod === 'week' ? 'W' : 'M';
     return (
       <div className="overflow-x-auto">
@@ -543,7 +551,17 @@ function LiveChartRenderer({
                   <td className="px-2 py-1.5 text-right font-mono text-[11px] tabular-nums">
                     {c.cohort_size}
                   </td>
-                  {c.retained.map((cnt, idx) => {
+                  {Array.from({ length: maxCols }).map((_, idx) => {
+                    if (idx >= c.retained.length) {
+                      return (
+                        <td key={idx} className="p-1 text-center">
+                          <div className="rounded bg-muted/25 px-1.5 py-1 font-mono text-[11px] text-muted-foreground/60">
+                            —
+                          </div>
+                        </td>
+                      );
+                    }
+                    const cnt = c.retained[idx];
                     const pct = c.cohort_size > 0 ? Math.round((cnt / c.cohort_size) * 100) : 0;
                     const alpha = Math.max(0.08, pct / 100);
                     return (
@@ -1634,6 +1652,9 @@ export function ChartStudioPage({
   const [funnelSteps, setFunnelSteps] = useState<CustomEventKey[]>(
     editingChart?.spec.funnelSteps ?? ['screen_view', 'pricing_viewed', 'signup_completed'],
   );
+  const [funnelStepSpecs, setFunnelStepSpecs] = useState<PinnedFunnelStepSpec[] | undefined>(
+    editingChart?.spec.funnelStepSpecs,
+  );
   const [funnelWindow, setFunnelWindow] = useState<'1h' | '24h' | '7d' | '30d'>(
     editingChart?.spec.funnelWindow ?? '7d',
   );
@@ -1645,6 +1666,9 @@ export function ChartStudioPage({
   );
   const [retentionReturnEvent, setRetentionReturnEvent] = useState<CustomEventKey | null>(
     editingChart?.spec.retentionReturnEvent ?? null,
+  );
+  const [retentionPeriods, setRetentionPeriods] = useState<number>(
+    editingChart?.spec.retentionPeriods ?? 7,
   );
   const [span, setSpan] = useState<1 | 2>(editingChart?.spec.span ?? 2);
   const [group, setGroup] = useState<string>(editingChart?.spec.group ?? defaultGroup ?? '');
@@ -1675,10 +1699,12 @@ export function ChartStudioPage({
     setBucket(editingChart.spec.bucket);
     setCumulative(editingChart.spec.cumulative);
     setFunnelSteps(editingChart.spec.funnelSteps);
+    setFunnelStepSpecs(editingChart.spec.funnelStepSpecs);
     setFunnelWindow(editingChart.spec.funnelWindow);
     setFunnelOrder(editingChart.spec.funnelOrder);
     setRetentionPeriod(editingChart.spec.retentionPeriod);
     setRetentionReturnEvent(editingChart.spec.retentionReturnEvent ?? null);
+    setRetentionPeriods(editingChart.spec.retentionPeriods ?? 7);
     setSpan(editingChart.spec.span);
     setGroup(editingChart.spec.group ?? '');
     setTargetDashboardId(editingChart.dashboardId);
@@ -1736,11 +1762,15 @@ export function ChartStudioPage({
     if (p.range) setRange(p.range);
     if (p.bucket) setBucket(p.bucket);
     if (p.cumulative !== undefined) setCumulative(p.cumulative);
-    if (p.funnelSteps) setFunnelSteps(p.funnelSteps);
+    if (p.funnelSteps) {
+      setFunnelSteps(p.funnelSteps);
+      setFunnelStepSpecs(undefined);
+    }
     if (p.funnelWindow) setFunnelWindow(p.funnelWindow);
     if (p.funnelOrder) setFunnelOrder(p.funnelOrder);
     if (p.retentionPeriod) setRetentionPeriod(p.retentionPeriod);
     if (p.retentionReturnEvent !== undefined) setRetentionReturnEvent(p.retentionReturnEvent);
+    if (p.retentionPeriods !== undefined) setRetentionPeriods(p.retentionPeriods);
   };
 
   const spec = useMemo<CustomChartSpec>(
@@ -1756,10 +1786,15 @@ export function ChartStudioPage({
       cumulative: isTrendType ? cumulative : false,
       comparePrevious: true,
       funnelSteps,
+      funnelStepSpecs:
+        funnelStepSpecs && funnelStepSpecs.length === funnelSteps.length
+          ? funnelStepSpecs
+          : undefined,
       funnelWindow,
       funnelOrder,
       retentionPeriod,
       retentionReturnEvent,
+      retentionPeriods: chartType === 'retention' ? retentionPeriods : undefined,
       span,
       group: group.trim() || undefined,
     }),
@@ -1777,10 +1812,12 @@ export function ChartStudioPage({
       bucket,
       cumulative,
       funnelSteps,
+      funnelStepSpecs,
       funnelWindow,
       funnelOrder,
       retentionPeriod,
       retentionReturnEvent,
+      retentionPeriods,
       span,
       group,
     ],
@@ -1851,7 +1888,8 @@ export function ChartStudioPage({
     }
     if (chartType === 'retention') {
       const startEv = series[0]?.event ?? 'screen_view';
-      const retEv = retentionReturnEvent ?? startEv;
+      const resolvedRet = resolveRetentionReturnEvent(startEv, retentionReturnEvent);
+      const retEv = resolvedRet ?? t('retention.anyEvent');
       const pLabel =
         retentionPeriod === 'day'
           ? t('studio.period.day')
@@ -2075,6 +2113,11 @@ export function ChartStudioPage({
                   onClick={() => {
                     setActiveTemplateId(null);
                     setFunnelSteps((p) => [...p, 'signup_completed']);
+                    setFunnelStepSpecs((prev) =>
+                      prev
+                        ? [...prev, { label: 'signup_completed', event_name: 'signup_completed', filters: [] }]
+                        : prev,
+                    );
                   }}
                 >
                   <Plus className="size-3" />
@@ -2111,6 +2154,19 @@ export function ChartStudioPage({
                         setFunnelSteps((prev) =>
                           prev.map((cur, i) => (i === idx ? (v as CustomEventKey) : cur)),
                         );
+                        setFunnelStepSpecs((prev) =>
+                          prev
+                            ? prev.map((cur, i) =>
+                                i === idx
+                                  ? {
+                                      ...cur,
+                                      label: cur.label === cur.event_name ? v : cur.label,
+                                      event_name: v,
+                                    }
+                                  : cur,
+                              )
+                            : prev,
+                        );
                       }}
                       className="min-w-0 flex-1"
                       triggerClassName="h-7 text-xs"
@@ -2124,6 +2180,9 @@ export function ChartStudioPage({
                         onClick={() => {
                           setActiveTemplateId(null);
                           setFunnelSteps((p) => p.filter((_, i) => i !== idx));
+                          setFunnelStepSpecs((prev) =>
+                            prev ? prev.filter((_, i) => i !== idx) : prev,
+                          );
                         }}
                       >
                         <X className="size-3.5" />
@@ -2186,43 +2245,64 @@ export function ChartStudioPage({
                     {t('studio.retentionReturn')}
                   </span>
                   <BeSelect
-                    value={retentionReturnEvent ?? '__same__'}
+                    value={retentionReturnEvent ?? '__any__'}
                     onValueChange={(v) => {
                       setActiveTemplateId(null);
-                      setRetentionReturnEvent(v === '__same__' ? null : (v as CustomEventKey));
+                      setRetentionReturnEvent(v === '__any__' ? null : (v as CustomEventKey));
                     }}
                     className="w-full"
                     triggerClassName="h-8 text-xs"
                     options={[
                       {
-                        value: '__same__',
+                        value: '__any__',
+                        label: t('retention.anyEvent'),
+                      },
+                      {
+                        value: RETENTION_SAME_AS_ENTRY,
                         label: t('studio.retentionSameAsEntry'),
                       },
                       ...stepEventOptions,
                     ]}
                   />
                 </div>
-                <div className="space-y-1">
-                  <span className="text-[11px] text-muted-foreground">
-                    {t('studio.retentionGranularity')}
-                  </span>
-                  <Tabs
-                    value={retentionPeriod}
-                    onValueChange={(v) => setRetentionPeriod(v as 'day' | 'week' | 'month')}
-                    variant="segment"
-                  >
-                    <TabsList className="w-full">
-                      <TabsTrigger value="day" className="flex-1">
-                        {t('studio.period.day')}
-                      </TabsTrigger>
-                      <TabsTrigger value="week" className="flex-1">
-                        {t('studio.period.week')}
-                      </TabsTrigger>
-                      <TabsTrigger value="month" className="flex-1">
-                        {t('studio.period.month')}
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                <div className="grid grid-cols-[1fr_92px] gap-2">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">
+                      {t('studio.retentionGranularity')}
+                    </span>
+                    <Tabs
+                      value={retentionPeriod}
+                      onValueChange={(v) => setRetentionPeriod(v as 'day' | 'week' | 'month')}
+                      variant="segment"
+                    >
+                      <TabsList className="w-full">
+                        <TabsTrigger value="day" className="flex-1">
+                          {t('studio.period.day')}
+                        </TabsTrigger>
+                        <TabsTrigger value="week" className="flex-1">
+                          {t('studio.period.week')}
+                        </TabsTrigger>
+                        <TabsTrigger value="month" className="flex-1">
+                          {t('studio.period.month')}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">&nbsp;</span>
+                    <BeSelect
+                      value={String(retentionPeriods)}
+                      onValueChange={(v) => {
+                        setActiveTemplateId(null);
+                        setRetentionPeriods(Number(v));
+                      }}
+                      triggerClassName="h-8 font-mono text-xs"
+                      options={[
+                        { value: '7', label: t('retention.periods', { count: 7 }) },
+                        { value: '14', label: t('retention.periods', { count: 14 }) },
+                      ]}
+                    />
+                  </div>
                 </div>
               </div>
             ) : (

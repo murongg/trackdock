@@ -6,8 +6,8 @@ use std::time::Duration;
 use chrono::Utc;
 use serde_json::{json, Value};
 use trackdock_core::{
-    AlertRuleRecord, DateRange, EnrichedEvent, EventStore, FunnelOrder, FunnelQuery, FunnelStep,
-    MetadataStore, MetricsQuery,
+    AlertRuleRecord, DateRange, EnrichedEvent, EventStore, FieldRef, FilterOp, FilterRule,
+    FunnelOrder, FunnelQuery, FunnelStep, MetadataStore, MetricsQuery, StandardColumn,
 };
 use uuid::Uuid;
 
@@ -116,6 +116,41 @@ pub fn build_safe_webhook_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Extracts event-name, `property_equals`, and explicit `filters` rules from a
+/// `metric_threshold` alert's `condition_spec` so alerts on distinct events (e.g. `signup` vs
+/// `login`) evaluate only matching events instead of project-wide totals.
+pub fn build_metric_alert_filters(cond: &Value) -> Vec<FilterRule> {
+    let mut filters = Vec::new();
+    if let Some(ev) = cond.get("event_name").and_then(Value::as_str).map(str::trim) {
+        if !ev.is_empty() && ev != "*" && ev != "$all" {
+            filters.push(FilterRule {
+                field: FieldRef::Column(StandardColumn::Name),
+                op: FilterOp::Eq,
+                value: Some(Value::String(ev.to_string())),
+            });
+        }
+    }
+    if let Some(prop_map) = cond.get("property_equals").and_then(Value::as_object) {
+        for (k, v) in prop_map {
+            let key = k.trim();
+            if key.is_empty() {
+                continue;
+            }
+            filters.push(FilterRule {
+                field: FieldRef::Prop(key.to_string()),
+                op: FilterOp::Eq,
+                value: Some(v.clone()),
+            });
+        }
+    }
+    if let Some(raw_filters) = cond.get("filters") {
+        if let Ok(parsed) = serde_json::from_value::<Vec<FilterRule>>(raw_filters.clone()) {
+            filters.extend(parsed);
+        }
+    }
+    filters
+}
+
 /// Evaluates all enabled scheduled alerts (`metric_threshold`, `funnel_drop`, `digest`) once
 /// and dispatches notifications for any rule whose condition holds outside its cooldown window.
 pub async fn evaluate_scheduled_alerts(
@@ -149,11 +184,12 @@ pub async fn evaluate_scheduled_alerts(
 
         let triggered_msg: Option<String> = match rule.kind.as_str() {
             "metric_threshold" => {
+                let filters = build_metric_alert_filters(cond);
                 let Ok(m) = events
                     .query_metrics(&MetricsQuery {
                         project_id: rule.project_id,
                         range,
-                        filters: vec![],
+                        filters,
                         compare_previous: false,
                     })
                     .await
@@ -186,9 +222,15 @@ pub async fn evaluate_scheduled_alerts(
                     _ => actual > threshold,
                 };
                 if matched {
+                    let event_label = cond
+                        .get("event_name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && *s != "*" && *s != "$all")
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default();
                     Some(format!(
-                        "Metric alert '{}': {} is {:.2} ({} {:.2}) over last {}m",
-                        rule.name, metric_name, actual, op, threshold, window_minutes
+                        "Metric alert '{}': {}{} is {:.2} ({} {:.2}) over last {}m",
+                        rule.name, metric_name, event_label, actual, op, threshold, window_minutes
                     ))
                 } else {
                     None
@@ -732,5 +774,39 @@ mod tests {
         let received = server_task.await.unwrap();
         assert!(received.starts_with("POST /slack HTTP/1.1"));
         assert!(received.contains("Enterprise Upgrade"));
+    }
+
+    #[test]
+    fn builds_distinct_metric_alert_filters_for_events_and_properties() {
+        let signup_filters = build_metric_alert_filters(&json!({
+            "metric": "total_events",
+            "event_name": "signup_completed",
+            "property_equals": { "plan": "pro" }
+        }));
+        let login_filters = build_metric_alert_filters(&json!({
+            "metric": "total_events",
+            "event_name": "login"
+        }));
+        let all_filters = build_metric_alert_filters(&json!({
+            "metric": "total_events",
+            "event_name": "$all"
+        }));
+
+        assert_eq!(signup_filters.len(), 2);
+        assert!(matches!(
+            signup_filters[0].field,
+            FieldRef::Column(StandardColumn::Name)
+        ));
+        assert_eq!(signup_filters[0].value, Some(json!("signup_completed")));
+        assert!(matches!(
+            &signup_filters[1].field,
+            FieldRef::Prop(k) if k == "plan"
+        ));
+        assert_eq!(signup_filters[1].value, Some(json!("pro")));
+
+        assert_eq!(login_filters.len(), 1);
+        assert_eq!(login_filters[0].value, Some(json!("login")));
+        assert_ne!(signup_filters[0].value, login_filters[0].value);
+        assert!(all_filters.is_empty());
     }
 }

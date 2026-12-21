@@ -1040,16 +1040,20 @@ export const trackdockApi = {
           revenue,
           currency: revenue ? 'USD' : undefined,
           timestamp: Date.now(),
-          properties,
+          properties: { ...properties, $synthetic: true },
         },
       }),
     }),
 
-  /** Sends a realistic 5-event synthetic user journey for instant fresh-project verification. */
+  /**
+   * Sends a 4-event synthetic onboarding journey isolated under a deterministic synthetic profile
+   * (`demo_onboarding_visitor`, tagged with `$synthetic: true` and without fabricating revenue)
+   * so it can be erased cleanly with one click via `clearSampleData`.
+   */
   sendSampleJourney: async (cid: string) => {
     const now = Date.now();
-    const pid = `demo_${Math.random().toString(36).slice(2, 8)}`;
-    const did = `dev_${Math.random().toString(36).slice(2, 8)}`;
+    const pid = 'demo_onboarding_visitor';
+    const did = 'dev_onboarding_visitor';
     const batch = [
       {
         type: 'identify',
@@ -1060,7 +1064,7 @@ export const trackdockApi = {
           firstName: 'Demo',
           lastName: 'Visitor',
           timestamp: now - 40_000,
-          properties: { plan: 'pro' },
+          properties: { plan: 'pro', $synthetic: true },
         },
       },
       {
@@ -1072,7 +1076,7 @@ export const trackdockApi = {
           path: '/',
           referrer: 'https://chatgpt.com/',
           timestamp: now - 35_000,
-          properties: { plan: 'pro' },
+          properties: { plan: 'pro', $synthetic: true },
         },
       },
       {
@@ -1084,7 +1088,7 @@ export const trackdockApi = {
           path: '/signup',
           referrer: 'https://chatgpt.com/',
           timestamp: now - 20_000,
-          properties: { plan: 'pro' },
+          properties: { plan: 'pro', $synthetic: true },
         },
       },
       {
@@ -1095,20 +1099,7 @@ export const trackdockApi = {
           deviceId: did,
           path: '/dashboard',
           timestamp: now - 10_000,
-          properties: { feature: 'funnel_builder', plan: 'pro' },
-        },
-      },
-      {
-        type: 'revenue',
-        payload: {
-          name: '$revenue',
-          profileId: pid,
-          deviceId: did,
-          path: '/checkout',
-          revenue: 49,
-          currency: 'USD',
-          timestamp: now,
-          properties: { plan: 'pro' },
+          properties: { feature: 'funnel_builder', plan: 'pro', $synthetic: true },
         },
       },
     ];
@@ -1116,6 +1107,46 @@ export const trackdockApi = {
       method: 'POST',
       body: JSON.stringify(batch),
     });
+  },
+
+  /**
+   * Removes synthetic onboarding/test profiles (including legacy `demo_*@example.test` profiles)
+   * and all their events, sessions, and replays via GDPR profile erasure.
+   */
+  clearSampleData: async (cid: string): Promise<{ deletedProfiles: number; deletedEvents: number }> => {
+    const targets = new Set<string>([
+      'demo_onboarding_visitor',
+      'synth_live_preview',
+      'synth_ai_tester',
+    ]);
+    try {
+      const demoPage = await trackdockApi.queryProfiles(cid, 'demo_', 50);
+      for (const p of demoPage.profiles) {
+        if (
+          p.profile_id === 'demo_onboarding_visitor' ||
+          (p.profile_id.startsWith('demo_') && (p.email?.endsWith('@example.test') || !p.email))
+        ) {
+          targets.add(p.profile_id);
+        }
+      }
+    } catch {
+      // Fall back to deterministic synthetic profile IDs if profile search fails.
+    }
+
+    let deletedProfiles = 0;
+    let deletedEvents = 0;
+    for (const pid of targets) {
+      try {
+        const res = await trackdockApi.deleteProfile(cid, pid);
+        if (res.deleted_events > 0) {
+          deletedProfiles += 1;
+          deletedEvents += res.deleted_events;
+        }
+      } catch {
+        // Ignore missing synthetic profiles.
+      }
+    }
+    return { deletedProfiles, deletedEvents };
   },
 
   /** Ingests a synthetic LLM generation event (`$ai_generation`) for live AI Observability verification. */

@@ -945,6 +945,8 @@ impl EventStore for PgStore {
         };
         let periods = q.periods.clamp(1, 30) as usize;
         let scan_end = q.range.end_ms + (periods as i64) * period_ms;
+        let as_of_ms =
+            trackdock_core::retention_observation_cutoff_ms(q.range.end_ms, scan_end, Utc::now().timestamp_millis());
 
         let mut start_qb = QueryBuilder::<Postgres>::new(format!(
             "SELECT {RESOLVED_PROFILE_EXPR} AS uid, MIN(created_at) AS first_ts \
@@ -1027,9 +1029,11 @@ impl EventStore for PgStore {
             .into_iter()
             .map(|(cohort_ms, members)| {
                 let cohort_size = members.len() as u64;
+                let mature =
+                    trackdock_core::mature_retention_periods(cohort_ms, period_ms, periods, as_of_ms);
                 let retained = retained_sets
                     .get(&cohort_ms)
-                    .map(|v| v.iter().map(|s| s.len() as u64).collect())
+                    .map(|v| v.iter().take(mature).map(|s| s.len() as u64).collect())
                     .unwrap_or_default();
                 RetentionCohortRow {
                     cohort_ms,

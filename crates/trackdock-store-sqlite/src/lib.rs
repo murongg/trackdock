@@ -1201,6 +1201,8 @@ impl EventStore for SqliteStore {
             .range
             .end_ms
             .saturating_add((periods as i64).saturating_mul(period_ms));
+        let as_of_ms =
+            trackdock_core::retention_observation_cutoff_ms(q.range.end_ms, scan_end, Utc::now().timestamp_millis());
         let mut qb_ret = QueryBuilder::<Sqlite>::new(format!(
             "SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS resolved_profile_id, (created_at / "
         ));
@@ -1250,10 +1252,12 @@ impl EventStore for SqliteStore {
         let cohorts = cohort_sizes
             .into_iter()
             .map(|(cohort_ms, cohort_size)| {
+                let mature =
+                    trackdock_core::mature_retention_periods(cohort_ms, period_ms, periods, as_of_ms);
                 let sets = matrix.remove(&cohort_ms).unwrap_or_default();
-                let mut retained = Vec::with_capacity(periods);
+                let mut retained = Vec::with_capacity(mature);
                 retained.push(cohort_size);
-                for set in sets.into_iter().skip(1) {
+                for set in sets.into_iter().skip(1).take(mature.saturating_sub(1)) {
                     retained.push(set.len() as u64);
                 }
                 RetentionCohortRow {

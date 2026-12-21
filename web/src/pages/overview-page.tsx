@@ -195,6 +195,7 @@ export function OverviewPage({
   const [pageSearch, setPageSearch] = useState('');
   const [techSearch, setTechSearch] = useState('');
   const [shareUrl, setShareUrl] = useState('');
+  const [clearingSample, setClearingSample] = useState(false);
 
   useEffect(() => {
     setIntervalMode(range === '24h' ? 'hour' : 'day');
@@ -574,6 +575,19 @@ export function OverviewPage({
         ),
       ]);
       return { channels: channelRes.rows, businessEvents: eventsRes.rows };
+    },
+  });
+
+  const syntheticProfilesQuery = useQuery({
+    queryKey: ['overview-synthetic-profiles', clientId, refreshTick] as const,
+    enabled: Boolean(clientId) && canWrite,
+    queryFn: async () => {
+      const res = await trackdockApi.queryProfiles(clientId, 'demo_', 5);
+      return res.profiles.filter(
+        (p) =>
+          p.profile_id === 'demo_onboarding_visitor' ||
+          (p.profile_id.startsWith('demo_') && (p.email?.endsWith('@example.test') || !p.email)),
+      );
     },
   });
 
@@ -1157,6 +1171,36 @@ export function OverviewPage({
               projectType={projectType}
               onEventArrived={onRefresh}
             />
+          </div>
+        )}
+
+        {canWrite && (syntheticProfilesQuery.data?.length ?? 0) > 0 && (
+          <div className="col-span-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
+            <span className="text-amber-600 dark:text-amber-300">
+              {t('overview.sampleDataBanner')}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 border-amber-500/40 text-xs"
+              disabled={clearingSample}
+              onClick={async () => {
+                setClearingSample(true);
+                try {
+                  const res = await trackdockApi.clearSampleData(clientId);
+                  toast.success(
+                    t('settings.clearSampleDataToast', { count: res.deletedEvents }),
+                  );
+                  await onRefresh();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : 'Failed to clear sample data');
+                } finally {
+                  setClearingSample(false);
+                }
+              }}
+            >
+              {t('settings.clearSampleData')}
+            </Button>
           </div>
         )}
 

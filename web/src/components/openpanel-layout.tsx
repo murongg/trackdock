@@ -225,7 +225,7 @@ export function BeSelect({
       >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent className="max-h-64 overflow-y-auto">
+      <SelectContent className="max-h-64">
         {options.map((opt) => (
           <SelectItem key={opt.value} value={opt.value}>
             {opt.label}

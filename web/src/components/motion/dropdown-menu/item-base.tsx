@@ -87,6 +87,8 @@ export function ItemBase({
       }}
       onPointerMove={(event) => {
         if (event.pointerType === "touch") return;
+        // Hovering a result must not interrupt typing in the menu search.
+        if (document.activeElement instanceof HTMLInputElement) return;
         // On the way to an open submenu, crossing this row changes nothing.
         const grace = level.grace.current;
         if (grace && Date.now() < grace.until && insidePolygon({ x: event.clientX, y: event.clientY }, grace.polygon)) {

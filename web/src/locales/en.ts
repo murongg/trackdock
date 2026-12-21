@@ -16,6 +16,7 @@ export const enApp = {
   'common.edit': 'Edit',
   'common.close': 'Close',
   'common.search': 'Search...',
+  'common.noMatches': 'No matches',
   'common.filter': 'Filter',
   'common.addFilter': 'Add Filter',
   'common.apply': 'Apply',

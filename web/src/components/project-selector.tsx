@@ -5,6 +5,8 @@ import {
   LayoutGrid,
   Plus,
 } from 'lucide-react';
+import { DropdownSearch, useDropdownSearch } from '@/components/DropdownSearch';
+import { filterDropdown } from '@/lib/dropdown-search';
 import { ProjectTypeIcon } from '@/components/analytics-icons';
 import { Button } from '@/components/motion/button/base';
 import {
@@ -54,10 +56,14 @@ export function ProjectSelector({
     ? projects.find((p) => p.id === activeProjectId)
     : undefined;
 
+  const { searchable, query, setQuery } = useDropdownSearch(projects.length + orgs.length);
+  const visibleProjects = filterDropdown(projects, query, (p) => [p.name, p.slug]);
+  const visibleOrgs = filterDropdown(orgs, query, ({ org }) => [org.name, org.slug]);
+  const filtering = Boolean(query.trim());
   const triggerLabel = activeProject?.name ?? activeOrg?.org.name ?? t('nav.selectProject');
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={() => setQuery('')}>
       <DropdownMenuTrigger>
         <Button
           size="sm"
@@ -78,8 +84,17 @@ export function ProjectSelector({
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="start" className="w-60">
-        <DropdownMenuLabel>{t('nav.projects')}</DropdownMenuLabel>
-        {projects.slice(0, 10).map((project) => (
+        {searchable && (
+          <DropdownSearch
+            value={query}
+            onChange={setQuery}
+            empty={!visibleProjects.length && !visibleOrgs.length}
+          />
+        )}
+        {(!filtering || visibleProjects.length > 0) && (
+          <DropdownMenuLabel>{t('nav.projects')}</DropdownMenuLabel>
+        )}
+        {visibleProjects.map((project) => (
           <DropdownMenuItem
             key={project.id}
             textValue={project.name}
@@ -98,24 +113,32 @@ export function ProjectSelector({
           </DropdownMenuItem>
         ))}
 
-        <DropdownMenuItem onSelect={onViewAllProjects}>
-          <LayoutGrid className="size-3.5 shrink-0 text-muted-foreground" />
-          <span>{t('nav.allProjects')}</span>
-        </DropdownMenuItem>
+        {!filtering && (
+          <>
+            <DropdownMenuItem onSelect={onViewAllProjects}>
+              <LayoutGrid className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{t('nav.allProjects')}</span>
+            </DropdownMenuItem>
 
-        {canManageOrg && (
-          <DropdownMenuItem
-            className="text-blue-500"
-            onSelect={onCreateProject}
-          >
-            <Plus className="size-3.5 shrink-0" />
-            <span>{t('nav.createNewProject')}</span>
-          </DropdownMenuItem>
+            {canManageOrg && (
+              <DropdownMenuItem
+                className="text-blue-500"
+                onSelect={onCreateProject}
+              >
+                <Plus className="size-3.5 shrink-0" />
+                <span>{t('nav.createNewProject')}</span>
+              </DropdownMenuItem>
+            )}
+          </>
         )}
 
-        <DropdownMenuSeparator />
-        <DropdownMenuLabel>{t('nav.organizations')}</DropdownMenuLabel>
-        {orgs.map((membership) => (
+        {(!filtering || visibleOrgs.length > 0) && (
+          <>
+            {(!filtering || visibleProjects.length > 0) && <DropdownMenuSeparator />}
+            <DropdownMenuLabel>{t('nav.organizations')}</DropdownMenuLabel>
+          </>
+        )}
+        {visibleOrgs.map((membership) => (
           <DropdownMenuItem
             key={membership.org.id}
             textValue={membership.org.name}
@@ -131,11 +154,15 @@ export function ProjectSelector({
           </DropdownMenuItem>
         ))}
 
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onCreateOrg}>
-          <Plus className="size-3.5 shrink-0 text-muted-foreground" />
-          <span>{t('nav.newOrganization')}</span>
-        </DropdownMenuItem>
+        {!filtering && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onCreateOrg}>
+              <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{t('nav.newOrganization')}</span>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

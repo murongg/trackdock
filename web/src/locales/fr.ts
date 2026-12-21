@@ -16,6 +16,7 @@ export const frApp: AppDictionary = {
   'common.edit': 'Modifier',
   'common.close': 'Fermer',
   'common.search': 'Rechercher...',
+  'common.noMatches': 'Aucun résultat',
   'common.filter': 'Filtrer',
   'common.addFilter': 'Ajouter un filtre',
   'common.apply': 'Appliquer',

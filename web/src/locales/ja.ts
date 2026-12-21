@@ -16,6 +16,7 @@ export const jaApp: AppDictionary = {
   'common.edit': '編集',
   'common.close': '閉じる',
   'common.search': '検索...',
+  'common.noMatches': '該当する項目がありません',
   'common.filter': 'フィルター',
   'common.addFilter': 'フィルターを追加',
   'common.apply': '適用',

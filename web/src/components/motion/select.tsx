@@ -26,6 +26,8 @@ import {
   useState,
 } from "react";
 import { MENU_ITEM_CLASS, MenuItemHighlight } from "@/components/motion/menu/menu-item-highlight";
+import { DropdownSearch, useDropdownSearch } from "@/components/DropdownSearch";
+import { filterDropdown } from "@/lib/dropdown-search";
 import { EASE_OUT } from "@/lib/ease";
 import { type DismissReason, useDismiss } from "@/lib/hooks/use-dismiss";
 import { type ListboxRow, useListbox } from "@/lib/hooks/use-listbox";
@@ -109,11 +111,14 @@ const SelectContext = createContext<SelectContextValue | null>(null);
 // highlight glides (after the pointer) or jumps (after a key), and how a
 // pointer resting on an option makes it the active one.
 interface ActiveOption {
+  searchable: boolean;
+  visibleIds?: Set<string>;
   activeId: string | undefined;
   glide: boolean;
   setActive: (id: string) => void;
 }
 const ActiveOptionContext = createContext<ActiveOption>({
+  searchable: false,
   activeId: undefined,
   glide: true,
   setActive: () => {},
@@ -455,16 +460,33 @@ export function SelectContent({ className, children }: SelectContentProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
   const { open, progress, reduce, setPlacement } = ctx;
+  const { searchable, query, setQuery } = useDropdownSearch(ctx.rows.length);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (open && searchable) inputRef.current?.focus({ preventScroll: true });
+  }, [open, searchable]);
+
+  const rows = useMemo(
+    () => filterDropdown(ctx.rows, query, (row) => [row.label, row.id]),
+    [ctx.rows, query],
+  );
   const { activeId, onKeyDown, moveTo } = useListbox({
     open,
-    rows: ctx.rows,
+    rows,
+    query: searchable ? query : undefined,
     selected: ctx.value,
     list: panelRef,
   });
   const [glide, setGlide] = useState(true);
   const active = useMemo<ActiveOption>(
-    () => ({ activeId, glide, setActive: moveTo }),
-    [activeId, glide, moveTo],
+    () => ({
+      activeId,
+      glide,
+      searchable,
+      setActive: moveTo,
+      visibleIds: rows === ctx.rows ? undefined : new Set(rows.map((row) => row.id)),
+    }),
+    [activeId, glide, moveTo, rows, ctx.rows, searchable],
   );
 
   // Keep descendants laid out while hidden: display:none resets nested
@@ -475,7 +497,11 @@ export function SelectContent({ className, children }: SelectContentProps) {
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (!open) setExiting(true);
+    if (!open) {
+      // Reopening resolves the selected row before the first commit, so reset on close.
+      setQuery("");
+      setExiting(true);
+    }
   }
   const present = open || exiting;
   useMotionValueEvent(progress, "animationComplete", () => {
@@ -541,12 +567,17 @@ export function SelectContent({ className, children }: SelectContentProps) {
   return (
     <motion.div
       ref={panelRef}
-      id={ctx.listId}
-      role="listbox"
-      aria-labelledby={ctx.triggerId}
       aria-hidden={!open}
       inert={!open}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.target === inputRef.current && event.key === "Enter") {
+          event.preventDefault();
+          if (activeId !== undefined) ctx.select(activeId, true);
+          return;
+        }
+        // Leave text editing (including spaces and Home/End) to the search field.
+        if (searchable && !["Tab", "ArrowUp", "ArrowDown"].includes(event.key)) return;
         // Set before the key moves the active option, so its highlight jumps.
         setGlide(false);
         // Tab leaves the list from the trigger, so focus moves on to the
@@ -573,16 +604,34 @@ export function SelectContent({ className, children }: SelectContentProps) {
       // sits above or below depending on available space
       className={cn(
         // The same soft shadow as the menus, so floating lists read as one family.
-        "absolute left-0 right-0 z-20 overflow-hidden border border-border bg-background shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)]",
+        "absolute left-0 right-0 z-20 flex flex-col overflow-hidden border border-border bg-background shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)]",
+        searchable && "min-w-36",
         isTop ? "bottom-full" : "top-full",
         className,
       )}
     >
+      {searchable && (
+        <DropdownSearch
+          ref={inputRef}
+          className="mx-2 mt-2"
+          value={query}
+          onChange={setQuery}
+          empty={rows.length === 0}
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-controls={ctx.listId}
+          aria-activedescendant={activeId === undefined ? undefined : `${ctx.listId}-${encodeURIComponent(activeId)}`}
+        />
+      )}
       <ActiveOptionContext.Provider value={active}>
         <motion.div
           initial={false}
           animate={open ? "show" : "hidden"}
-          className="p-2"
+          id={ctx.listId}
+          role="listbox"
+          aria-labelledby={ctx.triggerId}
+          className={cn("overflow-y-auto overscroll-contain p-2", searchable && "pt-0")}
         >
           {children}
         </motion.div>
@@ -608,7 +657,7 @@ export function SelectItem({
   children,
 }: SelectItemProps) {
   const ctx = useSelectContext("SelectItem");
-  const { activeId, glide, setActive } = useContext(ActiveOptionContext);
+  const { activeId, glide, setActive, searchable, visibleIds } = useContext(ActiveOptionContext);
   const selected = ctx.value === value;
   const active = activeId === value;
   const label = typeof children === "string" ? children : value;
@@ -618,15 +667,19 @@ export function SelectItem({
   }, [ctx.register, value, label, disabled]);
   useLayoutEffect(() => () => ctx.unregister(value), [ctx.unregister, value]);
 
+  // Keep filtered options registered so the trigger can still resolve its selected label.
+  if (visibleIds && !visibleIds.has(value)) return null;
+
   return (
     <motion.div custom={ctx.instant} variants={ctx.reduce ? undefined : ITEM_VARIANTS}>
       <button
         type="button"
         role="option"
+        id={`${ctx.listId}-${encodeURIComponent(value)}`}
         aria-selected={selected}
         disabled={disabled}
-        // One tab stop: the active option, which focus follows while open.
-        tabIndex={active ? 0 : -1}
+        // The combobox is the only tab stop when search is available.
+        tabIndex={active && !searchable ? 0 : -1}
         data-listbox-id={value}
         // A resting pointer makes this the active option, so the highlight
         // follows the mouse the same way it follows the arrow keys.
@@ -651,7 +704,7 @@ export function SelectItem({
             instant={!glide}
           />
         ) : null}
-        <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+        <span className="flex min-w-0 flex-1 items-center gap-2 wrap-anywhere">{children}</span>
         {selected ? <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : null}
       </button>
     </motion.div>

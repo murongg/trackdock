@@ -16,6 +16,7 @@ export const deApp: AppDictionary = {
   'common.edit': 'Bearbeiten',
   'common.close': 'Schließen',
   'common.search': 'Suchen...',
+  'common.noMatches': 'Keine Treffer',
   'common.filter': 'Filtern',
   'common.addFilter': 'Filter hinzufügen',
   'common.apply': 'Anwenden',

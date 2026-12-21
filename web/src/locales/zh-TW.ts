@@ -16,6 +16,7 @@ export const zhTwApp: AppDictionary = {
   'common.edit': '編輯',
   'common.close': '關閉',
   'common.search': '搜尋...',
+  'common.noMatches': '沒有符合的項目',
   'common.filter': '篩選',
   'common.addFilter': '新增篩選',
   'common.apply': '套用',

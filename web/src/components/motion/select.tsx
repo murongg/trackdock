@@ -526,8 +526,10 @@ export function SelectContent({ className, children }: SelectContentProps) {
     if (!trigger || !node) return;
     const rect = trigger.getBoundingClientRect();
     const h = node.offsetHeight;
-    const below = window.innerHeight - rect.bottom;
-    const above = rect.top;
+    // Morph dialogs clip their children even when the viewport has room.
+    const dialog = trigger.closest('[role="dialog"]')?.getBoundingClientRect();
+    const below = Math.min(window.innerHeight, dialog?.bottom ?? Infinity) - rect.bottom;
+    const above = rect.top - Math.max(0, dialog?.top ?? 0);
     setPlacement(below < h + 16 && above > below ? "top" : "bottom");
   }, [open, ctx.triggerId, setPlacement]);
 

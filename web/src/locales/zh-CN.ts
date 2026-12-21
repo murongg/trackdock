@@ -535,6 +535,7 @@ export const zhCnApp: AppDictionary = {
   'settings.projectConfig': '项目基础配置',
   'settings.projectName': '项目名称',
   'settings.primaryDomain': '主域名',
+  'settings.timezone': '项目时区',
   'settings.retentionDays': '数据保留天数',
   'security.title': '安全与隐私',
   'security.hint': '多项用逗号分隔。优先精确匹配页面域名，其次检查 Origin，两者都缺失时放行。排除的 IP 不计入统计。事件和用户属性中同名的字段会在存储前移除。',

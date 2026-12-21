@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -172,6 +173,7 @@ export function PagesPage({
   onRefresh,
 }: PagesPageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const isApp = normalizedType === 'app';
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
@@ -197,12 +199,16 @@ export function PagesPage({
     setBucket(range === '24h' ? 'hour' : 'day');
   }, [range]);
 
-  const dateRange = useMemo(() => buildDateRange(range), [range, refreshTick]);
+  const dateRange = useMemo(() => buildDateRange(range, timezone), [range, refreshTick, timezone]);
 
   const keepSameProjectData = <T,>(
     prev: T | undefined,
     prevQuery: { queryKey: readonly unknown[] } | undefined,
-  ): T | undefined => (prevQuery?.queryKey[1] === clientId ? prev : undefined);
+  ): T | undefined => {
+    const key = prevQuery?.queryKey;
+    if (key?.[1] !== clientId) return undefined;
+    return key[0] === 'pages-trends' && key[2] !== timezone ? undefined : prev;
+  };
 
   const pagesQuery = useQuery({
     queryKey: ['pages-stats', clientId, range, refreshTick] as const,
@@ -212,7 +218,7 @@ export function PagesPage({
   });
 
   const trendsQuery = useQuery({
-    queryKey: ['pages-trends', clientId, range, bucket, refreshTick] as const,
+    queryKey: ['pages-trends', clientId, timezone, range, bucket, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) =>

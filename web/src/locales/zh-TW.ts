@@ -535,6 +535,7 @@ export const zhTwApp: AppDictionary = {
   'settings.projectConfig': '專案設定',
   'settings.projectName': '專案名稱',
   'settings.primaryDomain': '主要網域',
+  'settings.timezone': '專案時區',
   'settings.retentionDays': '資料保留天數',
   'security.title': '安全與隱私',
   'security.hint': '多項以逗號分隔。優先精確比對頁面網域，其次檢查 Origin，兩者皆缺少時放行。排除的 IP 不計入統計。事件和使用者屬性中同名的欄位會在儲存前移除。',

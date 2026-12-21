@@ -33,20 +33,21 @@ async fn sqlite_file_wal_pools_and_online_backup_work() {
 #[tokio::test]
 async fn sqlite_metadata_openpanel_parity_crud() {
     use serde_json::json;
-    use trackdock_core::{ClientMode, MetadataStore, ProjectType};
+    use trackdock_core::{ClientMode, MetadataStore, ProjectSettings, ProjectType};
 
     let store = SqliteStore::open_in_memory().await.unwrap();
     let _default = store.ensure_default_project().await.unwrap();
 
     // Projects CRUD
     let (proj, root_client) = store
-        .create_project(
-            "Synthetic SaaS",
-            ProjectType::App,
-            "com.example.saas",
-            &["https://saas.example.test".into()],
-            180,
-        )
+        .create_project(ProjectSettings {
+            name: "Synthetic SaaS",
+            project_type: ProjectType::App,
+            timezone: Some("Asia/Shanghai"),
+            domain: "com.example.saas",
+            cors_origins: &["https://saas.example.test".into()],
+            retention_days: 180,
+        })
         .await
         .unwrap();
     assert_eq!(proj.project_type, ProjectType::App);
@@ -55,11 +56,14 @@ async fn sqlite_metadata_openpanel_parity_crud() {
     let updated = store
         .update_project(
             proj.id,
-            "Synthetic SaaS v2",
-            ProjectType::Backend,
-            "api.saas.example.test",
-            &["*".into()],
-            90,
+            ProjectSettings {
+                name: "Synthetic SaaS v2",
+                project_type: ProjectType::Backend,
+                timezone: None,
+                domain: "api.saas.example.test",
+                cors_origins: &["*".into()],
+                retention_days: 90,
+            },
         )
         .await
         .unwrap()
@@ -67,6 +71,24 @@ async fn sqlite_metadata_openpanel_parity_crud() {
     assert_eq!(updated.name, "Synthetic SaaS v2");
     assert_eq!(updated.project_type, ProjectType::Backend);
     assert_eq!(updated.retention_days, 90);
+    assert_eq!(updated.timezone, "Asia/Shanghai");
+
+    let mut snapshot = store.export_metadata_snapshot().await.unwrap();
+    let original = snapshot["projects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] != proj.id.to_string())
+        .unwrap();
+    original.as_object_mut().unwrap().remove("timezone");
+    let restored = SqliteStore::open_in_memory().await.unwrap();
+    restored.import_metadata_snapshot(&snapshot).await.unwrap();
+    let projects = restored.list_projects().await.unwrap();
+    assert_eq!(projects.len(), 2);
+    for project in projects {
+        let expected = if project.id == proj.id { "Asia/Shanghai" } else { "UTC" };
+        assert_eq!(project.timezone, expected);
+    }
 
     // Clients CRUD & Revoke
     let read_client = store

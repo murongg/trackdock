@@ -535,6 +535,7 @@ export const koApp: AppDictionary = {
   'settings.projectConfig': '프로젝트 설정',
   'settings.projectName': '프로젝트 이름',
   'settings.primaryDomain': '기본 도메인',
+  'settings.timezone': '프로젝트 시간대',
   'settings.retentionDays': '데이터 보관 기간 (일)',
   'security.title': '보안 및 개인정보',
   'security.hint': '쉼표로 구분하세요. 페이지 호스트가 정확히 일치하는지 확인하고 없으면 Origin을 확인합니다. 둘 다 없으면 허용합니다. 제외된 IP는 무시하며 지정한 이벤트 및 사용자 속성은 저장 전에 삭제합니다.',

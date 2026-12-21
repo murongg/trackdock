@@ -281,6 +281,15 @@ impl ProjectType {
     }
 }
 
+pub struct ProjectSettings<'a> {
+    pub name: &'a str,
+    pub project_type: ProjectType,
+    pub timezone: Option<&'a str>,
+    pub domain: &'a str,
+    pub cors_origins: &'a [String],
+    pub retention_days: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectRecord {
     pub id: Uuid,
@@ -289,6 +298,8 @@ pub struct ProjectRecord {
     pub name: String,
     #[serde(default)]
     pub project_type: ProjectType,
+    #[serde(default = "crate::default_utc")]
+    pub timezone: String,
     pub domain: String,
     pub cors_origins: Vec<String>,
     // Internal network ranges are only exposed through the admin security endpoint.

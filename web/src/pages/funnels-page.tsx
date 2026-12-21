@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowDown, ArrowDownRight, Filter, Plus, Save, Trash2, TrendingDown } from 'lucide-react';
 import { FunnelChart } from '@/components/charts/funnel-chart';
@@ -83,6 +84,7 @@ export function FunnelsPage({
   onSaveToDashboard,
 }: FunnelsPageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const { options: eventOptions, observedNames } = useProjectEvents(clientId, false);
   const [title, setTitle] = useState('Activation to Paid Funnel');
@@ -143,7 +145,7 @@ export function FunnelsPage({
         };
       });
       const res = await trackdockApi.queryFunnel(clientId, {
-        range: buildDateRange(range),
+        range: buildDateRange(range, timezone),
         steps: apiSteps,
         window_seconds: WINDOW_MAP[windowKey],
         order,
@@ -154,7 +156,7 @@ export function FunnelsPage({
     } finally {
       setLoading(false);
     }
-  }, [clientId, steps, range, windowKey, order]);
+  }, [timezone, clientId, steps, range, windowKey, order]);
 
   useEffect(() => {
     void runFunnel();

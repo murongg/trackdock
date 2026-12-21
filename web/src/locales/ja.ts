@@ -535,6 +535,7 @@ export const jaApp: AppDictionary = {
   'settings.projectConfig': 'プロジェクト設定',
   'settings.projectName': 'プロジェクト名',
   'settings.primaryDomain': 'メインドメイン',
+  'settings.timezone': 'プロジェクトのタイムゾーン',
   'settings.retentionDays': 'データ保持日数',
   'security.title': 'セキュリティとプライバシー',
   'security.hint': 'カンマ区切り。ページのホスト名を完全一致で照合し、なければ Origin を確認します。両方ない場合は許可します。除外 IP の送信は無視し、指定したイベント・ユーザー属性は保存前に削除します。',

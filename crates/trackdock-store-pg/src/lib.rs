@@ -19,7 +19,7 @@ use trackdock_core::{
     ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary, RetentionCohortRow, RetentionQuery,
     RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, SessionListPage,
     SessionListQuery, SessionListRow, StandardColumn,
-    TimeBucket, TimelinePage, TrackdockError, TrackdockResult, TrendPoint, TrendQuery, TrendResult,
+    TimelinePage, TrackdockError, TrackdockResult, TrendQuery, TrendResult,
     TrendSeriesResult,
 };
 use trackdock_meta_orm::SeaOrmMetadataStore;
@@ -667,27 +667,22 @@ impl EventStore for PgStore {
             .await?;
         }
         let effective_bucket = q.range.effective_bucket(q.bucket);
-        let bucket_ms = match effective_bucket {
-            TimeBucket::Minute => 60_000_i64,
-            TimeBucket::Hour => 3_600_000_i64,
-            TimeBucket::Day => 86_400_000_i64,
-            TimeBucket::Week => 7 * 86_400_000_i64,
-            TimeBucket::Month => 30 * 86_400_000_i64,
-        };
+        let bucket_ms = effective_bucket.duration_ms();
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, effective_bucket, q.range.end_ms)?;
+        let hour = buckets.local_expr("hour_ts");
+        let event = buckets.local_expr("created_at");
 
         let breakdown_expr = match &q.breakdown {
             Some(field) => Some(field_text_expr(field)?),
             None => None,
         };
 
-        let first_bucket = (q.range.start_ms / bucket_ms) * bucket_ms;
-        let last_bucket = ((q.range.end_ms - 1).max(q.range.start_ms) / bucket_ms) * bucket_ms;
         let (first_full_hour, last_full_hour) = full_hour_bounds(q.range.start_ms, q.range.end_ms);
         let mut series_results = Vec::new();
         for s in &q.series {
             let rollup_col = if breakdown_expr.is_none()
                 && s.filters.is_empty()
-                && !matches!(effective_bucket, TimeBucket::Minute)
+                && buckets.supports_hourly_rollup()
             {
                 match (s.agg, &s.agg_field) {
                     (MetricAgg::Count, _) => Some("event_count"),
@@ -711,7 +706,7 @@ impl EventStore for PgStore {
 
                 // 1. Complete hours served from O(hours) `events_hourly_rollup`.
                 let mut rqb = QueryBuilder::<Postgres>::new(format!(
-                    "SELECT ((hour_ts / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
+                    "SELECT (({hour} / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
                             COALESCE(SUM({col}), 0.0)::DOUBLE PRECISION AS val \
                      FROM events_hourly_rollup WHERE project_id = "
                 ));
@@ -741,7 +736,7 @@ impl EventStore for PgStore {
                         continue;
                     }
                     let mut eqb = QueryBuilder::<Postgres>::new(format!(
-                        "SELECT ((created_at / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
+                        "SELECT (({event} / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
                                 {agg_expr} AS val FROM events WHERE project_id = "
                     ));
                     eqb.push_bind(q.project_id);
@@ -764,7 +759,7 @@ impl EventStore for PgStore {
             } else {
                 let agg_expr = agg_sql_expr(s.agg, s.agg_field.as_ref())?;
                 let mut qb = QueryBuilder::<Postgres>::new(format!(
-                    "SELECT ((created_at / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, "
+                    "SELECT (({event} / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, "
                 ));
                 if let Some(ref b_expr) = breakdown_expr {
                     qb.push(format!("COALESCE(NULLIF({b_expr}, ''), '(none)') AS bval, "));
@@ -800,7 +795,7 @@ impl EventStore for PgStore {
                 series_results.push(TrendSeriesResult {
                     id: s.id.clone(),
                     breakdown_value: None,
-                    points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                    points: buckets.points(&q.range, &map)?,
                 });
             } else {
                 let mut dims: Vec<(String, f64, HashMap<i64, f64>)> = grouped
@@ -815,7 +810,7 @@ impl EventStore for PgStore {
                     series_results.push(TrendSeriesResult {
                         id: s.id.clone(),
                         breakdown_value: Some(bval),
-                        points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                        points: buckets.points(&q.range, &map)?,
                     });
                 }
             }
@@ -936,17 +931,14 @@ impl EventStore for PgStore {
 
     async fn query_retention(&self, q: &RetentionQuery) -> TrackdockResult<RetentionResult> {
         q.range.validate()?;
-        let period_ms = match q.period {
-            TimeBucket::Minute => 60_000_i64,
-            TimeBucket::Hour => 3_600_000_i64,
-            TimeBucket::Day => 86_400_000_i64,
-            TimeBucket::Week => 7 * 86_400_000_i64,
-            TimeBucket::Month => 30 * 86_400_000_i64,
-        };
+        let period_ms = q.period.duration_ms();
         let periods = q.periods.clamp(1, 30) as usize;
-        let scan_end = q.range.end_ms + (periods as i64) * period_ms;
-        let as_of_ms =
-            trackdock_core::retention_observation_cutoff_ms(q.range.end_ms, scan_end, Utc::now().timestamp_millis());
+        let scan_end = q.range.end_ms.saturating_add(periods as i64 * period_ms);
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, q.period, scan_end)?;
+        let event = buckets.local_expr("created_at");
+        let as_of_ms = buckets.local_ms(trackdock_core::retention_observation_cutoff_ms(
+            q.range.end_ms, scan_end, Utc::now().timestamp_millis(),
+        ));
 
         let mut start_qb = QueryBuilder::<Postgres>::new(format!(
             "SELECT {RESOLVED_PROFILE_EXPR} AS uid, MIN(created_at) AS first_ts \
@@ -980,13 +972,13 @@ impl EventStore for PgStore {
         for r in start_rows {
             let uid: String = r.get("uid");
             let first_ts: i64 = r.get("first_ts");
-            let cohort_ms = (first_ts / period_ms) * period_ms;
+            let cohort_ms = (buckets.local_ms(first_ts) / period_ms) * period_ms;
             user_cohort.insert(uid.clone(), cohort_ms);
             cohorts_map.entry(cohort_ms).or_default().insert(uid);
         }
 
         let mut ret_qb = QueryBuilder::<Postgres>::new(format!(
-            "SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS uid, ((created_at / {period_ms}) * {period_ms})::BIGINT AS bucket_ms \
+            "SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS uid, (({event} / {period_ms}) * {period_ms})::BIGINT AS bucket_ms \
              FROM events WHERE project_id = "
         ));
         ret_qb.push_bind(q.project_id);
@@ -1035,13 +1027,13 @@ impl EventStore for PgStore {
                     .get(&cohort_ms)
                     .map(|v| v.iter().take(mature).map(|s| s.len() as u64).collect())
                     .unwrap_or_default();
-                RetentionCohortRow {
-                    cohort_ms,
+                Ok(RetentionCohortRow {
+                    cohort_ms: buckets.utc_ms(cohort_ms)?,
                     cohort_size,
                     retained,
-                }
+                })
             })
-            .collect();
+            .collect::<TrackdockResult<_>>()?;
 
         Ok(RetentionResult { cohorts })
     }
@@ -2343,24 +2335,6 @@ impl EventStore for PgStore {
     fn engine_name(&self) -> &'static str {
         "postgres"
     }
-}
-
-fn zero_fill_buckets(
-    by_bucket: &HashMap<i64, f64>,
-    first_bucket: i64,
-    last_bucket: i64,
-    bucket_ms: i64,
-) -> Vec<TrendPoint> {
-    let mut points = Vec::new();
-    let mut cursor = first_bucket;
-    while cursor <= last_bucket && points.len() < 2_000 {
-        points.push(TrendPoint {
-            bucket_ms: cursor,
-            value: *by_bucket.get(&cursor).unwrap_or(&0.0),
-        });
-        cursor += bucket_ms;
-    }
-    points
 }
 
 fn evaluate_user_funnel(

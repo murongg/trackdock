@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use trackdock_core::{
     AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord, ClientMode, ClientRecord,
     DashboardRecord, DateRange, MetricAgg, MetricsQuery, OrgInviteRecord, OrgMemberRecord,
-    OrgMembershipSummary, OrgRole, OrganizationRecord, ProjectRecord, ProjectType, ReplaySegment,
+    OrgMembershipSummary, OrgRole, OrganizationRecord, ProjectRecord, ProjectSettings, ProjectType, ReplaySegment,
     ReplaySessionSummary, SeriesSpec, ShareLinkRecord, TimeBucket, TrackdockError, TrendQuery,
 };
 use trackdock_ingest::{
@@ -94,12 +94,35 @@ pub struct CreateProjectRequest {
     pub name: String,
     #[serde(default)]
     pub project_type: ProjectType,
+    pub timezone: Option<String>,
     #[serde(default)]
     pub domain: String,
     #[serde(default)]
     pub cors_origins: Vec<String>,
     #[serde(default = "default_retention")]
     pub retention_days: u32,
+}
+
+impl CreateProjectRequest {
+    fn settings(&self) -> Result<ProjectSettings<'_>, TrackdockError> {
+        if let Some(zone) = &self.timezone {
+            trackdock_core::validate_timezone(zone)?;
+        }
+        let name = self.name.trim();
+        if name.is_empty() || name.len() > 100 {
+            return Err(TrackdockError::InvalidInput(
+                "project name must be between 1 and 100 characters".into(),
+            ));
+        }
+        Ok(ProjectSettings {
+            name,
+            project_type: self.project_type,
+            timezone: self.timezone.as_deref(),
+            domain: self.domain.trim(),
+            cors_origins: &self.cors_origins,
+            retention_days: self.retention_days,
+        })
+    }
 }
 
 fn default_retention() -> u32 {
@@ -112,13 +135,7 @@ pub async fn create_project(
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let _ingest = state.dispatcher.begin_ingest().await;
-    let name = req.name.trim();
-    if name.is_empty() || name.len() > 100 {
-        return Err(TrackdockError::InvalidInput(
-            "project name must be between 1 and 100 characters".into(),
-        )
-        .into());
-    }
+    let settings = req.settings()?;
 
     let secret = signing_secret(&state);
     let (project, created_client) = if let Some(user_id) = extract_bearer_user_id(&headers, &secret)
@@ -159,14 +176,7 @@ pub async fn create_project(
         }
         state
             .meta
-            .create_project_in_org(
-                target_org_id,
-                name,
-                req.project_type,
-                req.domain.trim(),
-                &req.cors_origins,
-                req.retention_days,
-            )
+            .create_project_in_org(target_org_id, settings)
             .await?
     } else if is_auth_enforced(&state).await? {
         return Err(TrackdockError::Unauthorized("authentication required".into()).into());
@@ -179,28 +189,9 @@ pub async fn create_project(
         {
             return Err(TrackdockError::Unauthorized("organization is suspended".into()).into());
         }
-        state
-            .meta
-            .create_project_in_org(
-                oid,
-                name,
-                req.project_type,
-                req.domain.trim(),
-                &req.cors_origins,
-                req.retention_days,
-            )
-            .await?
+        state.meta.create_project_in_org(oid, settings).await?
     } else {
-        state
-            .meta
-            .create_project(
-                name,
-                req.project_type,
-                req.domain.trim(),
-                &req.cors_origins,
-                req.retention_days,
-            )
-            .await?
+        state.meta.create_project(settings).await?
     };
 
     Ok((
@@ -223,23 +214,10 @@ pub async fn update_project(
     if authed_pid != project_id {
         return Err(TrackdockError::Unauthorized("cannot modify another project".into()).into());
     }
-    let name = req.name.trim();
-    if name.is_empty() || name.len() > 100 {
-        return Err(TrackdockError::InvalidInput(
-            "project name must be between 1 and 100 characters".into(),
-        )
-        .into());
-    }
+    let settings = req.settings()?;
     let updated = state
         .meta
-        .update_project(
-            project_id,
-            name,
-            req.project_type,
-            req.domain.trim(),
-            &req.cors_origins,
-            req.retention_days,
-        )
+        .update_project(project_id, settings)
         .await?
         .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?;
     Ok(Json(updated))
@@ -621,6 +599,10 @@ pub async fn view_public_share(
     }
 
     let project = state.meta.get_project(share.project_id).await?;
+    let timezone = project
+        .as_ref()
+        .map(|p| p.timezone.clone())
+        .unwrap_or_else(trackdock_core::default_utc);
     // Expose project_type in both share responses because unauthenticated viewers cannot query
     // /v1/projects and rely on it to render web/app/backend-specific metrics.
     let project_type = project
@@ -644,7 +626,7 @@ pub async fn view_public_share(
             .collect();
         return Ok(Json(json!({
             "share":share, "project_name":project.map(|p|p.name),
-            "project_type": project_type,
+            "project_type": project_type, "timezone": timezone,
             "dashboard_view":{"dashboard":{"name":d.name,"description":d.description},"charts":charts}
         })));
     }
@@ -656,7 +638,7 @@ pub async fn view_public_share(
     let range = DateRange {
         start_ms: aligned_end_ms - hours * 3_600_000,
         end_ms: aligned_end_ms,
-        timezone: "UTC".into(),
+        timezone: timezone.clone(),
     };
     let metrics_q = MetricsQuery {
         project_id: share.project_id,
@@ -714,7 +696,7 @@ pub async fn view_public_share(
     Ok(Json(json!({
         "share": share,
         "project_name": project.map(|p| p.name).unwrap_or_else(|| "Project".into()),
-        "project_type": project_type,
+        "project_type": project_type, "timezone": timezone,
         "dashboard_view": null,
         "metrics": metrics,
         "trends": trends,

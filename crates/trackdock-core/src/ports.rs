@@ -13,7 +13,7 @@ use crate::{
     LiveStatsResult, MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord,
     OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
     ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord,
-    ProjectType, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
+    ProjectSettings, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
     SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord,
     TimelinePage, TrackdockResult, TrendQuery, TrendResult, UserOAuthAccountRecord, UserRecord,
 };
@@ -233,29 +233,17 @@ pub trait MetadataStore: Send + Sync {
     async fn list_projects_for_user(&self, user_id: Uuid) -> TrackdockResult<Vec<ProjectRecord>>;
     async fn create_project(
         &self,
-        name: &str,
-        project_type: ProjectType,
-        domain: &str,
-        cors_origins: &[String],
-        retention_days: u32,
+        settings: ProjectSettings<'_>,
     ) -> TrackdockResult<(ProjectRecord, CreatedClient)>;
     async fn create_project_in_org(
         &self,
         org_id: Uuid,
-        name: &str,
-        project_type: ProjectType,
-        domain: &str,
-        cors_origins: &[String],
-        retention_days: u32,
+        settings: ProjectSettings<'_>,
     ) -> TrackdockResult<(ProjectRecord, CreatedClient)>;
     async fn update_project(
         &self,
         project_id: Uuid,
-        name: &str,
-        project_type: ProjectType,
-        domain: &str,
-        cors_origins: &[String],
-        retention_days: u32,
+        settings: ProjectSettings<'_>,
     ) -> TrackdockResult<Option<ProjectRecord>>;
     async fn transfer_project(
         &self,

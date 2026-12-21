@@ -1,3 +1,4 @@
+import { useProjectTimezone, projectDate } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Repeat, Save } from 'lucide-react';
 import { LineChart } from '@/components/charts/line-chart';
@@ -48,6 +49,7 @@ export function RetentionPage({
   onSaveToDashboard,
 }: RetentionPageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const { options: eventOptions, observedNames } = useProjectEvents(clientId, false);
@@ -90,7 +92,7 @@ export function RetentionPage({
     try {
       const effectiveRange: TimeRangeKey = range === '24h' ? '7d' : range;
       const res = await trackdockApi.queryRetention(clientId, {
-        range: buildDateRange(effectiveRange),
+        range: buildDateRange(effectiveRange, timezone),
         start_event: { label: startEvent, event_name: startEvent, filters: [] },
         return_event:
           returnEvent === 'any'
@@ -105,7 +107,7 @@ export function RetentionPage({
     } finally {
       setLoading(false);
     }
-  }, [clientId, range, startEvent, returnEvent, period, periods]);
+  }, [timezone, clientId, range, startEvent, returnEvent, period, periods]);
 
   useEffect(() => {
     void loadRetention();
@@ -292,7 +294,7 @@ export function RetentionPage({
                 </thead>
                 <tbody>
                   {cohorts.map((c) => {
-                    const dateLabel = new Date(c.cohort_ms).toISOString().slice(0, 10);
+                    const dateLabel = projectDate(c.cohort_ms, timezone);
                     return (
                       <tr key={c.cohort_ms} className="border-b border-border/50">
                         <td className="py-2 pr-3 font-mono text-[11px]">{dateLabel}</td>

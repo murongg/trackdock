@@ -535,6 +535,7 @@ export const frApp: AppDictionary = {
   'settings.projectConfig': 'Configuration du projet',
   'settings.projectName': 'Nom du projet',
   'settings.primaryDomain': 'Domaine principal',
+  'settings.timezone': 'Fuseau horaire du projet',
   'settings.retentionDays': 'Rétention des données (jours)',
   'security.title': 'Sécurité et confidentialité',
   'security.hint': 'Séparez les valeurs par des virgules. Vérification exacte du domaine de la page, puis de Origin si absent. Si les deux manquent, envoi autorisé. Les IP exclues sont ignorées. Les propriétés indiquées des événements et profils sont supprimées avant stockage.',

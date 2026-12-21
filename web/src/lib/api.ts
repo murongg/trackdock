@@ -253,6 +253,7 @@ export interface ProjectDto {
   slug: string;
   name: string;
   project_type: ProjectType;
+  timezone: string;
   domain: string;
   cors_origins: string[];
   retention_days: number;
@@ -502,7 +503,7 @@ export function setStoredAuthToken(token: string | null): void {
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
-export function buildDateRange(range: TimeRangeKey): DateRangeDto {
+export function buildDateRange(range: TimeRangeKey, timezone = 'UTC'): DateRangeDto {
   // Align `end_ms` upward to coarse boundaries so concurrent viewers, pinned dashboard cards,
   // and reloads share identical backend cache keys (Singleflight + tiered TTL) while always
   // including freshly ingested events. 90d aligns to exact UTC hours to hit ClickHouse Overview MV.
@@ -518,7 +519,7 @@ export function buildDateRange(range: TimeRangeKey): DateRangeDto {
   return {
     start_ms: end_ms - hours * 3_600_000,
     end_ms,
-    timezone: 'UTC',
+    timezone,
   };
 }
 
@@ -610,10 +611,11 @@ export const trackdockApi = {
     domain: string,
     orgId?: string,
     projectType: ProjectType = 'web',
+    timezone = 'UTC',
   ) =>
     apiFetch<{ project: ProjectDto; client: ClientDto; client_secret: string }>('/v1/projects', '', {
       method: 'POST',
-      body: JSON.stringify({ name, domain, org_id: orgId ?? null, project_type: projectType }),
+      body: JSON.stringify({ name, domain, org_id: orgId ?? null, project_type: projectType, timezone }),
     }),
 
   updateProject: (
@@ -622,6 +624,7 @@ export const trackdockApi = {
     body: {
       name: string;
       project_type?: ProjectType;
+      timezone: string;
       domain: string;
       cors_origins: string[];
       retention_days: number;
@@ -995,6 +998,7 @@ export const trackdockApi = {
       share: ShareLinkDto;
       project_name: string;
       project_type?: ProjectType;
+      timezone: string;
       dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
       metrics?: MetricsResultDto;
       trends?: TrendResultDto;

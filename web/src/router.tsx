@@ -1,3 +1,4 @@
+import { ProjectTimezone } from '@/lib/timezone';
 import {
   createContext,
   lazy,
@@ -1415,7 +1416,9 @@ function OrgLayoutShell() {
           <AnimatedSidebarInset className="flex min-w-0 flex-1 flex-col">
             <main className="flex-1 overflow-y-auto">
               <Suspense fallback={<RouteChunkFallback />}>
-                <Outlet />
+                <ProjectTimezone value={activeProject?.timezone ?? 'UTC'}>
+                  <Outlet />
+                </ProjectTimezone>
               </Suspense>
             </main>
           </AnimatedSidebarInset>

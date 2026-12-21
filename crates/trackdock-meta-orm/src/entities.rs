@@ -275,6 +275,8 @@ pub mod projects {
         pub slug: String,
         pub name: String,
         pub project_type: String,
+        #[serde(default = "trackdock_core::default_utc")]
+        pub timezone: String,
         pub domain: String,
         #[sea_orm(column_type = "JsonBinary")]
         pub cors_origins: Json,

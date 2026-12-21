@@ -1,3 +1,4 @@
+import { bucketLabels } from '@/lib/timezone';
 import { useCallback, useEffect, useState } from 'react';
 import { Activity, DollarSign, Eye, Layers, Lock, Users, Zap } from 'lucide-react';
 import { TrackdockLogo } from '@/components/trackdock-logo';
@@ -32,6 +33,7 @@ import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-prof
 interface ShareData {
   project_name: string;
   project_type?: ProjectType;
+  timezone: string;
   dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
   metrics?: MetricsResultDto;
   trends?: TrendResultDto;
@@ -141,12 +143,7 @@ export function PublicSharePage({ token }: { token: string }) {
   const profile = getProjectProfile(projectType);
 
   const pts = data?.trends?.series[0]?.points ?? [];
-  const categories = pts.map((p) => {
-    const d = new Date(p.bucket_ms);
-    return hours === '24'
-      ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
-      : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
-  });
+  const categories = bucketLabels(pts, hours === '24' ? 'hour' : 'day', data?.timezone ?? 'UTC');
   const orderedTrendSeries =
     projectType === 'backend'
       ? [...(data?.trends?.series ?? [])].sort((a, b) =>

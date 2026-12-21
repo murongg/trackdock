@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { STUDIO_EVENTS } from '@/data/studio-dimensions';
@@ -15,13 +16,14 @@ export interface ProjectEventOption {
  * immediately appear in Funnels, Retention, Report Studio, and Alerts.
  */
 export function useProjectEvents(clientId: string, includeAll = false) {
+  const timezone = useProjectTimezone();
   const query = useQuery({
     queryKey: ['project-events', clientId],
     enabled: Boolean(clientId),
     staleTime: 30_000,
     queryFn: async () => {
       const res = await trackdockApi.queryBreakdown(clientId, {
-        range: buildDateRange('90d'),
+        range: buildDateRange('90d', timezone),
         dimension: { kind: 'column', name: 'name' },
         agg: 'count',
         limit: 100,

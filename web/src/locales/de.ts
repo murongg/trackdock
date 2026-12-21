@@ -535,6 +535,7 @@ export const deApp: AppDictionary = {
   'settings.projectConfig': 'Projektkonfiguration',
   'settings.projectName': 'Projektname',
   'settings.primaryDomain': 'Primäre Domain',
+  'settings.timezone': 'Projektzeitzone',
   'settings.retentionDays': 'Aufbewahrungsdauer (Tage)',
   'security.title': 'Sicherheit und Datenschutz',
   'security.hint': 'Einträge mit Kommas trennen. Der Seitenhost muss genau passen, sonst wird bei fehlendem Host der Origin geprüft. Fehlen beide, ist die Meldung erlaubt. Ausgeschlossene IPs werden ignoriert. Genannte Ereignis- und Profilfelder werden vor dem Speichern entfernt.',

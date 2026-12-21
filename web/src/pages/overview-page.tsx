@@ -1,3 +1,4 @@
+import { useProjectTimezone, bucketLabels, projectDate } from '@/lib/timezone';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -119,14 +120,6 @@ function formatDuration(ms: number): string {
   return `${m}m ${rem}s`;
 }
 
-function formatBucketLabel(ms: number, bucket: 'hour' | 'day'): string {
-  const d = new Date(ms);
-  if (bucket === 'hour') {
-    return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
-  }
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
-}
-
 function computeDeltaPct(current: number, previous?: number): number | null {
   if (previous === undefined || previous <= 0) return null;
   return Number((((current - previous) / previous) * 100).toFixed(1));
@@ -179,6 +172,7 @@ export function OverviewPage({
   onNavigate,
 }: OverviewPageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
@@ -239,7 +233,7 @@ export function OverviewPage({
   const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
   // Pin a single date window per (range, refreshTick) so all independent widgets query the
   // exact same time span and reuse backend query cache entries across tab switches.
-  const dateRange = useMemo(() => buildDateRange(range), [range, refreshTick]);
+  const dateRange = useMemo(() => buildDateRange(range, timezone), [range, refreshTick, timezone]);
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -263,7 +257,11 @@ export function OverviewPage({
   const keepSameProjectData = <T,>(
     prev: T | undefined,
     prevQuery: { queryKey: readonly unknown[] } | undefined,
-  ): T | undefined => (prevQuery?.queryKey[1] === clientId ? prev : undefined);
+  ): T | undefined => {
+    const key = prevQuery?.queryKey;
+    if (key?.[1] !== clientId) return undefined;
+    return key[0] === 'overview-trends' && key[2] !== timezone ? undefined : prev;
+  };
 
   const liveQuery = useQuery({
     queryKey: ['overview-live', clientId, refreshTick] as const,
@@ -301,6 +299,7 @@ export function OverviewPage({
     queryKey: [
       'overview-trends',
       clientId,
+      timezone,
       range,
       interval,
       comparePeriod,
@@ -722,7 +721,7 @@ export function OverviewPage({
       byId.get(normalizedType === 'backend' ? 'kpi_pageviews' : 'kpi_visitors')?.points ??
       sList[0]?.points ??
       [];
-    const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval));
+    const cats = bucketLabels(basePoints, range === '90d' ? 'day' : interval, timezone);
 
     const visitorsVals = (byId.get('kpi_visitors')?.points ?? []).map((p) => p.value);
     const sessionsVals = (byId.get('kpi_sessions')?.points ?? []).map((p) => p.value);
@@ -869,6 +868,8 @@ export function OverviewPage({
   }, [
     trends,
     prevTrends,
+    timezone,
+    range,
     comparePeriod,
     interval,
     activeMetric,
@@ -2428,6 +2429,7 @@ export function OverviewPage({
           <OpWidgetBody className="flex items-center justify-between overflow-x-auto">
             <HeatCalendar
               weeks={12}
+              endDate={new Date(projectDate(dateRange.end_ms - 1, timezone))}
               values={heatValues}
               maxCount={Math.max(...heatmapPoints.map((p) => Math.round(p.value)), 1)}
               unit={

@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useCallback, useEffect, useState } from 'react';
 import { Bot, Cpu, Radar, Sparkles, Zap } from 'lucide-react';
 import { BarChart } from '@/components/charts/bar-chart';
@@ -35,6 +36,7 @@ export function GeoPage({
   refreshTick: number;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const [crawlers, setCrawlers] = useState<CrawlerSummaryDto | null>(null);
   const [aiEngines, setAiEngines] = useState<BreakdownRowDto[]>([]);
   const [aiObs, setAiObs] = useState<AiObservabilityDto | null>(null);
@@ -44,7 +46,7 @@ export function GeoPage({
   const loadGeo = useCallback(async () => {
     if (!clientId) return;
     try {
-      const range = buildDateRange('30d');
+      const range = buildDateRange('30d', timezone);
       const [crawlerRes, engineRes, llmRes] = await Promise.all([
         trackdockApi.crawlerSummary(clientId, range),
         trackdockApi.queryBreakdown(clientId, {
@@ -62,7 +64,7 @@ export function GeoPage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load AI & GEO telemetry');
     }
-  }, [clientId]);
+  }, [timezone, clientId]);
 
   useEffect(() => {
     void loadGeo();

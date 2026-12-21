@@ -1,3 +1,4 @@
+import { useProjectTimezone, bucketLabels, projectDate } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
@@ -216,14 +217,6 @@ function toApiFilters(filters: StudioFilterRule[]): FilterRuleDto[] {
     });
 }
 
-function formatTs(ms: number, bucket: StudioBucketKey): string {
-  const d = new Date(ms);
-  if (bucket === 'hour') {
-    return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
-  }
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
-}
-
 function LiveChartRenderer({
   clientId,
   spec,
@@ -240,6 +233,7 @@ function LiveChartRenderer({
   lazy?: boolean;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [activated, setActivated] = useState(!lazy);
   const [trend, setTrend] = useState<TrendResultDto | null>(null);
@@ -283,7 +277,7 @@ function LiveChartRenderer({
       setLoading(true);
       setError(null);
       try {
-        const dateRange = buildDateRange(effectiveRange);
+        const dateRange = buildDateRange(effectiveRange, timezone);
         const filters = toApiFilters(spec.filters);
 
         if (spec.chartType === 'funnel') {
@@ -470,7 +464,7 @@ function LiveChartRenderer({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientId, specKey, effectiveRange, refreshTick, activated, debounceMs]);
+  }, [timezone, clientId, specKey, effectiveRange, refreshTick, activated, debounceMs]);
 
   if (!activated) {
     return (
@@ -550,7 +544,7 @@ function LiveChartRenderer({
           </thead>
           <tbody>
             {cohorts.slice(-8).map((c) => {
-              const label = new Date(c.cohort_ms).toISOString().slice(0, 10);
+              const label = projectDate(c.cohort_ms, timezone);
               return (
                 <tr key={c.cohort_ms} className="border-b border-border/50">
                   <td className="py-1.5 pr-3 font-mono text-[11px]">{label}</td>
@@ -733,7 +727,7 @@ function LiveChartRenderer({
   const sList = trend?.series ?? [];
   const basePts = sList[0]?.points ?? [];
   const bucket = effectiveRange === '24h' ? 'hour' : spec.bucket;
-  const cats = basePts.map((p) => formatTs(p.bucket_ms, bucket));
+  const cats = bucketLabels(basePts, effectiveRange === '90d' && bucket === 'hour' ? 'day' : bucket, timezone);
   const series = sList.map((s, i) => {
     let running = 0;
     const values = s.points.map((p) => {

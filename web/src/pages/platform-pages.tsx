@@ -1,3 +1,5 @@
+import { TimezoneSelect } from '@/components/TimezoneSelect';
+import { projectTime, useProjectTimezone } from '@/lib/timezone';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
@@ -107,6 +109,7 @@ export function AlertsPage({
   canWrite?: boolean;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const { options: eventOptions } = useProjectEvents(clientId, true);
   const [alerts, setAlerts] = useState<AlertRuleDto[]>([]);
   const [deliveries, setDeliveries] = useState<AlertDeliveryDto[]>([]);
@@ -355,7 +358,7 @@ export function AlertsPage({
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <span className="font-mono text-[10px] text-muted-foreground">
-                        {new Date(d.created_at_ms).toISOString().slice(11, 19)} UTC
+                        {projectTime(d.created_at_ms, timezone)} {timezone}
                       </span>
                       <AnimatedBadge
                         status={
@@ -454,6 +457,7 @@ export function SettingsPage({
   const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
   const [projName, setProjName] = useState(activeProj?.name ?? '');
   const [projType, setProjType] = useState<ProjectType>(activeProj?.project_type ?? 'web');
+  const [projTimezone, setProjTimezone] = useState(activeProj?.timezone ?? 'UTC');
   const [projDomain, setProjDomain] = useState(activeProj?.domain ?? '');
   const [projCors, setProjCors] = useState<string | null>(null);
   // Preserve API-configured origins verbatim when editing unrelated settings.
@@ -515,6 +519,7 @@ export function SettingsPage({
       setProjName(activeProj.name);
       setProjType(activeProj.project_type ?? 'web');
       setProjDomain(activeProj.domain);
+      setProjTimezone(activeProj.timezone ?? 'UTC');
       setProjCors(null);
       setProjRetention(String(activeProj.retention_days));
     }
@@ -716,6 +721,9 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                   <Input value={projRetention} onChange={setProjRetention} />
                 </div>
               </div>
+              <div className="sm:max-w-sm">
+                <TimezoneSelect value={projTimezone} onChange={setProjTimezone} disabled={!canManageOrg || projSaving} />
+              </div>
               <OriginField
                 value={projCors ?? activeProj.cors_origins.join(', ')}
                 onChange={setProjCors}
@@ -736,6 +744,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                         await trackdockApi.updateProject(clientId, activeProj.id, {
                           name: projName.trim() || activeProj.name,
                           project_type: projType,
+                          timezone: projTimezone,
                           domain: projDomain.trim(),
                           cors_origins: projectOrigins,
                           retention_days: Math.max(7, Number(projRetention) || 365),

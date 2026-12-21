@@ -1,3 +1,5 @@
+import { TimezoneSelect } from '@/components/TimezoneSelect';
+import { browserTimezone } from '@/lib/timezone';
 import { useState } from 'react';
 import { Building2, FolderPlus, Globe, Server, Smartphone, UserPlus } from 'lucide-react';
 import {
@@ -43,6 +45,7 @@ export function CreateProjectModal({
   const t = useT();
   const [projectType, setProjectType] = useState<ProjectType>('web');
   const [name, setName] = useState('');
+  const [timezone, setTimezone] = useState(browserTimezone);
   const [domain, setDomain] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -51,6 +54,7 @@ export function CreateProjectModal({
     setProjectType('web');
     setName('');
     setDomain('');
+    setTimezone(browserTimezone());
     setError('');
   };
 
@@ -65,6 +69,7 @@ export function CreateProjectModal({
         domain.trim(),
         orgId || undefined,
         projectType,
+        timezone,
       );
       const createdName = res.project.name;
       reset();
@@ -202,6 +207,8 @@ export function CreateProjectModal({
                 placeholder={domainPlaceholder}
               />
             </div>
+
+            <TimezoneSelect value={timezone} onChange={setTimezone} disabled={submitting} />
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <CenterMorphModalClose>

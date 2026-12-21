@@ -1,3 +1,4 @@
+import { useProjectTimezone, projectTime } from '@/lib/timezone';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -159,7 +160,7 @@ function formatDuration(ms: number): string {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
 
-function formatRelativeTime(tsMs: number, locale: string): string {
+function formatRelativeTime(tsMs: number, locale: string, timezone: string): string {
   const diffSec = Math.round((tsMs - Date.now()) / 1000);
   const absSec = Math.abs(diffSec);
   if (typeof Intl !== 'undefined' && typeof Intl.RelativeTimeFormat === 'function') {
@@ -169,7 +170,7 @@ function formatRelativeTime(tsMs: number, locale: string): string {
     if (absSec < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
     return rtf.format(Math.round(diffSec / 86400), 'day');
   }
-  return new Date(tsMs).toISOString().slice(0, 16).replace('T', ' ');
+  return new Date(tsMs).toLocaleString(locale, { timeZone: timezone });
 }
 
 function formatCountryLabel(code: string, locale: string): string {
@@ -199,6 +200,7 @@ export function SessionsPage({
   onOpenProfile: (profileId: string) => void;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const { locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const isApp = normalizedType === 'app';
@@ -273,7 +275,7 @@ export function SessionsPage({
       .querySessions(
         clientId,
         {
-          range: buildDateRange(range),
+          range: buildDateRange(range, timezone),
           search: debouncedSearch || undefined,
           bounce: bounceFilter === 'all' ? undefined : bounceFilter === 'yes',
           channel: channelFilter || undefined,
@@ -306,6 +308,7 @@ export function SessionsPage({
     };
   }, [
     clientId,
+    timezone,
     range,
     debouncedSearch,
     bounceFilter,
@@ -334,7 +337,7 @@ export function SessionsPage({
           range: {
             start_ms: Math.max(0, selected.started_at_ms - padMs),
             end_ms: Math.max(selected.ended_at_ms, selected.started_at_ms) + padMs,
-            timezone: 'UTC',
+            timezone,
           },
           filters: [
             {
@@ -361,7 +364,7 @@ export function SessionsPage({
       cancelled = true;
       ctrl.abort();
     };
-  }, [clientId, selected]);
+  }, [timezone, clientId, selected]);
 
   const activeFilterCount = useMemo(() => {
     let n = 0;
@@ -598,9 +601,9 @@ export function SessionsPage({
                         {visibleCols.started && (
                           <td
                             className="whitespace-nowrap px-3.5 py-2.5 text-muted-foreground"
-                            title={new Date(s.started_at_ms).toISOString()}
+                            title={new Date(s.started_at_ms).toLocaleString(locale, { timeZone: timezone, timeZoneName: 'short' })}
                           >
-                            {formatRelativeTime(s.started_at_ms, locale)}
+                            {formatRelativeTime(s.started_at_ms, locale, timezone)}
                           </td>
                         )}
                         {visibleCols.sessionId && (
@@ -778,7 +781,7 @@ export function SessionsPage({
                       {isAnonymousProfile(selected) ? t('sessions.anonymous') : selected.profile_id}
                     </div>
                     <div className="font-mono text-[10px] text-muted-foreground">
-                      {new Date(selected.started_at_ms).toLocaleString(locale)}
+                      {new Date(selected.started_at_ms).toLocaleString(locale, { timeZone: timezone })}
                     </div>
                   </div>
                 </div>
@@ -859,7 +862,7 @@ export function SessionsPage({
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-mono font-semibold text-foreground">{ev.name}</span>
                           <span className="font-mono text-[10px] text-muted-foreground">
-                            {new Date(ev.created_at_ms).toISOString().slice(11, 19)}
+                            {projectTime(ev.created_at_ms, timezone)}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">

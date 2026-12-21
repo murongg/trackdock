@@ -17,7 +17,8 @@ pub use ua::{
     parse_user_agent_with_hints, ParsedUserAgent,
 };
 pub use webhook::{
-    hash_secret, parse_polar_webhook, parse_stripe_webhook, verify_hmac_sha256_hex,
-    verify_polar_standard_webhook, verify_polar_standard_webhook_at, verify_secret,
-    verify_stripe_signature, verify_stripe_signature_at,
+    hash_secret, parse_dodo_webhook, parse_polar_webhook, parse_stripe_webhook,
+    verify_hmac_sha256_hex, verify_polar_standard_webhook, verify_polar_standard_webhook_at,
+    verify_secret, verify_standard_webhook, verify_standard_webhook_at, verify_stripe_signature,
+    verify_stripe_signature_at,
 };

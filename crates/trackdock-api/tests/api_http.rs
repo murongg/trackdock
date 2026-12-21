@@ -3856,3 +3856,134 @@ async fn instance_admin_controls_all_orgs_users_and_live_settings() {
         .unwrap();
     assert_eq!(del_user.status(), StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn dodo_payments_webhook_ingests_payment_and_refund_with_attribution() {
+    let (app, cid, _dir) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // 1. Visitor arrives via ChatGPT referral and identifies as synth_dodo_buyer
+    let (st_pv, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "profileId": "synth_dodo_buyer",
+                "deviceId": "dev_dodo_1",
+                "path": "/pricing",
+                "referrer": "https://chatgpt.com/",
+                "timestamp": now - 5_000
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_pv, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    // 2. Dodo Payments sends payment.succeeded ($49.00)
+    let (st_pay, pay_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/webhooks/dodo",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "payment.succeeded",
+            "data": {
+                "payment_id": "pay_dodo_http_1",
+                "total_amount": 4900,
+                "currency": "USD",
+                "customer": { "email": "buyer@example.test" },
+                "metadata": { "profileId": "synth_dodo_buyer", "plan": "pro" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_pay, StatusCode::ACCEPTED);
+    assert_eq!(pay_body["accepted"], 1);
+
+    // 3. Dodo Payments sends partial refund.succeeded (-$10.00) via alias endpoint
+    let (st_ref, ref_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/webhooks/dodopayments",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "refund.succeeded",
+            "data": {
+                "refund_id": "ref_dodo_http_1",
+                "payment_id": "pay_dodo_http_1",
+                "amount": 1000,
+                "currency": "USD",
+                "metadata": { "profileId": "synth_dodo_buyer" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_ref, StatusCode::ACCEPTED);
+    assert_eq!(ref_body["accepted"], 1);
+
+    // 4. Non-revenue Dodo event is ignored cleanly
+    let (st_ign, ign_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/webhooks/dodo",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "payment.failed",
+            "data": { "payment_id": "pay_dodo_fail", "amount": 9900 }
+        })),
+    )
+    .await;
+    assert_eq!(st_ign, StatusCode::OK);
+    assert_eq!(ign_body["ignored"], true);
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // 5. Net revenue ($49 - $10 = $39) is recorded and attributed to AI Search (ChatGPT)
+    let (st_m, metrics) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": "00000000-0000-0000-0000-000000000000",
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000, "timezone": "UTC" },
+            "filters": []
+        })),
+    )
+    .await;
+    assert_eq!(st_m, StatusCode::OK);
+    assert_eq!(metrics["total_revenue"], 39.0);
+    assert_eq!(metrics["revenue_by_currency"]["USD"], 39.0);
+
+    let (st_ev, ev_page) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/events",
+        &cid,
+        "application/json",
+        Some(json!({
+            "project_id": "00000000-0000-0000-0000-000000000000",
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000, "timezone": "UTC" },
+            "event_name": "$revenue",
+            "filters": [],
+            "limit": 10
+        })),
+    )
+    .await;
+    assert_eq!(st_ev, StatusCode::OK);
+    let rev_events = ev_page["events"].as_array().unwrap();
+    assert_eq!(rev_events.len(), 2);
+    assert!(rev_events
+        .iter()
+        .all(|e| e["properties"]["provider"] == "dodo_payments" && e["ai_engine"] == "chatgpt"));
+}

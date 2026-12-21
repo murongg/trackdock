@@ -13,8 +13,9 @@ use trackdock_core::{
     ReplaySessionSummary, SeriesSpec, ShareLinkRecord, TimeBucket, TrackdockError, TrendQuery,
 };
 use trackdock_ingest::{
-    clamp_timestamp_ms, hash_secret, parse_polar_webhook, parse_stripe_webhook,
-    verify_hmac_sha256_hex, verify_polar_standard_webhook, verify_secret, verify_stripe_signature,
+    clamp_timestamp_ms, hash_secret, parse_dodo_webhook, parse_polar_webhook, parse_stripe_webhook,
+    verify_hmac_sha256_hex, verify_polar_standard_webhook, verify_secret, verify_standard_webhook,
+    verify_stripe_signature,
 };
 use trackdock_worker::{
     build_safe_webhook_client, dispatch_alert_channels, validate_outbound_webhook_url,
@@ -1057,6 +1058,62 @@ pub async fn webhook_polar(
         .map_err(|e| TrackdockError::InvalidInput(format!("invalid polar JSON: {e}")))?;
     let now_ms = Utc::now().timestamp_millis();
     if let Some(mut ev) = parse_polar_webhook(client.project_id, &payload, now_ms) {
+        hydrate_webhook_attribution(&state, &mut ev).await;
+        let shard_key = format!("{}:{}", client.project_id, ev.profile_id);
+        ingest.submit(&shard_key, WorkerItem::Event(ev)).await?;
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": 1 }))));
+    }
+    Ok((StatusCode::OK, Json(json!({ "accepted": 0, "ignored": true }))))
+}
+
+pub async fn webhook_dodo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<WebhookQueryParams>,
+    body: Bytes,
+) -> Result<impl IntoResponse, ApiError> {
+    let ingest = state.dispatcher.begin_ingest().await;
+    let secret = std::env::var("TRACKDOCK_DODO_WEBHOOK_SECRET")
+        .ok()
+        .or_else(|| std::env::var("DODO_PAYMENTS_WEBHOOK_SECRET").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let client = if secret.is_some() || !is_auth_enforced(&state).await? {
+        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?
+    } else {
+        // When auth is enforced and no Dodo webhook secret is configured, require a protected
+        // Root client so public browser `td_pub_...` IDs cannot forge `$revenue` webhooks.
+        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Root).await?
+    };
+
+    if let Some(secret) = secret {
+        let verified = if let (Some(wh_id), Some(wh_ts), Some(wh_sig)) = (
+            headers.get("webhook-id").and_then(|v| v.to_str().ok()),
+            headers.get("webhook-timestamp").and_then(|v| v.to_str().ok()),
+            headers.get("webhook-signature").and_then(|v| v.to_str().ok()),
+        ) {
+            verify_standard_webhook(&body, wh_id, wh_ts, wh_sig, &secret)
+        } else if let Some(hex_sig) = headers
+            .get("x-trackdock-signature")
+            .and_then(|v| v.to_str().ok())
+        {
+            verify_hmac_sha256_hex(&body, hex_sig, &secret)
+        } else {
+            false
+        };
+        if !verified {
+            return Err(
+                TrackdockError::Unauthorized("invalid Dodo Payments webhook signature".into())
+                    .into(),
+            );
+        }
+    }
+
+    let payload: Value = serde_json::from_slice(&body)
+        .map_err(|e| TrackdockError::InvalidInput(format!("invalid Dodo Payments JSON: {e}")))?;
+    let now_ms = Utc::now().timestamp_millis();
+    if let Some(mut ev) = parse_dodo_webhook(client.project_id, &payload, now_ms) {
         hydrate_webhook_attribution(&state, &mut ev).await;
         let shard_key = format!("{}:{}", client.project_id, ev.profile_id);
         ingest.submit(&shard_key, WorkerItem::Event(ev)).await?;

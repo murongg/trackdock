@@ -185,9 +185,14 @@ pub fn build_router(state: AppState) -> Router {
         // GEO AI Crawler telemetry
         .route("/v1/ingest/crawlers", post(ingest_crawlers))
         .route("/v1/geo/crawlers/summary", post(query_crawler_summary))
-        // Payment Revenue Webhooks (Stripe / Polar)
+        // Payment Revenue Webhooks (Stripe / Polar / Dodo Payments)
         .route("/v1/webhooks/stripe", post(routes_platform::webhook_stripe))
         .route("/v1/webhooks/polar", post(routes_platform::webhook_polar))
+        .route("/v1/webhooks/dodo", post(routes_platform::webhook_dodo))
+        .route(
+            "/v1/webhooks/dodopayments",
+            post(routes_platform::webhook_dodo),
+        )
         // Custom Dashboards, Charts & Public Share Links
         .route(
             "/v1/dashboards",

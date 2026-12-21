@@ -118,6 +118,43 @@ pub fn verify_stripe_signature_at(
         .any(|candidate| candidate.as_bytes().ct_eq(expected.as_bytes()).into())
 }
 
+/// Verifies a Standard Webhooks signature used by Polar and Dodo Payments
+/// (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64>`) with a ±300s replay window.
+pub fn verify_standard_webhook(
+    payload: &[u8],
+    webhook_id: &str,
+    webhook_timestamp: &str,
+    webhook_signature: &str,
+    secret: &str,
+) -> bool {
+    verify_standard_webhook_at(
+        payload,
+        webhook_id,
+        webhook_timestamp,
+        webhook_signature,
+        secret,
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+pub fn verify_standard_webhook_at(
+    payload: &[u8],
+    webhook_id: &str,
+    webhook_timestamp: &str,
+    webhook_signature: &str,
+    secret: &str,
+    now_secs: i64,
+) -> bool {
+    verify_polar_standard_webhook_at(
+        payload,
+        webhook_id,
+        webhook_timestamp,
+        webhook_signature,
+        secret,
+        now_secs,
+    )
+}
+
 /// Verifies a Standard Webhooks signature used by Polar (`webhook-id`, `webhook-timestamp`,
 /// `webhook-signature: v1,<base64>`) with a ±300 second replay-protection window.
 pub fn verify_polar_standard_webhook(
@@ -501,6 +538,134 @@ pub fn parse_polar_webhook(
     })
 }
 
+/// Maps Dodo Payments webhook payloads (`payment.succeeded` and `refund.succeeded`)
+/// into a canonical `$revenue` event (negative amount on refund) with deterministic idempotency.
+pub fn parse_dodo_webhook(
+    project_id: Uuid,
+    payload: &Value,
+    received_at_ms: i64,
+) -> Option<EnrichedEvent> {
+    let event_type = payload.get("type").and_then(Value::as_str)?;
+    let is_refund = event_type == "refund.succeeded";
+    if !is_refund && event_type != "payment.succeeded" {
+        return None;
+    }
+    let data = payload.get("data")?;
+    let amount_minor = if is_refund {
+        data.get("amount").and_then(Value::as_f64)?
+    } else {
+        data.get("total_amount")
+            .or_else(|| data.get("amount"))
+            .and_then(Value::as_f64)?
+    };
+    if amount_minor <= 0.0 {
+        return None;
+    }
+
+    let currency = data
+        .get("currency")
+        .and_then(Value::as_str)
+        .unwrap_or("USD")
+        .to_ascii_uppercase();
+    let unit = currency_unit(&currency);
+    let revenue = if is_refund {
+        -amount_minor
+    } else {
+        amount_minor
+    } / unit;
+
+    let profile_id = data
+        .pointer("/metadata/profileId")
+        .or_else(|| data.pointer("/metadata/profile_id"))
+        .or_else(|| data.pointer("/customer/metadata/profileId"))
+        .or_else(|| data.pointer("/customer/metadata/profile_id"))
+        .or_else(|| data.pointer("/customer/email"))
+        .or_else(|| data.pointer("/customer/customer_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("dodo_customer")
+        .to_string();
+
+    let payment_id = data
+        .get("payment_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let external_id = if is_refund {
+        data.get("refund_id")
+            .or_else(|| data.get("id"))
+            .or_else(|| data.get("payment_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("dodo_refund_evt")
+    } else {
+        data.get("payment_id")
+            .or_else(|| data.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("dodo_payment_evt")
+    };
+
+    let created_ms = payload
+        .get("timestamp")
+        .or_else(|| data.get("created_at"))
+        .and_then(Value::as_str)
+        .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(received_at_ms);
+
+    let plan = data
+        .pointer("/metadata/plan")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let subscription_id = data
+        .get("subscription_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let country = data
+        .pointer("/billing/country")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    // Namespace refund IDs separately so a refund sharing a payment_id never collides with the charge.
+    let provider_ns = if is_refund { "dodo_refund" } else { "dodo" };
+
+    Some(EnrichedEvent {
+        event_id: deterministic_webhook_event_id(project_id, provider_ns, external_id),
+        project_id,
+        name: "$revenue".to_string(),
+        source: EventSource::Webhook,
+        profile_id: profile_id.clone(),
+        device_id: profile_id,
+        session_id: String::new(),
+        created_at_ms: created_ms,
+        path: "/webhook/dodo".to_string(),
+        origin: "https://api.dodopayments.com".to_string(),
+        referrer: String::new(),
+        channel: "direct".to_string(),
+        ai_engine: String::new(),
+        utm_source: String::new(),
+        utm_medium: String::new(),
+        utm_campaign: String::new(),
+        country,
+        region: String::new(),
+        city: String::new(),
+        asn: String::new(),
+        network_provider: String::new(),
+        device: String::new(),
+        browser: String::new(),
+        os: String::new(),
+        revenue: Some(revenue),
+        currency: Some(currency),
+        properties: json!({
+            "provider": "dodo_payments",
+            "dodo_event_type": event_type,
+            "external_id": external_id,
+            "payment_id": payment_id,
+            "subscription_id": subscription_id,
+            "plan": plan,
+            "refund": is_refund,
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,6 +844,96 @@ mod tests {
         assert_eq!(ev_a.event_id, ev_b.event_id);
         assert_eq!(ev_a.revenue, Some(-15.0));
         assert_eq!(ev_b.revenue, Some(-15.0));
+    }
+
+    #[test]
+    fn maps_dodo_payments_and_refunds_with_standard_webhook_signature() {
+        let raw_key = b"synthetic-dodo-secret-32-bytes!!";
+        let secret = format!("whsec_{}", base64_encode(raw_key));
+        let payload = json!({
+            "business_id": "bus_synth_01",
+            "type": "payment.succeeded",
+            "timestamp": "2026-06-06T12:30:00Z",
+            "data": {
+                "payment_id": "pay_synth_1001",
+                "total_amount": 4900,
+                "currency": "USD",
+                "subscription_id": "sub_synth_42",
+                "billing": { "country": "US" },
+                "customer": {
+                    "customer_id": "cust_synth_1",
+                    "email": "buyer@example.test"
+                },
+                "metadata": {
+                    "profileId": "synth_dodo_user",
+                    "plan": "pro"
+                }
+            }
+        });
+        let raw = serde_json::to_vec(&payload).unwrap();
+        let mut mac = HmacSha256::new_from_slice(raw_key).unwrap();
+        mac.update(b"msg_dodo_01.1766200000.");
+        mac.update(&raw);
+        let sig = format!("v1,{}", base64_encode(&mac.finalize().into_bytes()));
+        assert!(verify_standard_webhook_at(
+            &raw,
+            "msg_dodo_01",
+            "1766200000",
+            &sig,
+            &secret,
+            1_766_200_020,
+        ));
+        assert!(!verify_standard_webhook_at(
+            &raw,
+            "msg_dodo_01",
+            "1766200000",
+            &sig,
+            &secret,
+            1_766_200_900,
+        ));
+
+        let pid = Uuid::now_v7();
+        let ev1 = parse_dodo_webhook(pid, &payload, 1_766_200_000_000).expect("payment mapped");
+        let ev2 = parse_dodo_webhook(pid, &payload, 1_766_200_000_000).expect("idempotent");
+        assert_eq!(ev1.event_id, ev2.event_id);
+        assert_eq!(ev1.revenue, Some(49.0));
+        assert_eq!(ev1.currency.as_deref(), Some("USD"));
+        assert_eq!(ev1.profile_id, "synth_dodo_user");
+        assert_eq!(ev1.country, "US");
+        assert_eq!(ev1.properties["provider"], "dodo_payments");
+        assert_eq!(ev1.properties["plan"], "pro");
+        assert_eq!(ev1.properties["refund"], false);
+
+        let refund_payload = json!({
+            "type": "refund.succeeded",
+            "timestamp": "2026-06-06T12:35:00Z",
+            "data": {
+                "refund_id": "ref_synth_1001",
+                "payment_id": "pay_synth_1001",
+                "amount": 1500,
+                "currency": "USD",
+                "customer": { "email": "buyer@example.test" },
+                "metadata": { "profileId": "synth_dodo_user" }
+            }
+        });
+        let ref_ev =
+            parse_dodo_webhook(pid, &refund_payload, 1_766_200_500_000).expect("refund mapped");
+        assert_eq!(ref_ev.revenue, Some(-15.0));
+        assert_eq!(ref_ev.properties["refund"], true);
+        assert_ne!(ev1.event_id, ref_ev.event_id);
+
+        let jpy_payload = json!({
+            "type": "payment.succeeded",
+            "data": { "payment_id": "pay_jpy_1", "amount": 500, "currency": "JPY" }
+        });
+        let jpy_ev = parse_dodo_webhook(pid, &jpy_payload, 1).expect("jpy mapped");
+        assert_eq!(jpy_ev.revenue, Some(500.0));
+
+        let failed = json!({
+            "type": "payment.failed",
+            "data": { "payment_id": "pay_fail", "amount": 1000 }
+        });
+        assert!(parse_dodo_webhook(pid, &failed, 1).is_none());
     }
 }
 

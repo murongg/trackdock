@@ -573,6 +573,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
 
   const stripeWebhookUrl = `${origin}/v1/webhooks/stripe?cid=${activeClientId}`;
   const polarWebhookUrl = `${origin}/v1/webhooks/polar?cid=${activeClientId}`;
+  const dodoWebhookUrl = `${origin}/v1/webhooks/dodo?cid=${activeClientId}`;
 
   return (
     <div className="space-y-5">
@@ -1005,6 +1006,13 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                   <div className="font-mono text-[11px] text-muted-foreground">{polarWebhookUrl}</div>
                 </div>
                 <CopyButton value={polarWebhookUrl} />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
+                <div>
+                  <div className="font-semibold">{t('settings.webhooks.dodo')}</div>
+                  <div className="font-mono text-[11px] text-muted-foreground">{dodoWebhookUrl}</div>
+                </div>
+                <CopyButton value={dodoWebhookUrl} />
               </div>
             </CardContent>
           </Card>

@@ -64,6 +64,7 @@ Options:
   --domain <host>    Public domain (enables TRACKDOCK_TRUST_PROXY & HTTPS reverse proxy)
   --proxy <mode>     Reverse proxy mode: caddy (auto HTTPS), nginx, caddy-host, or none
   --email <addr>     Optional ACME email for Caddy Let's Encrypt certificates
+  --no-geoip         Skip automatic offline GeoIP City & ASN database download
   --image <ref>      Docker image ref passed to trackdock.sh
   --dry-run          Preview actions without executing
   -y, --yes          Skip confirmation prompts

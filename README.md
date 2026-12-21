@@ -270,7 +270,7 @@ Both packages expose `appLaunch`, `screenView`, `track`, `identify`, `alias`, `i
 
 ## Docker Deployment & Progressive Upgrades (`L0 → L1 → L2 → L3 → L4`)
 
-Install in one line (downloads `deploy/trackdock.sh` + compose files into `./trackdock/deploy/`, generates random secrets, and starts Trackdock):
+Install in one line (downloads `deploy/trackdock.sh` + compose files into `./trackdock/deploy/`, generates random secrets, fetches offline GeoIP City & ASN `.mmdb` databases automatically with graceful offline fallback, and starts Trackdock — pass `--no-geoip` to skip):
 
 ```bash
 # One-line install (default L0 SQLite; pass l1/l2/l3/l4 for higher tiers)
@@ -286,7 +286,7 @@ curl -fsSL https://trackdock.dev/install.sh | bash -s -- l1 --port 3100 --domain
 curl -fsSL https://trackdock.dev/install.sh | bash -s -- --download-only
 ```
 
-Then use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to configure/switch reverse proxies (`caddy`, `nginx`, `caddy-host`, `none`), upgrade between tiers with automatic backup + metadata/event migration, or update Trackdock in-place:
+Then use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to configure/switch reverse proxies (`caddy`, `nginx`, `caddy-host`, `none`), refresh offline GeoIP/ASN databases (`geoip`), upgrade between tiers with automatic backup + metadata/event migration, or update Trackdock in-place:
 
 ```bash
 cd trackdock
@@ -295,6 +295,9 @@ cd trackdock
 ./deploy/trackdock.sh proxy caddy --domain analytics.example.com --email ops@example.com
 ./deploy/trackdock.sh proxy nginx --domain analytics.example.com --port 3100
 ./deploy/trackdock.sh proxy caddy-host --domain analytics.example.com --port 3100
+
+# Refresh offline GeoIP City & ASN databases anytime (auto-run during fresh install)
+./deploy/trackdock.sh geoip
 
 # 1. Preview an upgrade plan safely without making changes
 ./deploy/trackdock.sh upgrade l1 --dry-run

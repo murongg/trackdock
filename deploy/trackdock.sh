@@ -51,7 +51,8 @@ Usage:
 
 Commands:
   install [tier]   Deploy Trackdock at the requested tier (default: l0).
-                   Creates deploy/.env with random secrets on first run.
+                   Creates deploy/.env with random secrets on first run and downloads offline
+                   GeoIP City & ASN (.mmdb) databases automatically (pass --no-geoip to skip).
                    Pass --domain <host> [--proxy caddy|nginx|caddy-host] to configure HTTPS proxy.
   proxy <mode>     Configure reverse proxy & HTTPS for an existing or fresh deployment:
                      caddy       Run bundled Caddy container on ports 80/443 (auto HTTPS).
@@ -78,6 +79,7 @@ Options:
   --domain <host>  Public domain (e.g. analytics.example.com); enables TRACKDOCK_TRUST_PROXY & PUBLIC_URL
   --proxy <mode>   Reverse proxy mode: caddy (bundled container), nginx (host config), caddy-host, or none
   --email <addr>   Optional ACME email for Caddy Let's Encrypt certificates
+  --no-geoip       Skip automatic offline GeoIP City & ASN database download during install
   --days <N>       Historical days to backfill during migrate-store (default: 3650)
   --dry-run        Print the exact upgrade/migration steps without executing them
   -y, --yes        Skip interactive confirmation prompts
@@ -499,6 +501,9 @@ cmd_install() {
   local domain=""
   local proxy_mode=""
   local acme_email=""
+  local enable_geoip="true"
+  local city_url="${TRACKDOCK_GEOIP_CITY_URL:-https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-City.mmdb}"
+  local asn_url="${TRACKDOCK_GEOIP_ASN_URL:-https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb}"
 
   if [[ $# -gt 0 && "$1" != --* && "$1" != -* ]]; then
     tier="$1"
@@ -508,14 +513,17 @@ cmd_install() {
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --build)  do_build="true"; shift ;;
-      --image)  custom_image="${2:?--image requires a value}"; shift 2 ;;
-      --port)   custom_port="${2:?--port requires a value}"; shift 2 ;;
-      --domain) domain="${2:?--domain requires a hostname}"; shift 2 ;;
-      --proxy)  proxy_mode="${2:?--proxy requires caddy, nginx, caddy-host, or none}"; shift 2 ;;
-      --email)  acme_email="${2:?--email requires an address}"; shift 2 ;;
-      -y|--yes) shift ;;
-      -h|--help) usage; exit 0 ;;
+      --build)          do_build="true"; shift ;;
+      --image)          custom_image="${2:?--image requires a value}"; shift 2 ;;
+      --port)           custom_port="${2:?--port requires a value}"; shift 2 ;;
+      --domain)         domain="${2:?--domain requires a hostname}"; shift 2 ;;
+      --proxy)          proxy_mode="${2:?--proxy requires caddy, nginx, caddy-host, or none}"; shift 2 ;;
+      --email)          acme_email="${2:?--email requires an address}"; shift 2 ;;
+      --no-geoip)       enable_geoip="false"; shift ;;
+      --geoip-city-url) city_url="${2:?--geoip-city-url requires a URL}"; shift 2 ;;
+      --geoip-asn-url)  asn_url="${2:?--geoip-asn-url requires a URL}"; shift 2 ;;
+      -y|--yes)         shift ;;
+      -h|--help)        usage; exit 0 ;;
       *) die "Unknown option for install: $1" ;;
     esac
   done
@@ -530,6 +538,11 @@ cmd_install() {
 
   if [[ -n "$proxy_mode" ]]; then
     configure_proxy "$proxy_mode" "$domain" "$acme_email"
+  fi
+
+  if [[ "$enable_geoip" == "true" ]]; then
+    # Best-effort during install so offline/air-gapped hosts still boot cleanly.
+    setup_geoip_databases "$city_url" "$asn_url" "false" "true"
   fi
 
   info "Deploying Trackdock ${C_BOLD}$(tier_desc "$tier")${C_RESET}..."
@@ -797,6 +810,68 @@ cmd_backup() {
   perform_backup "$tier" "manual"
 }
 
+setup_geoip_databases() {
+  local city_url="$1"
+  local asn_url="$2"
+  local force="${3:-false}"
+  local best_effort="${4:-false}"
+  local city_file="${GEOIP_DIR}/GeoLite2-City.mmdb"
+  local asn_file="${GEOIP_DIR}/GeoLite2-ASN.mmdb"
+
+  mkdir -p "$GEOIP_DIR"
+
+  if ! command -v curl >/dev/null 2>&1; then
+    if [[ "$best_effort" == "true" ]]; then
+      warn "curl not found; skipping automatic GeoIP & ASN database download (run './deploy/trackdock.sh geoip' later)."
+      return 0
+    fi
+    die "curl is required to download GeoIP databases."
+  fi
+
+  local failed="false"
+  if [[ "$force" == "true" || ! -s "$city_file" ]]; then
+    info "Downloading GeoLite2-City.mmdb into ${GEOIP_DIR}..."
+    if curl -fsSL --connect-timeout 15 --max-time 120 "$city_url" -o "${city_file}.tmp" && [[ -s "${city_file}.tmp" ]]; then
+      mv "${city_file}.tmp" "$city_file"
+    else
+      rm -f "${city_file}.tmp"
+      failed="true"
+      if [[ "$best_effort" == "true" ]]; then
+        warn "Failed to download GeoLite2-City.mmdb; continuing without city GeoIP (run './deploy/trackdock.sh geoip' later)."
+      else
+        die "Failed to download GeoLite2-City.mmdb from ${city_url}"
+      fi
+    fi
+  fi
+
+  if [[ "$force" == "true" || ! -s "$asn_file" ]]; then
+    info "Downloading GeoLite2-ASN.mmdb into ${GEOIP_DIR}..."
+    if curl -fsSL --connect-timeout 15 --max-time 120 "$asn_url" -o "${asn_file}.tmp" && [[ -s "${asn_file}.tmp" ]]; then
+      mv "${asn_file}.tmp" "$asn_file"
+    else
+      rm -f "${asn_file}.tmp"
+      failed="true"
+      if [[ "$best_effort" == "true" ]]; then
+        warn "Failed to download GeoLite2-ASN.mmdb; continuing without ASN lookup (run './deploy/trackdock.sh geoip' later)."
+      else
+        die "Failed to download GeoLite2-ASN.mmdb from ${asn_url}"
+      fi
+    fi
+  fi
+
+  # Only persist env paths for databases that actually exist so Trackdock never logs missing-file warnings.
+  if [[ -s "$city_file" ]]; then
+    env_set TRACKDOCK_GEOIP_DB "/geoip/GeoLite2-City.mmdb"
+  fi
+  if [[ -s "$asn_file" ]]; then
+    env_set TRACKDOCK_ASN_DB "/geoip/GeoLite2-ASN.mmdb"
+  fi
+
+  if [[ "$failed" == "false" ]]; then
+    ok "GeoIP City & ASN databases are ready in ${GEOIP_DIR}"
+  fi
+}
+
 cmd_geoip() {
   local city_url="${TRACKDOCK_GEOIP_CITY_URL:-https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-City.mmdb}"
   local asn_url="${TRACKDOCK_GEOIP_ASN_URL:-https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-ASN.mmdb}"
@@ -819,18 +894,7 @@ cmd_geoip() {
     return 0
   fi
 
-  command -v curl >/dev/null 2>&1 || die "curl is required to download GeoIP databases."
-  info "Downloading GeoLite2-City.mmdb into ${GEOIP_DIR}..."
-  curl -fsSL "$city_url" -o "${GEOIP_DIR}/GeoLite2-City.mmdb.tmp"
-  mv "${GEOIP_DIR}/GeoLite2-City.mmdb.tmp" "${GEOIP_DIR}/GeoLite2-City.mmdb"
-
-  info "Downloading GeoLite2-ASN.mmdb into ${GEOIP_DIR}..."
-  curl -fsSL "$asn_url" -o "${GEOIP_DIR}/GeoLite2-ASN.mmdb.tmp"
-  mv "${GEOIP_DIR}/GeoLite2-ASN.mmdb.tmp" "${GEOIP_DIR}/GeoLite2-ASN.mmdb"
-
-  env_set TRACKDOCK_GEOIP_DB "/geoip/GeoLite2-City.mmdb"
-  env_set TRACKDOCK_ASN_DB "/geoip/GeoLite2-ASN.mmdb"
-  ok "Saved GeoIP City & ASN databases and updated ${ENV_FILE}"
+  setup_geoip_databases "$city_url" "$asn_url" "true" "false"
 
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     local tier

@@ -1,6 +1,8 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use axum::http::{header, HeaderMap};
+use moka::future::Cache;
 use trackdock_core::{
     ClientMode, ClientRecord, MetadataStore, OrgRole, TrackdockError, TrackdockResult,
 };
@@ -8,6 +10,53 @@ use trackdock_ingest::{verify_hmac_sha256_hex, verify_secret};
 use uuid::Uuid;
 
 use crate::{ApiError, AppState};
+
+fn secret_verify_cache() -> &'static Cache<[u8; 32], ()> {
+    static CACHE: OnceLock<Cache<[u8; 32], ()>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Cache::builder()
+            .max_capacity(4_096)
+            .time_to_live(Duration::from_secs(300))
+            .build()
+    })
+}
+
+fn secret_cache_key(plain: &str, stored: &str) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"trackdock:secret-verify-cache:v1:");
+    hasher.update(stored.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(plain.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// Async, cached secret verification for hot-path API client, MCP, and crawler secrets.
+/// - Offloads CPU-intensive migrated `openpanel_scrypt:` hashes to `spawn_blocking`.
+/// - Caches only positive matches keyed by BLAKE3(stored || 0 || plain) so brute-force
+///   probes cannot evict valid entries and rotated hashes invalidate immediately.
+pub async fn verify_secret_cached(plain: &str, stored: &str) -> bool {
+    if stored.is_empty() || plain.is_empty() {
+        return false;
+    }
+    let key = secret_cache_key(plain, stored);
+    let cache = secret_verify_cache();
+    if cache.get(&key).await.is_some() {
+        return true;
+    }
+    let ok = if stored.starts_with("openpanel_scrypt:") {
+        let plain = plain.to_owned();
+        let stored = stored.to_owned();
+        tokio::task::spawn_blocking(move || verify_secret(&plain, &stored))
+            .await
+            .unwrap_or(false)
+    } else {
+        verify_secret(plain, stored)
+    };
+    if ok {
+        cache.insert(key, ()).await;
+    }
+    ok
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessScope {
@@ -187,7 +236,7 @@ pub async fn resolve_client_with_role(
             .and_then(|v| v.to_str().ok());
 
         match provided_secret {
-            Some(sec) if verify_secret(sec, &client.secret_hash) => return Ok(client),
+            Some(sec) if verify_secret_cached(sec, &client.secret_hash).await => return Ok(client),
             _ => {
                 return Err(TrackdockError::Unauthorized(
                     "missing or invalid trackdock-client-secret for protected client".into(),
@@ -406,4 +455,23 @@ fn versioned_password_storage() {
         "synthetic_password",
         &trackdock_ingest::hash_secret("synthetic_password")
     ));
+}
+
+#[tokio::test]
+async fn verify_secret_cached_handles_blake3_scrypt_and_rotation() {
+    let blake3_hash = trackdock_ingest::hash_secret("td_sec_synthetic_cache_1");
+    assert!(verify_secret_cached("td_sec_synthetic_cache_1", &blake3_hash).await);
+    // Second call hits Moka cache cleanly.
+    assert!(verify_secret_cached("td_sec_synthetic_cache_1", &blake3_hash).await);
+    // Invalid secret is rejected and never cached.
+    assert!(!verify_secret_cached("td_sec_wrong", &blake3_hash).await);
+    // Rotated hash invalidates immediately because stored hash is part of the cache key.
+    let rotated = trackdock_ingest::hash_secret("td_sec_synthetic_cache_2");
+    assert!(!verify_secret_cached("td_sec_synthetic_cache_1", &rotated).await);
+
+    // Migrated OpenPanel scrypt hash offloads to spawn_blocking and caches positive match.
+    let scrypt_hash = "openpanel_scrypt:0123456789abcdef0123456789abcdef.0ec025b84ba378f8f5c6e9fe8d6acdd000f81f6da6847f1eb9a2a0deb34e3133";
+    assert!(verify_secret_cached("sec_bench_root_1234567890", scrypt_hash).await);
+    assert!(verify_secret_cached("sec_bench_root_1234567890", scrypt_hash).await);
+    assert!(!verify_secret_cached("wrong_scrypt_secret", scrypt_hash).await);
 }

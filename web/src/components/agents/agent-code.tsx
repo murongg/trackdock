@@ -6,7 +6,7 @@ import {
   useEffect,
   useState,
 } from "react";
-import { createHighlighter, type Highlighter } from "shiki";
+import type { HighlighterCore } from "shiki/core";
 import { cn } from "@/lib/utils";
 
 export type AgentCodeLanguage =
@@ -47,7 +47,7 @@ export interface AgentCodeLineProps {
 
 const LIGHT_THEME = "github-light-high-contrast";
 const DARK_THEME = "github-dark-high-contrast";
-let agentCodeHighlighter: Promise<Highlighter> | null = null;
+let agentCodeHighlighter: Promise<HighlighterCore> | null = null;
 
 // Streamed code changes on every chunk, and each version is a new key, so the
 // cache keeps only the most recently used entries.
@@ -75,23 +75,39 @@ function storeTokens(key: string, lines: AgentCodeTokenLines) {
 
 function getAgentCodeHighlighter() {
   if (!agentCodeHighlighter) {
-    agentCodeHighlighter = createHighlighter({
-      themes: [LIGHT_THEME, DARK_THEME],
-      langs: [
-        "bash",
-        "dart",
-        "diff",
-        "go",
-        "html",
-        "json",
-        "kotlin",
-        "python",
-        "rust",
-        "swift",
-        "tsx",
-        "typescript",
-      ],
-    });
+    // Use shiki/core with the pure-JS regex engine and only the grammars/themes we render,
+    // avoiding the 200+ unused grammars and 212 kB WASM binary from the full shiki bundle.
+    agentCodeHighlighter = Promise.all([
+      import("shiki/core"),
+      import("shiki/engine/javascript"),
+      import("shiki/dist/themes/github-light-high-contrast.mjs"),
+      import("shiki/dist/themes/github-dark-high-contrast.mjs"),
+      import("shiki/dist/langs/bash.mjs"),
+      import("shiki/dist/langs/dart.mjs"),
+      import("shiki/dist/langs/diff.mjs"),
+      import("shiki/dist/langs/go.mjs"),
+      import("shiki/dist/langs/html.mjs"),
+      import("shiki/dist/langs/json.mjs"),
+      import("shiki/dist/langs/kotlin.mjs"),
+      import("shiki/dist/langs/python.mjs"),
+      import("shiki/dist/langs/rust.mjs"),
+      import("shiki/dist/langs/swift.mjs"),
+      import("shiki/dist/langs/tsx.mjs"),
+      import("shiki/dist/langs/typescript.mjs"),
+    ]).then(
+      ([
+        { createHighlighterCore },
+        { createJavaScriptRegexEngine },
+        lightTheme,
+        darkTheme,
+        ...langs
+      ]) =>
+        createHighlighterCore({
+          themes: [lightTheme.default, darkTheme.default],
+          langs: langs.map((m) => m.default),
+          engine: createJavaScriptRegexEngine(),
+        }),
+    );
     // A failed load is not kept, so the next block tries again.
     agentCodeHighlighter.catch(() => {
       agentCodeHighlighter = null;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   ArrowRight,
@@ -67,7 +68,6 @@ import {
   type BreakdownRowDto,
   type FilterRuleDto,
   type LiveStatsDto,
-  type MetricsResultDto,
   type ProjectType,
   type TimeRangeKey,
   type TrendResultDto,
@@ -155,6 +155,14 @@ function MiniSplitGauge({ bounceRate }: { bounceRate: number }) {
   );
 }
 
+const EMPTY_LIVE_STATS: LiveStatsDto = {
+  online_visitors: 0,
+  ai_online_visitors: 0,
+  active_sessions: 0,
+  per_minute: Array(30).fill(0),
+};
+const EMPTY_ROWS: BreakdownRowDto[] = [];
+
 export function OverviewPage({
   clientId,
   projectDomain,
@@ -188,26 +196,6 @@ export function OverviewPage({
   const [techSearch, setTechSearch] = useState('');
   const [shareUrl, setShareUrl] = useState('');
 
-  const [live, setLive] = useState<LiveStatsDto>({
-    online_visitors: 0,
-    ai_online_visitors: 0,
-    active_sessions: 0,
-    per_minute: Array(30).fill(0),
-  });
-  const [metrics, setMetrics] = useState<MetricsResultDto | null>(null);
-  const [trends, setTrends] = useState<TrendResultDto | null>(null);
-  const [prevTrends, setPrevTrends] = useState<TrendResultDto | null>(null);
-  const [sourceViews, setSourceViews] = useState<BreakdownRowDto[]>([]);
-  const [sourceSessions, setSourceSessions] = useState<BreakdownRowDto[]>([]);
-  const [pageViews, setPageViews] = useState<BreakdownRowDto[]>([]);
-  const [pageUsers, setPageUsers] = useState<BreakdownRowDto[]>([]);
-  const [geos, setGeos] = useState<BreakdownRowDto[]>([]);
-  const [techViews, setTechViews] = useState<BreakdownRowDto[]>([]);
-  const [techSessions, setTechSessions] = useState<BreakdownRowDto[]>([]);
-  const [channels, setChannels] = useState<BreakdownRowDto[]>([]);
-  const [businessEvents, setBusinessEvents] = useState<BreakdownRowDto[]>([]);
-  const [loading, setLoading] = useState(false);
-
   useEffect(() => {
     setIntervalMode(range === '24h' ? 'hour' : 'day');
   }, [range]);
@@ -231,6 +219,10 @@ export function OverviewPage({
     () => toBackendFilterRules(filters),
     [filters],
   );
+  const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
+  // Pin a single date window per (range, refreshTick) so all independent widgets query the
+  // exact same time span and reuse backend query cache entries across tab switches.
+  const dateRange = useMemo(() => buildDateRange(range), [range, refreshTick]);
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -249,71 +241,60 @@ export function OverviewPage({
     );
   };
 
-  const loadOverview = useCallback(async (signal: AbortSignal) => {
-    if (!clientId) return;
-    setLoading(true);
-    try {
-      const dateRange = buildDateRange(range);
-      const sourceDimKey =
-        sourceTab === 'refs' || sourceTab === 'urls'
-          ? 'referrer'
-          : sourceTab === 'ai_engines'
-            ? 'ai_engine'
-            : sourceTab === 'types'
-              ? 'channel'
-              : sourceTab === 'utm_term'
-                ? 'props.utm_term'
-                : sourceTab === 'utm_content'
-                  ? 'props.utm_content'
-                  : sourceTab;
-      const sourceField = toFieldRef(sourceDimKey);
-      const sourceFilters =
-        sourceTab === 'ai_engines'
-          ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
-          : filterRules;
-      const geoIsNetwork =
-        projectType !== 'backend' && (geoTab === 'network_provider' || geoTab === 'asn');
-      const geoDim =
-        geoTab === 'countries'
-          ? 'country'
-          : geoTab === 'regions'
-            ? 'region'
-            : geoTab === 'cities'
-              ? 'city'
-              : geoIsNetwork
-                ? geoTab
-                : 'country';
-      const geoFilters = geoIsNetwork
-        ? [...filterRules, { field: { kind: 'column' as const, name: geoDim }, op: 'is_set' }]
-        : filterRules;
-      const techDimKey =
-        techTab === 'devices'
-          ? 'device'
-          : techTab === 'os'
-            ? 'os'
-            : techTab === 'browser_version'
-              ? 'props.browser_version'
-              : techTab === 'os_version'
-                ? 'props.os_version'
-                : techTab === 'brands'
-                  ? 'props.device_brand'
-                  : techTab === 'models'
-                    ? 'props.device_model'
-                    : projectType === 'app'
-                      ? 'props.app_version'
-                      : 'browser';
-      const techDimField = toFieldRef(techDimKey);
+  // Preserve previous widget data during same-project tab/filter changes to prevent flicker,
+  // while clearing immediately when switching to a different project (`clientId`).
+  const keepSameProjectData = <T,>(
+    prev: T | undefined,
+    prevQuery: { queryKey: readonly unknown[] } | undefined,
+  ): T | undefined => (prevQuery?.queryKey[1] === clientId ? prev : undefined);
 
-      const metricsRes = await trackdockApi.queryMetrics(
-        clientId,
-        dateRange,
-        filterRules,
-        true,
-        signal,
-      );
-      if (signal.aborted) return;
+  const liveQuery = useQuery({
+    queryKey: ['overview-live', clientId, refreshTick] as const,
+    enabled: Boolean(clientId),
+    refetchInterval: 15_000,
+    placeholderData: keepSameProjectData,
+    queryFn: () => trackdockApi.liveStats(clientId),
+  });
 
-      const revenueUnits = Object.keys(metricsRes.revenue_by_currency ?? {});
+  const metricsQuery = useQuery({
+    queryKey: ['overview-metrics', clientId, range, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId),
+    placeholderData: keepSameProjectData,
+    queryFn: ({ signal }) =>
+      trackdockApi.queryMetrics(clientId, dateRange, filterRules, true, signal),
+  });
+
+  useEffect(() => {
+    if (!metricsQuery.error) return;
+    toast.error(
+      metricsQuery.error instanceof Error
+        ? metricsQuery.error.message
+        : 'Failed to load overview metrics',
+    );
+  }, [metricsQuery.error]);
+
+  const metrics = metricsQuery.data ?? null;
+  const revenueUnits = useMemo(
+    () => Object.keys(metrics?.revenue_by_currency ?? {}).sort(),
+    [metrics],
+  );
+  const revenueUnitsKey = revenueUnits.join(',');
+
+  const trendsQuery = useQuery({
+    queryKey: [
+      'overview-trends',
+      clientId,
+      range,
+      interval,
+      comparePeriod,
+      projectType,
+      filterKey,
+      revenueUnitsKey,
+      refreshTick,
+    ] as const,
+    enabled: Boolean(clientId) && metricsQuery.isFetched,
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }): Promise<{ trends: TrendResultDto; prevTrends: TrendResultDto | null }> => {
       const revenueFilters =
         revenueUnits.length === 1 && revenueUnits[0] !== 'XXX'
           ? [
@@ -384,169 +365,238 @@ export function OverviewPage({
         timezone: dateRange.timezone,
       };
 
-      const [
-        liveRes,
-        trendsRes,
-        prevTrendsRes,
-        sourceViewsRes,
-        sourceSessRes,
-        pageViewsRes,
-        pageUsersRes,
-        geoRes,
-        techViewsRes,
-        techSessRes,
-        channelRes,
-        eventsRes,
-      ] = await Promise.all([
-        trackdockApi.liveStats(clientId),
-        trackdockApi.queryTrends(clientId, {
-          range: dateRange,
-          bucket: interval,
-          series: seriesReq,
-        }, signal),
+      const [trendsRes, prevTrendsRes] = await Promise.all([
+        trackdockApi.queryTrends(
+          clientId,
+          { range: dateRange, bucket: interval, series: seriesReq },
+          signal,
+        ),
         comparePeriod
-          ? trackdockApi.queryTrends(clientId, {
-              range: prevDateRange,
-              bucket: interval,
-              series: seriesReq,
-            }, signal)
+          ? trackdockApi.queryTrends(
+              clientId,
+              { range: prevDateRange, bucket: interval, series: seriesReq },
+              signal,
+            )
           : Promise.resolve(null),
-        trackdockApi.queryBreakdown(clientId, {
-          range: dateRange,
-          dimension: sourceField,
-          agg: 'count',
-          filters: sourceFilters,
-          limit: 30,
-        }),
-        trackdockApi.queryBreakdown(clientId, {
-          range: dateRange,
-          dimension: sourceField,
-          agg: 'unique_sessions',
-          filters: sourceFilters,
-          limit: 30,
-        }),
+      ]);
+      return { trends: trendsRes, prevTrends: prevTrendsRes };
+    },
+  });
+
+  // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
+  // card (1-2 requests) instead of all 12 overview endpoints.
+  const sourcesQuery = useQuery({
+    queryKey: ['overview-sources', clientId, range, sourceTab, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId),
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }) => {
+      const sourceDimKey =
+        sourceTab === 'refs' || sourceTab === 'urls'
+          ? 'referrer'
+          : sourceTab === 'ai_engines'
+            ? 'ai_engine'
+            : sourceTab === 'types'
+              ? 'channel'
+              : sourceTab === 'utm_term'
+                ? 'props.utm_term'
+                : sourceTab === 'utm_content'
+                  ? 'props.utm_content'
+                  : sourceTab;
+      const sourceField = toFieldRef(sourceDimKey);
+      const sourceFilters =
+        sourceTab === 'ai_engines'
+          ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
+          : filterRules;
+      const [viewsRes, sessRes] = await Promise.all([
+        trackdockApi.queryBreakdown(
+          clientId,
+          { range: dateRange, dimension: sourceField, agg: 'count', filters: sourceFilters, limit: 30 },
+          signal,
+        ),
+        trackdockApi.queryBreakdown(
+          clientId,
+          { range: dateRange, dimension: sourceField, agg: 'unique_sessions', filters: sourceFilters, limit: 30 },
+          signal,
+        ),
+      ]);
+      return { views: viewsRes.rows, sessions: sessRes.rows };
+    },
+  });
+
+  const pagesQuery = useQuery({
+    queryKey: ['overview-pages', clientId, range, pageTab, projectType, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId),
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }) => {
+      const [viewsRes, usersRes] = await Promise.all([
         pageTab === 'top' || projectType === 'backend'
-          ? trackdockApi.queryBreakdown(clientId, {
-              range: dateRange,
-              event_name: projectType === 'backend' ? null : 'screen_view',
-              dimension: { kind: 'column', name: 'path' },
-              agg: 'count',
-              filters: filterRules,
-              limit: 20,
-            })
+          ? trackdockApi.queryBreakdown(
+              clientId,
+              {
+                range: dateRange,
+                event_name: projectType === 'backend' ? null : 'screen_view',
+                dimension: { kind: 'column', name: 'path' },
+                agg: 'count',
+                filters: filterRules,
+                limit: 20,
+              },
+              signal,
+            )
           : trackdockApi.querySessionBreakdown(
               clientId,
               dateRange,
               pageTab === 'entry' ? 'entry_path' : 'exit_path',
               20,
+              signal,
             ),
         pageTab === 'top' || projectType === 'backend'
-          ? trackdockApi.queryBreakdown(clientId, {
-              range: dateRange,
-              event_name: projectType === 'backend' ? null : 'screen_view',
-              dimension: { kind: 'column', name: 'path' },
-              agg: projectType === 'backend' ? 'unique_users' : 'unique_sessions',
-              filters: filterRules,
-              limit: 20,
-            })
-          : Promise.resolve({ rows: [] as BreakdownRowDto[] }),
-        trackdockApi.queryBreakdown(clientId, {
+          ? trackdockApi.queryBreakdown(
+              clientId,
+              {
+                range: dateRange,
+                event_name: projectType === 'backend' ? null : 'screen_view',
+                dimension: { kind: 'column', name: 'path' },
+                agg: projectType === 'backend' ? 'unique_users' : 'unique_sessions',
+                filters: filterRules,
+                limit: 20,
+              },
+              signal,
+            )
+          : Promise.resolve({ rows: EMPTY_ROWS }),
+      ]);
+      return { views: viewsRes.rows, users: usersRes.rows };
+    },
+  });
+
+  const geoQuery = useQuery({
+    queryKey: ['overview-geo', clientId, range, geoTab, projectType, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId),
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }) => {
+      const geoIsNetwork =
+        projectType !== 'backend' && (geoTab === 'network_provider' || geoTab === 'asn');
+      const geoDim =
+        geoTab === 'countries'
+          ? 'country'
+          : geoTab === 'regions'
+            ? 'region'
+            : geoTab === 'cities'
+              ? 'city'
+              : geoIsNetwork
+                ? geoTab
+                : 'country';
+      const geoFilters = geoIsNetwork
+        ? [...filterRules, { field: { kind: 'column' as const, name: geoDim }, op: 'is_set' }]
+        : filterRules;
+      const res = await trackdockApi.queryBreakdown(
+        clientId,
+        {
           range: dateRange,
           dimension: { kind: 'column', name: geoDim },
           agg: 'unique_users',
           filters: geoFilters,
           limit: 10,
-        }),
-        projectType === 'backend'
-          ? Promise.resolve({ rows: [] as BreakdownRowDto[] })
-          : trackdockApi.queryBreakdown(clientId, {
-              range: dateRange,
-              dimension: techDimField,
-              agg: 'count',
-              filters: filterRules,
-              limit: 25,
-            }),
-        projectType === 'backend'
-          ? Promise.resolve({ rows: [] as BreakdownRowDto[] })
-          : trackdockApi.queryBreakdown(clientId, {
-              range: dateRange,
-              dimension: techDimField,
-              agg: 'unique_sessions',
-              filters: filterRules,
-              limit: 25,
-            }),
-        trackdockApi.queryBreakdown(clientId, {
-          range: dateRange,
-          dimension: { kind: 'column', name: 'channel' },
-          agg: 'unique_users',
-          filters: filterRules,
-          limit: 6,
-        }),
-        trackdockApi.queryBreakdown(clientId, {
-          range: dateRange,
-          dimension: { kind: 'column', name: 'name' },
-          agg: 'count',
-          filters: [
-            ...filterRules,
-            { field: { kind: 'column', name: 'name' }, op: 'neq', value: 'screen_view' },
-          ],
-          limit: 10,
-        }),
+        },
+        signal,
+      );
+      return res.rows;
+    },
+  });
+
+  const techQuery = useQuery({
+    queryKey: ['overview-tech', clientId, range, techTab, projectType, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId) && projectType !== 'backend',
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }) => {
+      const techDimKey =
+        techTab === 'devices'
+          ? 'device'
+          : techTab === 'os'
+            ? 'os'
+            : techTab === 'browser_version'
+              ? 'props.browser_version'
+              : techTab === 'os_version'
+                ? 'props.os_version'
+                : techTab === 'brands'
+                  ? 'props.device_brand'
+                  : techTab === 'models'
+                    ? 'props.device_model'
+                    : projectType === 'app'
+                      ? 'props.app_version'
+                      : 'browser';
+      const techDimField = toFieldRef(techDimKey);
+      const [viewsRes, sessRes] = await Promise.all([
+        trackdockApi.queryBreakdown(
+          clientId,
+          { range: dateRange, dimension: techDimField, agg: 'count', filters: filterRules, limit: 25 },
+          signal,
+        ),
+        trackdockApi.queryBreakdown(
+          clientId,
+          { range: dateRange, dimension: techDimField, agg: 'unique_sessions', filters: filterRules, limit: 25 },
+          signal,
+        ),
       ]);
+      return { views: viewsRes.rows, sessions: sessRes.rows };
+    },
+  });
 
-      if (signal.aborted) return;
-      setLive(liveRes);
-      setMetrics(metricsRes);
-      setTrends(trendsRes);
-      setPrevTrends(prevTrendsRes);
-      setSourceViews(sourceViewsRes.rows);
-      setSourceSessions(sourceSessRes.rows);
-      setPageViews(pageViewsRes.rows);
-      setPageUsers(pageUsersRes.rows);
-      setGeos(geoRes.rows);
-      setTechViews(techViewsRes.rows);
-      setTechSessions(techSessRes.rows);
-      setChannels(channelRes.rows);
-      setBusinessEvents(eventsRes.rows);
-    } catch (err) {
-      if (signal.aborted) return;
-      toast.error(err instanceof Error ? err.message : 'Failed to load overview metrics');
-    } finally {
-      if (!signal.aborted) setLoading(false);
-    }
-  }, [
-    clientId,
-    range,
-    interval,
-    filterRules,
-    sourceTab,
-    pageTab,
-    geoTab,
-    techTab,
-    projectType,
-    comparePeriod,
-  ]);
+  const channelsEventsQuery = useQuery({
+    queryKey: ['overview-channels-events', clientId, range, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId),
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }) => {
+      const [channelRes, eventsRes] = await Promise.all([
+        trackdockApi.queryBreakdown(
+          clientId,
+          {
+            range: dateRange,
+            dimension: { kind: 'column', name: 'channel' },
+            agg: 'unique_users',
+            filters: filterRules,
+            limit: 6,
+          },
+          signal,
+        ),
+        trackdockApi.queryBreakdown(
+          clientId,
+          {
+            range: dateRange,
+            dimension: { kind: 'column', name: 'name' },
+            agg: 'count',
+            filters: [
+              ...filterRules,
+              { field: { kind: 'column', name: 'name' }, op: 'neq', value: 'screen_view' },
+            ],
+            limit: 10,
+          },
+          signal,
+        ),
+      ]);
+      return { channels: channelRes.rows, businessEvents: eventsRes.rows };
+    },
+  });
 
-  const multiCurrency = Object.keys(metrics?.revenue_by_currency ?? {}).length > 1;
+  const live = liveQuery.data ?? EMPTY_LIVE_STATS;
+  const trends = trendsQuery.data?.trends ?? null;
+  const prevTrends = trendsQuery.data?.prevTrends ?? null;
+  const sourceViews = sourcesQuery.data?.views ?? EMPTY_ROWS;
+  const sourceSessions = sourcesQuery.data?.sessions ?? EMPTY_ROWS;
+  const pageViews = pagesQuery.data?.views ?? EMPTY_ROWS;
+  const pageUsers = pagesQuery.data?.users ?? EMPTY_ROWS;
+  const geos = geoQuery.data ?? EMPTY_ROWS;
+  const techViews = techQuery.data?.views ?? EMPTY_ROWS;
+  const techSessions = techQuery.data?.sessions ?? EMPTY_ROWS;
+  const channels = channelsEventsQuery.data?.channels ?? EMPTY_ROWS;
+  const businessEvents = channelsEventsQuery.data?.businessEvents ?? EMPTY_ROWS;
+  const loading = metricsQuery.isFetching || trendsQuery.isFetching;
+
+  const multiCurrency = revenueUnits.length > 1;
   useEffect(() => {
     if (!multiCurrency) return;
     if (activeMetric === 'revenue') setActiveMetric('visitors');
     if (showRevenueOverlay) setShowRevenueOverlay(false);
   }, [multiCurrency, activeMetric, showRevenueOverlay]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadOverview(controller.signal);
-    return () => controller.abort();
-  }, [loadOverview, refreshTick]);
-
-  useEffect(() => {
-    if (!clientId) return;
-    const timer = setInterval(() => {
-      void trackdockApi.liveStats(clientId).then(setLive).catch(() => {});
-    }, 15_000);
-    return () => clearInterval(timer);
-  }, [clientId]);
 
   const units = Object.keys(metrics?.revenue_by_currency ?? {});
   const singleUnit = units.length === 1 ? units[0] : undefined;

@@ -1155,11 +1155,15 @@ async fn ingest_crawlers(
     let mut ignored = 0usize;
 
     // A public write ID alone cannot attest the original peer behind a server-side reporter.
-    let trusted_reporter = !client.secret_hash.is_empty()
-        && headers
+    let trusted_reporter = match (
+        client.secret_hash.is_empty(),
+        headers
             .get("trackdock-client-secret")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|secret| trackdock_ingest::verify_secret(secret, &client.secret_hash));
+            .and_then(|v| v.to_str().ok()),
+    ) {
+        (false, Some(secret)) => auth::verify_secret_cached(secret, &client.secret_hash).await,
+        _ => false,
+    };
 
     for h in hits {
         let classified = classify_ai_crawler(&h.user_agent);

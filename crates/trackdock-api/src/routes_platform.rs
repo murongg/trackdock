@@ -1775,7 +1775,9 @@ async fn resolve_mcp_context(
             )
             .into());
         }
-        if client.secret_hash.is_empty() || !verify_secret(&sec, &client.secret_hash) {
+        if client.secret_hash.is_empty()
+            || !crate::auth::verify_secret_cached(&sec, &client.secret_hash).await
+        {
             return Err(TrackdockError::Unauthorized("invalid MCP client secret".into()).into());
         }
         let project = state

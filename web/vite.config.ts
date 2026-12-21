@@ -68,6 +68,37 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+            return 'vendor-react';
+          }
+          if (id.includes('/@tanstack/')) {
+            return 'vendor-tanstack';
+          }
+          if (id.includes('/motion/') || id.includes('/framer-motion/')) {
+            return 'vendor-motion';
+          }
+          if (id.includes('/d3-geo/') || id.includes('/topojson-client/') || id.includes('/world-atlas/')) {
+            return 'vendor-map';
+          }
+          if (
+            id.includes('/lucide-react/') ||
+            id.includes('/@iconify/') ||
+            id.includes('/@iconify-icons/')
+          ) {
+            return 'vendor-icons';
+          }
+          if (id.includes('/@floating-ui/')) {
+            return 'vendor-floating';
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

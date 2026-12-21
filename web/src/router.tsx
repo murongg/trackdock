@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useContext,
   useEffect,
   useMemo,
@@ -94,30 +96,68 @@ import {
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
-import { EventsPage, ProfilesPage } from '@/pages/analytics-pages';
-import { AuthPage } from '@/pages/auth-page';
-import {
-  chartRecordToSpec,
-  ChartStudioPage,
-  DashboardsPage,
-  type CustomChartSpec,
-} from '@/pages/custom-analytics-pages';
-import { FunnelsPage } from '@/pages/funnels-page';
-import { GeoPage } from '@/pages/geo-page';
-import {
-  OrgMembersPage,
-  OrgProjectsPage,
-  OrgSettingsPage,
-} from '@/pages/org-pages';
-import { OverviewPage } from '@/pages/overview-page';
-import { PagesPage } from '@/pages/pages-page';
-import { AlertsPage, SettingsPage } from '@/pages/platform-pages';
-import { PublicSharePage } from '@/pages/public-share-page';
-import { RealtimePage } from '@/pages/realtime-page';
-import { ReplaysPage } from '@/pages/replays-page';
-import { RetentionPage } from '@/pages/retention-page';
-import { RevenuePage } from '@/pages/revenue-page';
-import { SessionsPage } from '@/pages/sessions-page';
+import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
+
+const EventsPage = lazy(() =>
+  import('@/pages/analytics-pages').then((m) => ({ default: m.EventsPage })),
+);
+const ProfilesPage = lazy(() =>
+  import('@/pages/analytics-pages').then((m) => ({ default: m.ProfilesPage })),
+);
+const AuthPage = lazy(() =>
+  import('@/pages/auth-page').then((m) => ({ default: m.AuthPage })),
+);
+const ChartStudioPage = lazy(() =>
+  import('@/pages/custom-analytics-pages').then((m) => ({ default: m.ChartStudioPage })),
+);
+const DashboardsPage = lazy(() =>
+  import('@/pages/custom-analytics-pages').then((m) => ({ default: m.DashboardsPage })),
+);
+const FunnelsPage = lazy(() =>
+  import('@/pages/funnels-page').then((m) => ({ default: m.FunnelsPage })),
+);
+const GeoPage = lazy(() =>
+  import('@/pages/geo-page').then((m) => ({ default: m.GeoPage })),
+);
+const OrgMembersPage = lazy(() =>
+  import('@/pages/org-pages').then((m) => ({ default: m.OrgMembersPage })),
+);
+const OrgProjectsPage = lazy(() =>
+  import('@/pages/org-pages').then((m) => ({ default: m.OrgProjectsPage })),
+);
+const OrgSettingsPage = lazy(() =>
+  import('@/pages/org-pages').then((m) => ({ default: m.OrgSettingsPage })),
+);
+const OverviewPage = lazy(() =>
+  import('@/pages/overview-page').then((m) => ({ default: m.OverviewPage })),
+);
+const PagesPage = lazy(() =>
+  import('@/pages/pages-page').then((m) => ({ default: m.PagesPage })),
+);
+const AlertsPage = lazy(() =>
+  import('@/pages/platform-pages').then((m) => ({ default: m.AlertsPage })),
+);
+const SettingsPage = lazy(() =>
+  import('@/pages/platform-pages').then((m) => ({ default: m.SettingsPage })),
+);
+const PublicSharePage = lazy(() =>
+  import('@/pages/public-share-page').then((m) => ({ default: m.PublicSharePage })),
+);
+const RealtimePage = lazy(() =>
+  import('@/pages/realtime-page').then((m) => ({ default: m.RealtimePage })),
+);
+const ReplaysPage = lazy(() =>
+  import('@/pages/replays-page').then((m) => ({ default: m.ReplaysPage })),
+);
+const RetentionPage = lazy(() =>
+  import('@/pages/retention-page').then((m) => ({ default: m.RetentionPage })),
+);
+const RevenuePage = lazy(() =>
+  import('@/pages/revenue-page').then((m) => ({ default: m.RevenuePage })),
+);
+const SessionsPage = lazy(() =>
+  import('@/pages/sessions-page').then((m) => ({ default: m.SessionsPage })),
+);
 
 // ---------------------------------------------------------------------------
 // TanStack Query Client & Shared Workspace Context
@@ -205,8 +245,20 @@ function useWorkspace(): WorkspaceContextValue {
 // Root Route
 // ---------------------------------------------------------------------------
 
+function RouteChunkFallback() {
+  return (
+    <div className="flex min-h-[40vh] w-full items-center justify-center p-6">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-border border-t-foreground/70" />
+    </div>
+  );
+}
+
 const rootRoute = createRootRoute({
-  component: () => <Outlet />,
+  component: () => (
+    <Suspense fallback={<RouteChunkFallback />}>
+      <Outlet />
+    </Suspense>
+  ),
 });
 
 // ---------------------------------------------------------------------------
@@ -1125,7 +1177,9 @@ function OrgLayoutShell() {
 
           <AnimatedSidebarInset className="flex min-w-0 flex-1 flex-col">
             <main className="flex-1 overflow-y-auto">
-              <Outlet />
+              <Suspense fallback={<RouteChunkFallback />}>
+                <Outlet />
+              </Suspense>
             </main>
           </AnimatedSidebarInset>
         </div>
@@ -1479,14 +1533,16 @@ function ProjectDashboardsView() {
           }
         }}
         onEditChart={(dashId, chart: ChartReportDto) => {
-          ws.setEditingChart({
-            chartId: chart.id,
-            dashboardId: dashId,
-            spec: chartRecordToSpec(chart),
-          });
-          void navigate({
-            to: '/$orgSlug/$projectSlug/reports',
-            params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+          void import('@/pages/custom-analytics-pages').then(({ chartRecordToSpec }) => {
+            ws.setEditingChart({
+              chartId: chart.id,
+              dashboardId: dashId,
+              spec: chartRecordToSpec(chart),
+            });
+            void navigate({
+              to: '/$orgSlug/$projectSlug/reports',
+              params: { orgSlug: ws.orgSlug, projectSlug: pslug },
+            });
           });
         }}
         onNewChart={(dashId, group) => {

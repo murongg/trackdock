@@ -9,9 +9,13 @@ import {
 } from 'react';
 import { LocaleProvider } from '@/lib/i18n';
 import {
-  LOCALE_BUNDLES,
+  EN_LOCALE_BUNDLE,
+  getLoadedLocaleBundle,
+  isSupportedLocale,
+  loadLocaleBundle,
   resolveLocaleTag,
   SUPPORTED_LOCALES,
+  type LocaleBundle,
   type LocaleCode,
   type LocaleOption,
   type MessageKey,
@@ -37,14 +41,25 @@ function detectInitialLocale(): LocaleCode {
   if (typeof window === 'undefined') return 'en';
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
-    if (stored && stored in LOCALE_BUNDLES) {
-      return stored as LocaleCode;
+    if (stored && isSupportedLocale(stored)) {
+      return stored;
     }
   } catch {
     // ignore storage errors
   }
   const preferred = navigator.languages?.[0] ?? navigator.language;
   return resolveLocaleTag(preferred);
+}
+
+/** Preloads the active locale chunk before initial render so non-English users see no language flash. */
+export async function preloadInitialLocale(): Promise<void> {
+  const initial = detectInitialLocale();
+  if (initial === 'en') return;
+  try {
+    await loadLocaleBundle(initial);
+  } catch {
+    // Fall back gracefully to English if chunk loading fails.
+  }
 }
 
 /**
@@ -54,9 +69,16 @@ function detectInitialLocale(): LocaleCode {
  */
 export function AppI18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<LocaleCode>(detectInitialLocale);
+  const [bundle, setBundle] = useState<LocaleBundle>(
+    () => getLoadedLocaleBundle(detectInitialLocale()) ?? EN_LOCALE_BUNDLE,
+  );
 
   const setLocale = useCallback((next: LocaleCode) => {
     setLocaleState(next);
+    const cached = getLoadedLocaleBundle(next);
+    if (cached) {
+      setBundle(cached);
+    }
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
     } catch {
@@ -66,13 +88,27 @@ export function AppI18nProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = locale;
+    const cached = getLoadedLocaleBundle(locale);
+    if (cached) {
+      setBundle(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadLocaleBundle(locale)
+      .then((loaded) => {
+        if (!cancelled) setBundle(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setBundle(EN_LOCALE_BUNDLE);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [locale]);
-
-  const bundle = LOCALE_BUNDLES[locale] ?? LOCALE_BUNDLES.en;
 
   const t = useCallback<TranslateFn>(
     (key, params) => {
-      const template = bundle.app[key] ?? LOCALE_BUNDLES.en.app[key] ?? key;
+      const template = bundle.app[key] ?? EN_LOCALE_BUNDLE.app[key] ?? key;
       if (!params) return template;
       return template.replace(/\{(\w+)\}/g, (match, name: string) => {
         const val = params[name];

@@ -270,24 +270,33 @@ Both packages expose `appLaunch`, `screenView`, `track`, `identify`, `alias`, `i
 
 ## Docker Deployment & Progressive Upgrades (`L0 → L1 → L2 → L3 → L4`)
 
-Use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to deploy any tier, upgrade from a lower tier to a higher tier with automatic backup + metadata/event migration, or update Trackdock in-place:
+Install in one line (downloads `deploy/trackdock.sh` + compose files into `./trackdock/deploy/`, generates random secrets, and starts Trackdock):
 
 ```bash
-# 1. Deploy L0 (SQLite) — auto-generates deploy/.env with random secrets (chmod 600)
-./deploy/trackdock.sh install l0 --build
+# One-line install (default L0 SQLite; pass l1/l2/l3/l4 for higher tiers)
+curl -fsSL https://trackdock.dev/install.sh | bash
 
-# 2. Preview an upgrade plan safely without making changes
+# Or download ./trackdock/deploy/* without starting containers
+curl -fsSL https://trackdock.dev/install.sh | bash -s -- --download-only
+```
+
+Then use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to upgrade between tiers with automatic backup + metadata/event migration, or update Trackdock in-place:
+
+```bash
+cd trackdock
+
+# 1. Preview an upgrade plan safely without making changes
 ./deploy/trackdock.sh upgrade l1 --dry-run
 
-# 3. Upgrade L0 -> L1 (backup -> start PG 17 -> drain WAL -> migrate-meta + migrate-store -> verify /healthz)
+# 2. Upgrade L0 -> L1 (backup -> start PG 17 -> drain WAL -> migrate-meta + migrate-store -> verify /healthz)
 ./deploy/trackdock.sh upgrade l1
 
-# 4. Upgrade L1 -> L2 (adds ClickHouse 25.10 + backfills historical events) or jump directly to L4 (+NATS +Valkey)
+# 3. Upgrade L1 -> L2 (adds ClickHouse 25.10 + backfills historical events) or jump directly to L4 (+NATS +Valkey)
 ./deploy/trackdock.sh upgrade l2 --days 365
 ./deploy/trackdock.sh upgrade l4
 
-# 5. Upgrade Trackdock app version in-place on the current tier (with pre-upgrade backup)
-./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.1.0
+# 4. Upgrade Trackdock app version in-place on the current tier (with pre-upgrade backup)
+./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.3.0
 
 # Day-2 operations
 ./deploy/trackdock.sh status

@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays,
   ChevronDown,
@@ -15,17 +7,24 @@ import {
   Clock,
   CornerDownLeft,
 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { Button } from '@/components/motion/button/base';
-import { placeVertical } from '@/components/motion/dropdown-menu/placement';
+import {
+  DateRangePicker as BeDateRangePicker,
+  DateRangePickerCalendar,
+  DateRangePickerContent,
+  DateRangePickerFooter,
+  DateRangePickerGrid,
+  DateRangePickerHeader,
+  DateRangePickerSummary,
+  DateRangePickerTrigger,
+  type DateRange as BeDateRange,
+} from '@/components/motion/date-range-picker';
 import { Input } from '@/components/motion/input';
-import { usePopoverPortalPosition } from '@/components/motion/popover-position';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { BeSelect } from '@/components/openpanel-layout';
 import { useAppI18n, type TranslateFn } from '@/lib/app-i18n';
 import {
-  MAX_DATE_RANGE_SPAN_MS,
   MAX_ROLLING_DAYS,
   MAX_ROLLING_HOURS,
   MAX_ROLLING_MINUTES,
@@ -44,8 +43,6 @@ import {
   type TimeRangeKey,
   type TimeRangePreset,
 } from '@/lib/date-range';
-import { SPRING_PANEL } from '@/lib/ease';
-import { useDismiss } from '@/lib/hooks/use-dismiss';
 import { cn } from '@/lib/utils';
 import type { MessageKey } from '@/locales';
 
@@ -127,50 +124,23 @@ export function formatBucketOptionLabel(bucket: TimeBucketKey, t: TranslateFn): 
   return t(BUCKET_LABEL_KEYS[bucket]);
 }
 
-interface DayCell {
-  date: Date;
-  dayStartMs: number;
-  inCurrentMonth: boolean;
-  isToday: boolean;
-  disabled: boolean;
+function toLocalIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function startOfDayLocal(d: Date): number {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+function localStartMsFromIso(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
 }
 
-function endOfDayExclusiveLocal(dayStartMs: number): number {
-  const d = new Date(dayStartMs);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0).getTime();
+function localEndExclusiveMsFromIso(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(y, m - 1, d + 1, 0, 0, 0, 0).getTime();
 }
 
-function buildMonthGrid(year: number, month: number, todayStartMs: number): DayCell[] {
-  const firstOfMonth = new Date(year, month, 1);
-  // Monday-first grid matches international analytics conventions cleanly.
-  const firstWeekday = (firstOfMonth.getDay() + 6) % 7;
-  const gridStart = new Date(year, month, 1 - firstWeekday);
-  const cells: DayCell[] = [];
-  for (let i = 0; i < 42; i++) {
-    const cellDate = new Date(
-      gridStart.getFullYear(),
-      gridStart.getMonth(),
-      gridStart.getDate() + i,
-    );
-    const dayStartMs = startOfDayLocal(cellDate);
-    cells.push({
-      date: cellDate,
-      dayStartMs,
-      inCurrentMonth: cellDate.getMonth() === month,
-      isToday: dayStartMs === todayStartMs,
-      disabled: dayStartMs > todayStartMs,
-    });
-  }
-  return cells;
-}
-
-function resolveInitialDraftDays(range: TimeRangeKey): { startDayMs: number; endDayMs: number } {
+function resolveCalendarRange(range: TimeRangeKey): Required<BeDateRange> {
   const { start_ms, end_ms } = buildDateRange(range);
-  const startDayMs = startOfDayLocal(new Date(start_ms));
+  const startDate = new Date(start_ms);
   const endDate = new Date(end_ms);
   const isEndMidnight =
     endDate.getHours() === 0 &&
@@ -178,11 +148,10 @@ function resolveInitialDraftDays(range: TimeRangeKey): { startDayMs: number; end
     endDate.getSeconds() === 0 &&
     endDate.getMilliseconds() === 0 &&
     end_ms > start_ms;
-  const endDayMs = startOfDayLocal(new Date(isEndMidnight ? end_ms - 1 : end_ms));
-  return {
-    startDayMs,
-    endDayMs: Math.max(startDayMs, endDayMs),
-  };
+  const inclusiveEnd = isEndMidnight ? new Date(end_ms - 1) : endDate;
+  const from = toLocalIsoDate(startDate);
+  const to = toLocalIsoDate(inclusiveEnd);
+  return from <= to ? { from, to } : { from: to, to: from };
 }
 
 export interface DateRangePickerProps {
@@ -195,6 +164,11 @@ export interface DateRangePickerProps {
   className?: string;
 }
 
+/**
+ * Trackdock DateRangePicker composed on top of official `@beui/date-range-picker` primitives
+ * (`MorphPopover`, `DateRangePickerCalendar`, `Header`, `Grid`, `Summary`, `Footer`),
+ * extended with `< / >` period stepping, 16 analytics presets, and multi-unit custom rolling windows.
+ */
 export function DateRangePicker({
   value,
   onChange,
@@ -203,12 +177,8 @@ export function DateRangePicker({
   className,
 }: DateRangePickerProps) {
   const { t, locale } = useAppI18n();
-  const reduce = useReducedMotion() ?? false;
   const [open, setOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'presets' | 'calendar'>('presets');
-
-  const triggerWrapRef = useRef<HTMLDivElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
 
   const parsed = useMemo(() => parseTimeRangeKey(value), [value]);
   const live = isLiveRollingRange(value);
@@ -218,135 +188,57 @@ export function DateRangePicker({
     [value, t, locale],
   );
 
-  // Calendar interactive draft state
-  const todayStartMs = useMemo(() => startOfDayLocal(new Date()), [open]);
-  const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
-  const [viewMonth, setViewMonth] = useState(() => new Date().getMonth());
-  const [pickingMonthGrid, setPickingMonthGrid] = useState(false);
-  const [draftStartMs, setDraftStartMs] = useState<number | null>(null);
-  const [draftEndMs, setDraftEndMs] = useState<number | null>(null);
-  const [hoverDayMs, setHoverDayMs] = useState<number | null>(null);
+  const todayIso = useMemo(() => toLocalIsoDate(new Date()), [open]);
+  const [draftRange, setDraftRange] = useState<BeDateRange | null>(() =>
+    resolveCalendarRange(value),
+  );
   const [calendarDirty, setCalendarDirty] = useState(false);
 
   // Custom rolling draft state
   const [rollingAmount, setRollingAmount] = useState('14');
   const [rollingUnit, setRollingUnit] = useState<RollingUnit>('d');
 
-  // Re-sync draft calendar and rolling controls each time the popover opens.
+  // Re-sync draft calendar & rolling values every time the popover opens.
   useEffect(() => {
     if (!open) return;
-    const { startDayMs, endDayMs } = resolveInitialDraftDays(value);
-    setDraftStartMs(startDayMs);
-    setDraftEndMs(endDayMs);
-    setHoverDayMs(null);
+    setDraftRange(resolveCalendarRange(value));
     setCalendarDirty(false);
-    setPickingMonthGrid(false);
-    const focusDate = new Date(endDayMs);
-    setViewYear(focusDate.getFullYear());
-    setViewMonth(focusDate.getMonth());
     if (parsed.kind === 'rolling') {
       setRollingAmount(String(parsed.amount));
       setRollingUnit(parsed.unit);
     }
   }, [open, value, parsed]);
 
-  const close = useCallback(() => setOpen(false), []);
+  // Enforce the backend 366-day max span while selecting the second endpoint in the beUI grid.
+  const isDateDisabled = useMemo(() => {
+    if (!draftRange || draftRange.to) return undefined;
+    const anchorMs = localStartMsFromIso(draftRange.from);
+    const maxOffsetMs = 365 * 86_400_000;
+    return (isoDate: string) =>
+      Math.abs(localStartMsFromIso(isoDate) - anchorMs) > maxOffsetMs;
+  }, [draftRange]);
 
-  useDismiss(open, close, panelRef, {
-    ignore: (target) => Boolean(triggerWrapRef.current?.contains(target)),
-  });
-
-  const portalLayout = usePopoverPortalPosition(triggerWrapRef, panelRef, open);
-  const placement = useMemo(() => {
-    if (!portalLayout) return null;
-    return placeVertical(
-      portalLayout.trigger,
-      portalLayout.content,
-      'bottom',
-      align,
-      6,
-    );
-  }, [portalLayout, align]);
-
-  // Keep panel measured on open before first animation frame.
-  const [mounted, setMounted] = useState(false);
-  useLayoutEffect(() => setMounted(true), []);
-
-  const weekdayLabels = useMemo(() => {
-    // 2026-01-05 is a Monday; iterate Mon..Sun using the active locale.
-    const fmt = new Intl.DateTimeFormat(locale, { weekday: 'short' });
-    return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(2026, 0, 5 + i)));
-  }, [locale]);
-
-  const monthNames = useMemo(() => {
-    const fmt = new Intl.DateTimeFormat(locale, { month: 'short' });
-    return Array.from({ length: 12 }, (_, m) => fmt.format(new Date(2026, m, 1)));
-  }, [locale]);
-
-  const viewMonthTitle = useMemo(() => {
-    return new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(
-      new Date(viewYear, viewMonth, 1),
-    );
-  }, [locale, viewYear, viewMonth]);
-
-  const calendarCells = useMemo(
-    () => buildMonthGrid(viewYear, viewMonth, todayStartMs),
-    [viewYear, viewMonth, todayStartMs],
+  const beuiLabels = useMemo(
+    () => ({
+      startDate: t('range.calendar.start'),
+      endDate: t('range.calendar.end'),
+      selectEnd: t('range.calendar.pickEnd'),
+      chooseMonth: t('range.calendar.selectMonth'),
+    }),
+    [t],
   );
 
-  const currentYear = new Date(todayStartMs).getFullYear();
-  const currentMonth = new Date(todayStartMs).getMonth();
-  const canGoNextMonth =
-    viewYear < currentYear || (viewYear === currentYear && viewMonth < currentMonth);
-
-  const shiftMonth = (delta: -1 | 1) => {
-    if (delta === 1 && !canGoNextMonth) return;
-    const next = new Date(viewYear, viewMonth + delta, 1);
-    setViewYear(next.getFullYear());
-    setViewMonth(next.getMonth());
-  };
-
-  // Effective preview range (either committed selection or active hover preview).
-  const previewBounds = useMemo(() => {
-    if (draftStartMs === null) return null;
-    if (draftEndMs !== null) {
-      return { start: draftStartMs, end: draftEndMs };
-    }
-    if (hoverDayMs !== null) {
-      return hoverDayMs >= draftStartMs
-        ? { start: draftStartMs, end: hoverDayMs }
-        : { start: hoverDayMs, end: draftStartMs };
-    }
-    return { start: draftStartMs, end: draftStartMs };
-  }, [draftStartMs, draftEndMs, hoverDayMs]);
-
-  const handleDayClick = (cell: DayCell) => {
-    if (cell.disabled) return;
+  const handleCalendarChange = (next: BeDateRange | null) => {
+    setDraftRange(next);
     setCalendarDirty(true);
-    // Start a fresh selection if none exists or if both endpoints were already chosen.
-    if (draftStartMs === null || draftEndMs !== null) {
-      setDraftStartMs(cell.dayStartMs);
-      setDraftEndMs(null);
-      return;
-    }
-    const start = Math.min(draftStartMs, cell.dayStartMs);
-    const end = Math.max(draftStartMs, cell.dayStartMs);
-    // Enforce backend 366-day max span while keeping the newly clicked date visible.
-    const maxDaysSpanMs = MAX_DATE_RANGE_SPAN_MS - 86_400_000;
-    if (end - start > maxDaysSpanMs) {
-      setDraftStartMs(end - maxDaysSpanMs);
-      setDraftEndMs(end);
-    } else {
-      setDraftStartMs(start);
-      setDraftEndMs(end);
-    }
   };
 
   const applyCalendarRange = () => {
-    if (draftStartMs === null) return;
-    const endDay = draftEndMs ?? draftStartMs;
-    const startMs = Math.min(draftStartMs, endDay);
-    const endMs = endOfDayExclusiveLocal(Math.max(draftStartMs, endDay));
+    if (!draftRange) return;
+    const fromIso = draftRange.from;
+    const toIso = draftRange.to ?? draftRange.from;
+    const startMs = localStartMsFromIso(fromIso);
+    const endMs = localEndExclusiveMsFromIso(toIso);
     onChange(makeCustomRangeKey(startMs, endMs));
     setOpen(false);
   };
@@ -372,20 +264,10 @@ export function DateRangePicker({
     setOpen(false);
   };
 
-  const formatShortDate = (ms: number | null) => {
-    if (ms === null) return '—';
-    return new Intl.DateTimeFormat(locale, {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    }).format(new Date(ms));
-  };
-
-  // Header preview reflects either the in-progress calendar draft or the active range.
   const headerPreview = useMemo(() => {
-    if (calendarDirty && previewBounds) {
-      const startMs = previewBounds.start;
-      const endMs = endOfDayExclusiveLocal(previewBounds.end);
+    if (calendarDirty && draftRange) {
+      const startMs = localStartMsFromIso(draftRange.from);
+      const endMs = localEndExclusiveMsFromIso(draftRange.to ?? draftRange.from);
       return {
         text: formatResolvedWindow(makeCustomRangeKey(startMs, endMs), locale),
         span: formatSpanBadge(startMs, endMs),
@@ -398,193 +280,14 @@ export function DateRangePicker({
       span: formatSpanBadge(resolved.start_ms, resolved.end_ms),
       isLive: live,
     };
-  }, [calendarDirty, previewBounds, value, locale, live]);
+  }, [calendarDirty, draftRange, value, locale, live]);
 
   const calendarSection = (
-    <div className="flex flex-col justify-between p-3.5">
-      <div className="space-y-3">
-        {/* Start / End endpoint pills */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <div
-            className={cn(
-              'rounded-xl border px-2.5 py-1.5 transition-colors',
-              draftStartMs !== null && draftEndMs === null
-                ? 'border-[#93c5fd] bg-[#eff6ff] dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.12)]'
-                : 'border-border/75 bg-muted/20',
-            )}
-          >
-            <div className="text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-              {t('range.calendar.start')}
-            </div>
-            <div className="mt-0.5 truncate font-mono text-[11px] font-medium text-foreground tabular-nums">
-              {formatShortDate(previewBounds?.start ?? draftStartMs)}
-            </div>
-          </div>
-          <div
-            className={cn(
-              'rounded-xl border px-2.5 py-1.5 transition-colors',
-              draftStartMs !== null && draftEndMs === null
-                ? 'border-dashed border-[#93c5fd] bg-[#eff6ff]/70 dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.08)]'
-                : 'border-border/75 bg-muted/20',
-            )}
-          >
-            <div className="text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-              {t('range.calendar.end')}
-            </div>
-            <div className="mt-0.5 truncate font-mono text-[11px] font-medium text-foreground tabular-nums">
-              {draftStartMs !== null && draftEndMs === null
-                ? hoverDayMs !== null
-                  ? formatShortDate(Math.max(draftStartMs, hoverDayMs))
-                  : t('range.calendar.pickEnd')
-                : formatShortDate(previewBounds?.end ?? draftEndMs)}
-            </div>
-          </div>
-        </div>
-
-        {/* Month header with inline month/year grid toggle */}
-        <div className="flex items-center justify-between gap-1">
-          <button
-            type="button"
-            onClick={() =>
-              pickingMonthGrid ? setViewYear((y) => y - 1) : shiftMonth(-1)
-            }
-            aria-label={t('range.step.prev')}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border/75 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-          >
-            <ChevronLeft className="size-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPickingMonthGrid((v) => !v)}
-            title={t('range.calendar.selectMonth')}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg px-2.5 text-xs font-semibold tracking-tight text-foreground transition-colors hover:bg-muted/60"
-          >
-            <span>{pickingMonthGrid ? String(viewYear) : viewMonthTitle}</span>
-            <ChevronDown
-              className={cn(
-                'size-3 text-muted-foreground transition-transform',
-                pickingMonthGrid && 'rotate-180',
-              )}
-            />
-          </button>
-
-          <button
-            type="button"
-            disabled={pickingMonthGrid ? viewYear >= currentYear : !canGoNextMonth}
-            onClick={() =>
-              pickingMonthGrid
-                ? setViewYear((y) => Math.min(currentYear, y + 1))
-                : shiftMonth(1)
-            }
-            aria-label={t('range.step.next')}
-            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-lg border border-border/75 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <ChevronRight className="size-3.5" />
-          </button>
-        </div>
-
-        {/* Month grid jumper OR 6-week calendar day grid */}
-        {pickingMonthGrid ? (
-          <div className="grid grid-cols-3 gap-1.5 py-2">
-            {monthNames.map((label, mIdx) => {
-              const futureMonth =
-                viewYear > currentYear ||
-                (viewYear === currentYear && mIdx > currentMonth);
-              const isSelectedMonth = mIdx === viewMonth;
-              return (
-                <button
-                  key={mIdx}
-                  type="button"
-                  disabled={futureMonth}
-                  onClick={() => {
-                    setViewMonth(mIdx);
-                    setPickingMonthGrid(false);
-                  }}
-                  className={cn(
-                    'h-9 cursor-pointer rounded-xl border text-xs font-medium transition-colors',
-                    isSelectedMonth
-                      ? 'border-[#93c5fd] bg-[#eff6ff] text-[#2563eb] dark:border-[rgb(59_130_246/0.5)] dark:bg-[rgb(59_130_246/0.15)] dark:text-[#60a5fa]'
-                      : 'border-border/70 bg-muted/20 text-foreground hover:bg-muted/60',
-                    futureMonth && 'cursor-not-allowed opacity-35 hover:bg-muted/20',
-                  )}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div>
-            <div className="mb-1 grid grid-cols-7 text-center">
-              {weekdayLabels.map((wd, idx) => (
-                <div
-                  key={idx}
-                  className="py-1 text-[10px] font-medium text-muted-foreground/80"
-                >
-                  {wd}
-                </div>
-              ))}
-            </div>
-            <div
-              className="grid grid-cols-7 gap-y-0.5"
-              onMouseLeave={() => setHoverDayMs(null)}
-            >
-              {calendarCells.map((cell) => {
-                const isStart =
-                  previewBounds !== null && cell.dayStartMs === previewBounds.start;
-                const isEnd =
-                  previewBounds !== null && cell.dayStartMs === previewBounds.end;
-                const isEndpoint = isStart || isEnd;
-                const isBetween =
-                  previewBounds !== null &&
-                  cell.dayStartMs > previewBounds.start &&
-                  cell.dayStartMs < previewBounds.end;
-                const isPreviewing = draftStartMs !== null && draftEndMs === null;
-
-                return (
-                  <button
-                    key={cell.dayStartMs}
-                    type="button"
-                    disabled={cell.disabled}
-                    onMouseEnter={() => {
-                      if (!cell.disabled && isPreviewing) {
-                        setHoverDayMs(cell.dayStartMs);
-                      }
-                    }}
-                    onClick={() => handleDayClick(cell)}
-                    className={cn(
-                      'relative mx-auto flex h-7 w-full cursor-pointer items-center justify-center text-[11px] font-mono tabular-nums transition-colors',
-                      !cell.inCurrentMonth && !isEndpoint && 'text-muted-foreground/40',
-                      cell.inCurrentMonth && !isEndpoint && 'text-foreground/90',
-                      cell.disabled && 'cursor-not-allowed opacity-25',
-                      isBetween &&
-                        (isPreviewing
-                          ? 'rounded-none bg-blue-500/12 text-foreground'
-                          : 'rounded-none bg-blue-500/18 text-foreground'),
-                      isStart && !isEnd && 'rounded-l-lg rounded-r-none',
-                      isEnd && !isStart && 'rounded-r-lg rounded-l-none',
-                      isStart && isEnd && 'rounded-lg',
-                      isEndpoint
-                        ? 'bg-foreground font-semibold text-background'
-                        : !cell.disabled && !isBetween && 'rounded-lg hover:bg-muted/70',
-                      !cell.disabled && isBetween && 'hover:bg-blue-500/25',
-                    )}
-                  >
-                    <span>{cell.date.getDate()}</span>
-                    {cell.isToday && !isEndpoint && (
-                      <span className="absolute bottom-0.5 size-1 rounded-full bg-emerald-500" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Calendar Footer */}
-      <div className="mt-3 flex items-center justify-between gap-2 border-t border-border/70 pt-2.5">
+    <DateRangePickerCalendar className="w-full rounded-none border-0 bg-transparent p-3.5">
+      <DateRangePickerSummary className="mb-2.5 rounded-xl px-3 py-1.5" />
+      <DateRangePickerHeader />
+      <DateRangePickerGrid />
+      <DateRangePickerFooter className="mt-3 flex items-center justify-between gap-2 pt-2.5">
         <span className="text-[10px] text-muted-foreground">
           {t('range.calendar.maxSpanHint')}
         </span>
@@ -601,14 +304,14 @@ export function DateRangePicker({
             size="sm"
             variant="primary"
             className="h-7 px-2.5 text-[11px]"
-            disabled={draftStartMs === null}
+            disabled={!draftRange}
             onClick={applyCalendarRange}
           >
             {t('range.calendar.apply')}
           </Button>
         </div>
-      </div>
-    </div>
+      </DateRangePickerFooter>
+    </DateRangePickerCalendar>
   );
 
   const presetsSection = (
@@ -710,7 +413,6 @@ export function DateRangePicker({
 
   return (
     <div
-      ref={triggerWrapRef}
       className={cn(
         'inline-flex h-8 max-w-full items-center gap-0.5 rounded-full border border-border/80 bg-card p-0.5 text-xs transition-colors focus-within:border-border-strong',
         open && 'border-border-strong',
@@ -729,31 +431,94 @@ export function DateRangePicker({
         </button>
       )}
 
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className={cn(
-          'inline-flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted/70 focus:outline-none focus-visible:bg-muted/70',
-          open && 'bg-muted/60',
-        )}
+      <BeDateRangePicker
+        open={open}
+        onOpenChange={setOpen}
+        value={draftRange}
+        onValueChange={handleCalendarChange}
+        max={todayIso}
+        isDateDisabled={isDateDisabled}
+        locale={locale}
+        labels={beuiLabels}
+        label={triggerLabel}
       >
-        <span
+        <DateRangePickerTrigger
+          aria-label={triggerLabel}
           className={cn(
-            'size-1.5 shrink-0 rounded-full',
-            live ? 'bg-emerald-500' : 'bg-blue-500',
+            'h-7 border-0 bg-transparent px-2 text-xs font-medium shadow-none hover:bg-muted/70 focus-visible:ring-0',
+            open && 'bg-muted/60',
           )}
-        />
-        <CalendarDays className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="max-w-[190px] truncate tabular-nums">{triggerLabel}</span>
-        <ChevronDown
-          className={cn(
-            'size-3 shrink-0 text-muted-foreground transition-transform',
-            open && 'rotate-180',
-          )}
-        />
-      </button>
+        >
+          <span
+            className={cn(
+              'size-1.5 shrink-0 rounded-full',
+              live ? 'bg-emerald-500' : 'bg-blue-500',
+            )}
+          />
+          <CalendarDays className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="max-w-[190px] truncate tabular-nums">{triggerLabel}</span>
+          <ChevronDown
+            className={cn(
+              'size-3 shrink-0 text-muted-foreground transition-transform',
+              open && 'rotate-180',
+            )}
+          />
+        </DateRangePickerTrigger>
+
+        <DateRangePickerContent
+          align={align === 'end' ? 'end' : 'start'}
+          autoFocus={false}
+          className="w-[min(94vw,644px)] overflow-hidden rounded-2xl border border-border/80 bg-popover p-0 text-popover-foreground shadow-2xl"
+        >
+          {/* Top Telemetry Window Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-muted/20 px-3.5 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <AnimatedBadge
+                status={headerPreview.isLive ? 'success' : 'info'}
+                size="sm"
+                showIcon={false}
+              >
+                {headerPreview.isLive ? t('range.live') : t('range.historical')}
+              </AnimatedBadge>
+              <span className="truncate font-mono text-[11px] font-medium text-foreground tabular-nums">
+                {headerPreview.text}
+              </span>
+              <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                {headerPreview.span}
+              </span>
+            </div>
+
+            {/* Mobile tab switch */}
+            <div className="sm:hidden">
+              <Tabs
+                value={mobileTab}
+                onValueChange={(v) => setMobileTab(v as 'presets' | 'calendar')}
+                variant="segment"
+              >
+                <TabsList className="h-7 p-0.5">
+                  <TabsTrigger value="presets" className="h-6 px-2 text-[11px]">
+                    {t('range.tab.presets')}
+                  </TabsTrigger>
+                  <TabsTrigger value="calendar" className="h-6 px-2 text-[11px]">
+                    {t('range.tab.calendar')}
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+          </div>
+
+          {/* Desktop: Official beUI Calendar on Left + Grouped Presets & Rolling Builder on Right */}
+          <div className="hidden sm:grid sm:grid-cols-[316px_1fr] sm:divide-x sm:divide-border/75">
+            {calendarSection}
+            {presetsSection}
+          </div>
+
+          {/* Mobile: Tabbed Presets / Calendar */}
+          <div className="sm:hidden">
+            {mobileTab === 'presets' ? presetsSection : calendarSection}
+          </div>
+        </DateRangePickerContent>
+      </BeDateRangePicker>
 
       {showSteppers && (
         <button
@@ -767,81 +532,6 @@ export function DateRangePicker({
           <ChevronRight className="size-3.5" />
         </button>
       )}
-
-      {mounted &&
-        createPortal(
-          <AnimatePresence>
-            {open && (
-              <motion.div
-                ref={panelRef}
-                role="dialog"
-                aria-label={triggerLabel}
-                initial={reduce ? false : { opacity: 0, scale: 0.97, y: -4 }}
-                animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.97, y: -4 }}
-                transition={SPRING_PANEL}
-                style={{
-                  position: 'fixed',
-                  left: placement?.left ?? -9999,
-                  top: placement?.top ?? -9999,
-                  transformOrigin: placement?.origin ?? 'top left',
-                  maxHeight: placement?.maxHeight ? Math.max(320, placement.maxHeight) : undefined,
-                  visibility: placement ? 'visible' : 'hidden',
-                }}
-                className="z-[70] w-[min(94vw,620px)] overflow-y-auto rounded-2xl border border-border/80 bg-popover text-popover-foreground shadow-2xl"
-              >
-                {/* Top Telemetry Window Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 bg-muted/20 px-3.5 py-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <AnimatedBadge
-                      status={headerPreview.isLive ? 'success' : 'info'}
-                      size="sm"
-                      showIcon={false}
-                    >
-                      {headerPreview.isLive ? t('range.live') : t('range.historical')}
-                    </AnimatedBadge>
-                    <span className="truncate font-mono text-[11px] font-medium text-foreground tabular-nums">
-                      {headerPreview.text}
-                    </span>
-                    <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
-                      {headerPreview.span}
-                    </span>
-                  </div>
-
-                  {/* Mobile tab switch */}
-                  <div className="sm:hidden">
-                    <Tabs
-                      value={mobileTab}
-                      onValueChange={(v) => setMobileTab(v as 'presets' | 'calendar')}
-                      variant="segment"
-                    >
-                      <TabsList className="h-7 p-0.5">
-                        <TabsTrigger value="presets" className="h-6 px-2 text-[11px]">
-                          {t('range.tab.presets')}
-                        </TabsTrigger>
-                        <TabsTrigger value="calendar" className="h-6 px-2 text-[11px]">
-                          {t('range.tab.calendar')}
-                        </TabsTrigger>
-                      </TabsList>
-                    </Tabs>
-                  </div>
-                </div>
-
-                {/* Desktop: Left Calendar + Right Grouped Presets & Rolling Builder */}
-                <div className="hidden sm:grid sm:grid-cols-[296px_1fr] sm:divide-x sm:divide-border/75">
-                  {calendarSection}
-                  {presetsSection}
-                </div>
-
-                {/* Mobile: Tabbed Presets / Calendar */}
-                <div className="sm:hidden">
-                  {mobileTab === 'presets' ? presetsSection : calendarSection}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>,
-          document.body,
-        )}
     </div>
   );
 }

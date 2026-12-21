@@ -314,7 +314,8 @@ export type SourceDimensionTab =
   | 'utm_medium'
   | 'utm_campaign'
   | 'utm_term'
-  | 'utm_content';
+  | 'utm_content'
+  | 'locale';
 
 export function SourceRowIcon({
   tab,
@@ -374,6 +375,14 @@ export function SourceRowIcon({
     return (
       <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
         <Tag className="size-3.5" />
+      </span>
+    );
+  }
+
+  if (tab === 'locale') {
+    return (
+      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+        <Globe className="size-3.5" />
       </span>
     );
   }
@@ -440,7 +449,9 @@ export type TechDimensionTab =
   | 'os'
   | 'os_version'
   | 'brands'
-  | 'models';
+  | 'models'
+  | 'app_version'
+  | 'build_number';
 
 function renderHardwareBrandIcon(lc: string): ReactNode | null {
   if (lc.includes('apple') || lc.includes('iphone') || lc.includes('ipad') || lc.includes('mac')) {
@@ -534,7 +545,12 @@ export function TechRowIcon({
     );
   }
 
-  if (kind === 'browser_version' || kind === 'os_version') {
+  if (
+    kind === 'browser_version' ||
+    kind === 'os_version' ||
+    kind === 'app_version' ||
+    kind === 'build_number'
+  ) {
     return (
       <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
         <Hash className="size-3.5" />

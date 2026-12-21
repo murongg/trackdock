@@ -24,10 +24,12 @@ import {
   buildDateRange,
   trackdockApi,
   type EnrichedEventDto,
+  type ProjectType,
   type SessionListRowDto,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
+import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 
 type ColumnKey =
   | 'started'
@@ -185,17 +187,22 @@ function formatCountryLabel(code: string, locale: string): string {
 
 export function SessionsPage({
   clientId,
+  projectType = 'web',
   range,
   refreshTick,
   onOpenProfile,
 }: {
   clientId: string;
+  projectType?: ProjectType;
   range: TimeRangeKey;
   refreshTick: number;
   onOpenProfile: (profileId: string) => void;
 }) {
   const t = useT();
   const { locale } = useAppI18n();
+  const normalizedType = normalizeProjectType(projectType);
+  const isApp = normalizedType === 'app';
+  const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -207,8 +214,21 @@ export function SessionsPage({
   const [browserFilter, setBrowserFilter] = useState('');
 
   const [showViewMenu, setShowViewMenu] = useState(false);
-  const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>(DEFAULT_VISIBLE_COLUMNS);
+  const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>({
+    ...DEFAULT_VISIBLE_COLUMNS,
+    ...profile.sessions.defaultVisibleCols,
+  });
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVisibleCols({
+      ...DEFAULT_VISIBLE_COLUMNS,
+      ...profile.sessions.defaultVisibleCols,
+    });
+    setBounceFilter('all');
+    setChannelFilter('');
+    setBrowserFilter('');
+  }, [clientId, profile]);
 
   const [page, setPage] = useState(0);
   const pageSize = 50;
@@ -362,9 +382,9 @@ export function SessionsPage({
       case 'profile':
         return t('sessions.col.profile');
       case 'entryPage':
-        return t('sessions.col.entryPage');
+        return isApp ? t('sessions.col.entryScreen') : t('sessions.col.entryPage');
       case 'exitPage':
-        return t('sessions.col.exitPage');
+        return isApp ? t('sessions.col.exitScreen') : t('sessions.col.exitPage');
       case 'duration':
         return t('sessions.col.duration');
       case 'bounce':
@@ -389,7 +409,9 @@ export function SessionsPage({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">{t('sessions.subtitle')}</p>
+        <p className="text-xs text-muted-foreground">
+          {isApp ? t('sessions.appSubtitle') : t('sessions.subtitle')}
+        </p>
         <div className="font-mono text-[11px] text-muted-foreground">
           {total.toLocaleString()} {t('common.sessions')}
         </div>
@@ -472,21 +494,31 @@ export function SessionsPage({
 
       {/* Expandable Filters Bar */}
       {showFilters && (
-        <div className="grid gap-2 rounded-xl border border-border/80 bg-card p-3 sm:grid-cols-2 lg:grid-cols-5">
-          <BeSelect
-            value={bounceFilter}
-            onValueChange={(v) => setBounceFilter(v as 'all' | 'yes' | 'no')}
-            options={[
-              { value: 'all', label: t('sessions.bounceAll') },
-              { value: 'yes', label: t('sessions.bounceYes') },
-              { value: 'no', label: t('sessions.bounceNo') },
-            ]}
-          />
-          <Input
-            value={channelFilter}
-            onChange={setChannelFilter}
-            placeholder={t('sessions.filterChannel')}
-          />
+        <div
+          className={
+            isApp
+              ? 'grid gap-2 rounded-xl border border-border/80 bg-card p-3 sm:grid-cols-2'
+              : 'grid gap-2 rounded-xl border border-border/80 bg-card p-3 sm:grid-cols-2 lg:grid-cols-5'
+          }
+        >
+          {!isApp && (
+            <BeSelect
+              value={bounceFilter}
+              onValueChange={(v) => setBounceFilter(v as 'all' | 'yes' | 'no')}
+              options={[
+                { value: 'all', label: t('sessions.bounceAll') },
+                { value: 'yes', label: t('sessions.bounceYes') },
+                { value: 'no', label: t('sessions.bounceNo') },
+              ]}
+            />
+          )}
+          {!isApp && (
+            <Input
+              value={channelFilter}
+              onChange={setChannelFilter}
+              placeholder={t('sessions.filterChannel')}
+            />
+          )}
           <Input
             value={countryFilter}
             onChange={setCountryFilter}
@@ -497,11 +529,13 @@ export function SessionsPage({
             onChange={setOsFilter}
             placeholder={t('sessions.filterOs')}
           />
-          <Input
-            value={browserFilter}
-            onChange={setBrowserFilter}
-            placeholder={t('sessions.filterBrowser')}
-          />
+          {!isApp && (
+            <Input
+              value={browserFilter}
+              onChange={setBrowserFilter}
+              placeholder={t('sessions.filterBrowser')}
+            />
+          )}
         </div>
       )}
 

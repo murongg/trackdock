@@ -96,6 +96,7 @@ import {
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getProjectProfile } from '@/lib/project-type-profile';
 import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
 
 const EventsPage = lazy(() =>
@@ -603,8 +604,10 @@ function OrgLayoutShell() {
     );
   }, [dashboards]);
 
-  // OpenPanel global shortcuts: ⌘I -> Report Editor, ⌘J -> AI & GEO
+  // OpenPanel global shortcuts: ⌘I -> Report Editor, ⌘J -> AI & GEO (Web projects only)
   useEffect(() => {
+    const activeProjType = projects.find((p) => p.id === projectId)?.project_type;
+    const activeProfile = getProjectProfile(activeProjType);
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !projectSlug) return;
       const k = e.key.toLowerCase();
@@ -615,7 +618,7 @@ function OrgLayoutShell() {
           to: '/$orgSlug/$projectSlug/reports',
           params: { orgSlug, projectSlug },
         });
-      } else if (k === 'j') {
+      } else if (k === 'j' && activeProfile.nav.showAiGeo) {
         e.preventDefault();
         void navigate({
           to: '/$orgSlug/$projectSlug/geo',
@@ -625,7 +628,7 @@ function OrgLayoutShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate, orgSlug, projectSlug]);
+  }, [navigate, orgSlug, projectSlug, projects, projectId]);
 
   const topology = health?.topology ?? {
     meta: 'sqlite',
@@ -816,21 +819,23 @@ function OrgLayoutShell() {
                             {t('nav.report')}
                           </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
-                        <AnimatedSidebarMenuItem>
-                          <AnimatedSidebarMenuButton
-                            icon={<Sparkles className="size-4" />}
-                            isActive={isPath(`${projectBase}/geo`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/geo',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
-                            badge={<kbd className="font-mono text-[10px] text-muted-foreground">⌘J</kbd>}
-                          >
-                            {t('nav.aiGeo')}
-                          </AnimatedSidebarMenuButton>
-                        </AnimatedSidebarMenuItem>
+                        {getProjectProfile(activeProject?.project_type).nav.showAiGeo && (
+                          <AnimatedSidebarMenuItem>
+                            <AnimatedSidebarMenuButton
+                              icon={<Sparkles className="size-4" />}
+                              isActive={isPath(`${projectBase}/geo`)}
+                              onSelect={() =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/geo',
+                                  params: { orgSlug, projectSlug },
+                                })
+                              }
+                              badge={<kbd className="font-mono text-[10px] text-muted-foreground">⌘J</kbd>}
+                            >
+                              {t('nav.aiGeo')}
+                            </AnimatedSidebarMenuButton>
+                          </AnimatedSidebarMenuItem>
+                        )}
                       </AnimatedSidebarMenu>
                     </AnimatedSidebarGroupContent>
                   </AnimatedSidebarGroup>
@@ -875,7 +880,7 @@ function OrgLayoutShell() {
                             {t('nav.dashboards')}
                           </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
-                        {activeProject?.project_type !== 'backend' && (
+                        {getProjectProfile(activeProject?.project_type).nav.showPages && (
                           <AnimatedSidebarMenuItem>
                             <AnimatedSidebarMenuButton
                               icon={<Wallpaper className="size-4" />}
@@ -887,7 +892,8 @@ function OrgLayoutShell() {
                                 })
                               }
                             >
-                              {activeProject?.project_type === 'app'
+                              {getProjectProfile(activeProject?.project_type).nav.pagesLabelKind ===
+                              'screens'
                                 ? t('overview.screens')
                                 : t('nav.pages')}
                             </AnimatedSidebarMenuButton>
@@ -963,20 +969,22 @@ function OrgLayoutShell() {
                             {t('nav.events')}
                           </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
-                        <AnimatedSidebarMenuItem>
-                          <AnimatedSidebarMenuButton
-                            icon={<Users className="size-4" />}
-                            isActive={isPath(`${projectBase}/sessions`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/sessions',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
-                          >
-                            {t('nav.sessions')}
-                          </AnimatedSidebarMenuButton>
-                        </AnimatedSidebarMenuItem>
+                        {getProjectProfile(activeProject?.project_type).nav.showSessions && (
+                          <AnimatedSidebarMenuItem>
+                            <AnimatedSidebarMenuButton
+                              icon={<Users className="size-4" />}
+                              isActive={isPath(`${projectBase}/sessions`)}
+                              onSelect={() =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/sessions',
+                                  params: { orgSlug, projectSlug },
+                                })
+                              }
+                            >
+                              {t('nav.sessions')}
+                            </AnimatedSidebarMenuButton>
+                          </AnimatedSidebarMenuItem>
+                        )}
                         <AnimatedSidebarMenuItem>
                           <AnimatedSidebarMenuButton
                             icon={<UserCircle className="size-4" />}
@@ -991,7 +999,7 @@ function OrgLayoutShell() {
                             {t('nav.profiles')}
                           </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
-                        {(activeProject?.project_type ?? 'web') === 'web' && (
+                        {getProjectProfile(activeProject?.project_type).nav.showReplays && (
                           <AnimatedSidebarMenuItem>
                             <AnimatedSidebarMenuButton
                               icon={<PlayCircle className="size-4" />}
@@ -1572,11 +1580,13 @@ function ProjectReportsView() {
   const ws = useWorkspace();
   const navigate = useNavigate();
   const pslug = ws.projectSlug ?? '';
+  const activeProj = ws.projects.find((p) => p.id === ws.projectId);
   const { group: defaultGroup } = projectReportsRoute.useSearch();
 
   return (
     <ChartStudioPage
       clientId={ws.clientId}
+      projectType={activeProj?.project_type}
       dashboards={ws.dashboards}
       defaultDashboardId={ws.activeDashboardId}
       defaultGroup={defaultGroup}
@@ -1655,6 +1665,7 @@ const projectPagesRoute = createRoute({
       <PagesPage
         clientId={ws.clientId}
         projectDomain={activeProj?.domain}
+        projectType={activeProj?.project_type}
         range={ws.range}
         onChangeRange={ws.setRange}
         refreshTick={ws.refreshTick}
@@ -1674,9 +1685,11 @@ const projectRealtimeRoute = createRoute({
     const ws = useWorkspace();
     const navigate = useNavigate();
     const pslug = ws.projectSlug ?? '';
+    const activeProj = ws.projects.find((p) => p.id === ws.projectId);
     return (
       <RealtimePage
         clientId={ws.clientId}
+        projectType={activeProj?.project_type}
         onOpenProfile={(profileId) =>
           void navigate({
             to: '/$orgSlug/$projectSlug/profiles',
@@ -1697,10 +1710,12 @@ const projectFunnelsRoute = createRoute({
     const ws = useWorkspace();
     const navigate = useNavigate();
     const pslug = ws.projectSlug ?? '';
+    const activeProj = ws.projects.find((p) => p.id === ws.projectId);
     return (
       <ProjectPageFrame title={t('nav.funnels')} showRange>
         <FunnelsPage
           clientId={ws.clientId}
+          projectType={activeProj?.project_type}
           range={ws.range}
           refreshTick={ws.refreshTick}
           dashboards={ws.dashboards}
@@ -1740,10 +1755,12 @@ const projectRetentionRoute = createRoute({
     const ws = useWorkspace();
     const navigate = useNavigate();
     const pslug = ws.projectSlug ?? '';
+    const activeProj = ws.projects.find((p) => p.id === ws.projectId);
     return (
       <ProjectPageFrame title={t('nav.retention')} showRange>
         <RetentionPage
           clientId={ws.clientId}
+          projectType={activeProj?.project_type}
           range={ws.range}
           refreshTick={ws.refreshTick}
           dashboards={ws.dashboards}
@@ -1836,10 +1853,12 @@ const projectSessionsRoute = createRoute({
     const ws = useWorkspace();
     const navigate = useNavigate();
     const pslug = ws.projectSlug ?? '';
+    const activeProj = ws.projects.find((p) => p.id === ws.projectId);
     return (
       <ProjectPageFrame title={t('nav.sessions')} showRange>
         <SessionsPage
           clientId={ws.clientId}
+          projectType={activeProj?.project_type}
           range={ws.range}
           refreshTick={ws.refreshTick}
           onOpenProfile={(profileId) =>

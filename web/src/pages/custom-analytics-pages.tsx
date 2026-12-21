@@ -94,6 +94,7 @@ import {
   type FilterRuleDto,
   type FunnelResultDto,
   type MetricsResultDto,
+  type ProjectType,
   type RetentionResultDto,
   type ShareLinkDto,
   type TimeRangeKey,
@@ -101,6 +102,11 @@ import {
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 import type { MessageKey } from '@/locales';
+import {
+  getProjectProfile,
+  normalizeProjectType,
+  type StudioProfileTemplate,
+} from '@/lib/project-type-profile';
 import { useProjectEvents } from '@/lib/use-project-events';
 import { cn } from '@/lib/utils';
 
@@ -1449,6 +1455,7 @@ export function DashboardsPage({
 
 interface ChartStudioPageProps {
   clientId: string;
+  projectType?: ProjectType;
   dashboards: DashboardDto[];
   defaultDashboardId: string;
   defaultGroup?: string;
@@ -1493,9 +1500,11 @@ const DIM_LABEL_KEYS: Record<CustomBreakdownKey, MessageKey> = {
   utm_source: 'studio.dim.utm_source',
   utm_medium: 'studio.dim.utm_medium',
   utm_campaign: 'studio.dim.utm_campaign',
+  name: 'studio.dim.name',
   path: 'studio.dim.path',
   origin: 'studio.dim.origin',
   source: 'studio.dim.source',
+  profile_id: 'studio.dim.profile_id',
   country: 'studio.dim.country',
   region: 'studio.dim.region',
   city: 'studio.dim.city',
@@ -1504,6 +1513,8 @@ const DIM_LABEL_KEYS: Record<CustomBreakdownKey, MessageKey> = {
   device: 'studio.dim.device',
   os: 'studio.dim.os',
   browser: 'studio.dim.browser',
+  'props.app_version': 'studio.dim.props.app_version',
+  'props.device_model': 'studio.dim.props.device_model',
   'props.plan': 'studio.dim.props.plan',
   'props.seats': 'studio.dim.props.seats',
   'props.llm_model': 'studio.dim.props.llm_model',
@@ -1513,111 +1524,48 @@ const DIM_PLACEHOLDER_HINTS: Partial<Record<Exclude<CustomBreakdownKey, 'none'>,
   country: 'US, CN, DE, JP...',
   channel: 'ai_search, direct, organic_search...',
   ai_engine: 'chatgpt, perplexity, claude...',
+  name: 'api_request, signup_completed, $revenue...',
   source: 'web, desktop, mobile, server...',
+  profile_id: 'user_123, org_acme...',
   browser: 'Chrome, Safari, Electron, Tauri...',
-  os: 'macOS, Windows, iOS, Linux...',
-  path: '/pricing, /docs...',
+  os: 'macOS, Windows, iOS, Android, Linux...',
+  path: '/pricing, /docs, /v1/orders...',
+  'props.app_version': '2.4.0, 2.3.1...',
+  'props.device_model': 'iPhone 16 Pro, Pixel 9...',
   'props.plan': 'pro, enterprise, free...',
 };
 
-interface StudioTemplate {
-  id: string;
-  labelKey: MessageKey;
-  patch: Partial<CustomChartSpec>;
+function quickDimLabelKey(key: string, projectType: ProjectType): MessageKey {
+  if (key === 'path') {
+    if (projectType === 'app') return 'studio.quickDim.screen';
+    if (projectType === 'backend') return 'studio.quickDim.endpoint';
+    return 'studio.quickDim.path';
+  }
+  switch (key) {
+    case 'name':
+      return 'studio.quickDim.event';
+    case 'profile_id':
+      return 'studio.quickDim.profile';
+    case 'props.app_version':
+      return 'studio.quickDim.appVersion';
+    case 'props.device_model':
+      return 'studio.quickDim.deviceModel';
+    case 'os':
+      return 'studio.quickDim.os';
+    case 'channel':
+      return 'studio.quickDim.channel';
+    case 'browser':
+      return 'studio.quickDim.browser';
+    case 'source':
+      return 'studio.quickDim.source';
+    default:
+      return 'studio.quickDim.country';
+  }
 }
-
-const STUDIO_TEMPLATES: StudioTemplate[] = [
-  {
-    id: 'active_trend',
-    labelKey: 'studio.tpl.active_trend',
-    patch: {
-      chartType: 'line',
-      series: [
-        { id: 's1', event: 'screen_view', agg: 'unique_users' },
-        { id: 's2', event: 'signup_completed', agg: 'unique_users' },
-      ],
-      filters: [],
-      breakdown: 'none',
-      range: '7d',
-      bucket: 'day',
-      cumulative: false,
-    },
-  },
-  {
-    id: 'channel_bar',
-    labelKey: 'studio.tpl.channel_bar',
-    patch: {
-      chartType: 'bar',
-      series: [{ id: 's1', event: 'screen_view', agg: 'count' }],
-      filters: [],
-      breakdown: 'channel',
-      range: '7d',
-      cumulative: false,
-    },
-  },
-  {
-    id: 'country_donut',
-    labelKey: 'studio.tpl.country_donut',
-    patch: {
-      chartType: 'donut',
-      series: [{ id: 's1', event: 'screen_view', agg: 'unique_users' }],
-      filters: [],
-      breakdown: 'country',
-      range: '7d',
-      cumulative: false,
-    },
-  },
-  {
-    id: 'signup_funnel',
-    labelKey: 'studio.tpl.signup_funnel',
-    patch: {
-      chartType: 'funnel',
-      funnelSteps: ['screen_view', 'pricing_viewed', 'signup_completed'],
-      funnelWindow: '7d',
-      funnelOrder: 'loose',
-      filters: [],
-      breakdown: 'none',
-      range: '30d',
-    },
-  },
-  {
-    id: 'revenue_area',
-    labelKey: 'studio.tpl.revenue_area',
-    patch: {
-      chartType: 'area',
-      series: [{ id: 's1', event: '$revenue', agg: 'sum', numericField: 'revenue' }],
-      filters: [],
-      breakdown: 'none',
-      range: '30d',
-      bucket: 'day',
-      cumulative: false,
-    },
-  },
-  {
-    id: 'retention_matrix',
-    labelKey: 'studio.tpl.retention_matrix',
-    patch: {
-      chartType: 'retention',
-      series: [{ id: 's1', event: 'screen_view', agg: 'unique_users' }],
-      retentionPeriod: 'day',
-      retentionReturnEvent: null,
-      filters: [],
-      breakdown: 'none',
-      range: '30d',
-    },
-  },
-];
-
-const QUICK_BREAKDOWNS: Array<{ key: Exclude<CustomBreakdownKey, 'none'>; labelKey: MessageKey }> = [
-  { key: 'country', labelKey: 'studio.quickDim.country' },
-  { key: 'channel', labelKey: 'studio.quickDim.channel' },
-  { key: 'path', labelKey: 'studio.quickDim.path' },
-  { key: 'browser', labelKey: 'studio.quickDim.browser' },
-  { key: 'source', labelKey: 'studio.quickDim.source' },
-];
 
 export function ChartStudioPage({
   clientId,
+  projectType = 'web',
   dashboards,
   defaultDashboardId,
   defaultGroup,
@@ -1628,29 +1576,40 @@ export function ChartStudioPage({
   onUpdateChart,
 }: ChartStudioPageProps) {
   const t = useT();
+  const normalizedType = normalizeProjectType(projectType);
+  const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
+  const templates = profile.studio.templates;
+  const defaultTemplate = templates[0];
   const { options: allEventOptions } = useProjectEvents(clientId, true);
-  const { options: stepEventOptions } = useProjectEvents(clientId, false);
+  const { options: stepEventOptions, observedNames } = useProjectEvents(clientId, false);
   const [title, setTitle] = useState(
-    editingChart?.spec.title ?? t('studio.defaultTitle'),
+    editingChart?.spec.title ?? t(profile.studio.defaultTitleKey as MessageKey),
   );
   const [chartType, setChartType] = useState<CustomChartType>(
-    editingChart?.spec.chartType ?? 'line',
+    editingChart?.spec.chartType ?? defaultTemplate.patch.chartType ?? 'line',
   );
   const [series, setSeries] = useState<StudioSeriesItem[]>(
-    editingChart?.spec.series ?? [
-      { id: 's1', event: 'screen_view', agg: 'unique_users' },
-      { id: 's2', event: 'signup_completed', agg: 'unique_users' },
-    ],
+    editingChart?.spec.series ??
+      (defaultTemplate.patch.series as StudioSeriesItem[] | undefined) ?? [
+        { id: 's1', event: 'screen_view', agg: 'unique_users' },
+        { id: 's2', event: 'signup_completed', agg: 'unique_users' },
+      ],
   );
   const [filters, setFilters] = useState<StudioFilterRule[]>(editingChart?.spec.filters ?? []);
   const [breakdown, setBreakdown] = useState<CustomBreakdownKey>(
-    editingChart?.spec.breakdown ?? 'none',
+    editingChart?.spec.breakdown ??
+      ((defaultTemplate.patch.breakdown as CustomBreakdownKey | undefined) ?? 'none'),
   );
   const [range, setRange] = useState<StudioRangeKey>(editingChart?.spec.range ?? '7d');
   const [bucket, setBucket] = useState<StudioBucketKey>(editingChart?.spec.bucket ?? 'day');
   const [cumulative, setCumulative] = useState(editingChart?.spec.cumulative ?? false);
   const [funnelSteps, setFunnelSteps] = useState<CustomEventKey[]>(
-    editingChart?.spec.funnelSteps ?? ['screen_view', 'pricing_viewed', 'signup_completed'],
+    editingChart?.spec.funnelSteps ??
+      (normalizedType === 'app'
+        ? ['app_launch', 'screen_view', 'signup_completed']
+        : normalizedType === 'backend'
+          ? ['signup_completed', '$revenue']
+          : ['screen_view', 'pricing_viewed', 'signup_completed']),
   );
   const [funnelStepSpecs, setFunnelStepSpecs] = useState<PinnedFunnelStepSpec[] | undefined>(
     editingChart?.spec.funnelStepSpecs,
@@ -1676,10 +1635,25 @@ export function ChartStudioPage({
     editingChart?.dashboardId || defaultDashboardId || dashboards[0]?.id || '',
   );
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(
-    editingChart ? null : 'active_trend',
+    editingChart ? null : defaultTemplate.id,
   );
   const [showJson, setShowJson] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Reset new-chart builder defaults when switching between projects of different types.
+  useEffect(() => {
+    if (editingChart) return;
+    const tpl = profile.studio.templates[0];
+    setActiveTemplateId(tpl.id);
+    setTitle(t(tpl.labelKey as MessageKey));
+    setChartType(tpl.patch.chartType ?? 'line');
+    setSeries((tpl.patch.series as StudioSeriesItem[] | undefined) ?? []);
+    setFilters([]);
+    setBreakdown((tpl.patch.breakdown as CustomBreakdownKey | undefined) ?? 'none');
+    setRange(tpl.patch.range ?? '7d');
+    setBucket(tpl.patch.bucket ?? 'day');
+    setCumulative(tpl.patch.cumulative ?? false);
+  }, [clientId, profile, editingChart, t]);
 
   useEffect(() => {
     if (!editingChart && defaultGroup !== undefined) {
@@ -1744,21 +1718,34 @@ export function ChartStudioPage({
     setActiveTemplateId(null);
     setChartType(nextType);
     if ((nextType === 'bar' || nextType === 'donut' || nextType === 'table') && breakdown === 'none') {
-      setBreakdown('country');
+      setBreakdown(profile.studio.defaultBreakdown as CustomBreakdownKey);
     }
     if ((nextType === 'funnel' || nextType === 'retention' || nextType === 'metric') && breakdown !== 'none') {
       setBreakdown('none');
     }
   };
 
-  const applyTemplate = (tpl: StudioTemplate) => {
+  const applyTemplate = (tpl: StudioProfileTemplate) => {
     const p = tpl.patch;
     setActiveTemplateId(tpl.id);
-    setTitle(t(tpl.labelKey));
+    setTitle(t(tpl.labelKey as MessageKey));
     if (p.chartType) setChartType(p.chartType);
-    if (p.series) setSeries(p.series);
-    if (p.filters) setFilters(p.filters);
-    if (p.breakdown !== undefined) setBreakdown(p.breakdown);
+    if (p.series) {
+      // Backend retention templates avoid hardcoding `screen_view`; resolve `$all` to the project's
+      // top observed event so retention queries execute against real backend traffic.
+      if (p.chartType === 'retention' && p.series[0]?.event === '$all') {
+        const topEvent =
+          observedNames.find((n) => n !== 'screen_view') ??
+          stepEventOptions.find((o) => o.value !== 'screen_view')?.value ??
+          stepEventOptions[0]?.value ??
+          'signup_completed';
+        setSeries([{ ...p.series[0], event: topEvent }]);
+      } else {
+        setSeries(p.series as StudioSeriesItem[]);
+      }
+    }
+    if (p.filters) setFilters(p.filters as StudioFilterRule[]);
+    if (p.breakdown !== undefined) setBreakdown(p.breakdown as CustomBreakdownKey);
     if (p.range) setRange(p.range);
     if (p.bucket) setBucket(p.bucket);
     if (p.cumulative !== undefined) setCumulative(p.cumulative);
@@ -1770,7 +1757,6 @@ export function ChartStudioPage({
     if (p.funnelOrder) setFunnelOrder(p.funnelOrder);
     if (p.retentionPeriod) setRetentionPeriod(p.retentionPeriod);
     if (p.retentionReturnEvent !== undefined) setRetentionReturnEvent(p.retentionReturnEvent);
-    if (p.retentionPeriods !== undefined) setRetentionPeriods(p.retentionPeriods);
   };
 
   const spec = useMemo<CustomChartSpec>(
@@ -1939,13 +1925,23 @@ export function ChartStudioPage({
         label: isBreakdownType ? t('studio.dim.eventNameDefault') : t('studio.dim.none'),
       },
       ...DIMENSION_GROUPS.flatMap((g) =>
-        g.items.map((dim) => ({
-          value: dim.id,
-          label: dimLabel(dim.id),
-        })),
+        g.items
+          .filter(
+            (dim) =>
+              !profile.studio.hiddenDimensions.includes(dim.id) || dim.id === breakdown,
+          )
+          .map((dim) => ({
+            value: dim.id,
+            label:
+              dim.id === 'path' && normalizedType === 'app'
+                ? t('overview.filter.field.screen')
+                : dim.id === 'path' && normalizedType === 'backend'
+                  ? t('overview.filter.field.endpoint')
+                  : dimLabel(dim.id),
+          })),
       ),
     ],
-    [isBreakdownType, t, dimLabel],
+    [isBreakdownType, t, dimLabel, profile.studio.hiddenDimensions, breakdown, normalizedType],
   );
 
   return (
@@ -2027,7 +2023,7 @@ export function ChartStudioPage({
             <Sparkles className="size-3 text-blue-400" />
             {t('studio.quickStart')}
           </span>
-          {STUDIO_TEMPLATES.map((tpl) => {
+          {templates.map((tpl) => {
             const active = activeTemplateId === tpl.id;
             return (
               <button
@@ -2041,7 +2037,7 @@ export function ChartStudioPage({
                     : 'border-border/70 bg-muted/20 text-muted-foreground hover:border-border hover:text-foreground',
                 )}
               >
-                {t(tpl.labelKey)}
+                {t(tpl.labelKey as MessageKey)}
               </button>
             );
           })}
@@ -2425,15 +2421,16 @@ export function ChartStudioPage({
                 />
 
                 <div className="flex flex-wrap gap-1">
-                  {QUICK_BREAKDOWNS.map((qb) => {
-                    const active = breakdown === qb.key;
+                  {profile.studio.quickBreakdowns.map((qbKey) => {
+                    const key = qbKey as Exclude<CustomBreakdownKey, 'none'>;
+                    const active = breakdown === key;
                     return (
                       <button
-                        key={qb.key}
+                        key={key}
                         type="button"
                         onClick={() => {
                           setActiveTemplateId(null);
-                          setBreakdown(active && isTrendType ? 'none' : qb.key);
+                          setBreakdown(active && isTrendType ? 'none' : key);
                         }}
                         className={cn(
                           'cursor-pointer rounded border px-2 py-0.5 text-[10px] transition-colors',
@@ -2442,7 +2439,7 @@ export function ChartStudioPage({
                             : 'border-border/60 bg-muted/15 text-muted-foreground hover:text-foreground',
                         )}
                       >
-                        {t(qb.labelKey)}
+                        {t(quickDimLabelKey(key, normalizedType))}
                       </button>
                     );
                   })}

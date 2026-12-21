@@ -31,9 +31,11 @@ import {
   buildDateRange,
   trackdockApi,
   type PageStatDto,
+  type ProjectType,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { cn } from '@/lib/utils';
 
 type SortKey = 'views' | 'sessions' | 'bounce_rate' | 'avg_duration_ms' | 'entries' | 'exits';
@@ -42,6 +44,7 @@ type ColumnKey = 'trend' | 'views' | 'sessions' | 'bounce' | 'duration' | 'entri
 interface PagesPageProps {
   clientId: string;
   projectDomain?: string;
+  projectType?: ProjectType;
   range: TimeRangeKey;
   onChangeRange: (r: TimeRangeKey) => void;
   refreshTick: number;
@@ -162,12 +165,16 @@ function SortableHeader({
 export function PagesPage({
   clientId,
   projectDomain,
+  projectType = 'web',
   range,
   onChangeRange,
   refreshTick,
   onRefresh,
 }: PagesPageProps) {
   const t = useT();
+  const normalizedType = normalizeProjectType(projectType);
+  const isApp = normalizedType === 'app';
+  const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [search, setSearch] = useState('');
   const [bucket, setBucket] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
   const [sortBy, setSortBy] = useState<SortKey>('sessions');
@@ -176,11 +183,15 @@ export function PagesPage({
     trend: true,
     views: true,
     sessions: true,
-    bounce: true,
+    bounce: profile.pages.defaultShowBounce,
     duration: true,
     entries: false,
     exits: false,
   });
+
+  useEffect(() => {
+    setVisibleCols((prev) => ({ ...prev, bounce: profile.pages.defaultShowBounce }));
+  }, [clientId, profile.pages.defaultShowBounce]);
 
   useEffect(() => {
     setBucket(range === '24h' ? 'hour' : 'day');
@@ -278,9 +289,9 @@ export function PagesPage({
 
   const columnOptions: Array<{ key: ColumnKey; label: string }> = [
     { key: 'trend', label: t('pages.col.trend') },
-    { key: 'views', label: t('pages.col.views') },
+    { key: 'views', label: isApp ? t('pages.col.screenViews') : t('pages.col.views') },
     { key: 'sessions', label: t('pages.col.sessions') },
-    { key: 'bounce', label: t('pages.col.bounce') },
+    ...(!isApp ? [{ key: 'bounce' as const, label: t('pages.col.bounce') }] : []),
     { key: 'duration', label: t('pages.col.duration') },
     { key: 'entries', label: t('pages.col.entries') },
     { key: 'exits', label: t('pages.col.exits') },
@@ -296,10 +307,10 @@ export function PagesPage({
             <SidebarToggle />
             <div>
               <h1 className="text-sm font-semibold leading-tight tracking-tight">
-                {t('nav.pages')}
+                {isApp ? t('overview.screens') : t('nav.pages')}
               </h1>
               <p className="text-[11px] text-muted-foreground">
-                {t('pages.desc')}
+                {isApp ? t('pages.screensDesc') : t('pages.desc')}
               </p>
             </div>
           </div>
@@ -322,7 +333,7 @@ export function PagesPage({
               size="sm"
               value={search}
               onChange={setSearch}
-              placeholder={t('pages.searchPlaceholder')}
+              placeholder={isApp ? t('pages.searchScreensPlaceholder') : t('pages.searchPlaceholder')}
               leftIcon={<Search className="size-3.5 text-muted-foreground" />}
             />
           </div>
@@ -385,7 +396,7 @@ export function PagesPage({
               <thead>
                 <tr className="border-b border-border/70 bg-muted/20">
                   <th className="py-3 pl-4 pr-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                    {t('pages.col.page')}
+                    {isApp ? t('pages.col.screen') : t('pages.col.page')}
                   </th>
                   {visibleCols.trend && (
                     <th className="w-[164px] px-3 py-3 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -395,7 +406,7 @@ export function PagesPage({
                   {visibleCols.views && (
                     <th className="w-[104px] px-3 py-3 text-right">
                       <SortableHeader
-                        label={t('pages.col.views')}
+                        label={isApp ? t('pages.col.screenViews') : t('pages.col.views')}
                         active={sortBy === 'views'}
                         dir={sortDir}
                         onClick={() => handleSort('views')}
@@ -464,7 +475,7 @@ export function PagesPage({
                 ) : rows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-12 text-center text-xs text-muted-foreground">
-                      {t('pages.noViews')}
+                      {isApp ? t('pages.noScreens') : t('pages.noViews')}
                     </td>
                   </tr>
                 ) : (

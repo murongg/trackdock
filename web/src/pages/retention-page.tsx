@@ -18,16 +18,19 @@ import {
   buildDateRange,
   trackdockApi,
   type DashboardDto,
+  type ProjectType,
   type RetentionResultDto,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 import { computeRetentionCurve } from '@/lib/analytics-spec';
+import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { useProjectEvents } from '@/lib/use-project-events';
 import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
 
 interface RetentionPageProps {
   clientId: string;
+  projectType?: ProjectType;
   range: TimeRangeKey;
   refreshTick: number;
   dashboards: DashboardDto[];
@@ -37,6 +40,7 @@ interface RetentionPageProps {
 
 export function RetentionPage({
   clientId,
+  projectType = 'web',
   range,
   refreshTick,
   dashboards,
@@ -44,8 +48,28 @@ export function RetentionPage({
   onSaveToDashboard,
 }: RetentionPageProps) {
   const t = useT();
-  const { options: eventOptions } = useProjectEvents(clientId, false);
-  const [startEvent, setStartEvent] = useState<Exclude<CustomEventKey, '$all'>>('screen_view');
+  const normalizedType = normalizeProjectType(projectType);
+  const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
+  const { options: eventOptions, observedNames } = useProjectEvents(clientId, false);
+  const [startEvent, setStartEvent] = useState<Exclude<CustomEventKey, '$all'>>(
+    profile.retention.defaultStartEvent ?? 'signup_completed',
+  );
+  const [userPickedStart, setUserPickedStart] = useState(false);
+
+  useEffect(() => {
+    setStartEvent(profile.retention.defaultStartEvent ?? 'signup_completed');
+    setUserPickedStart(false);
+  }, [clientId, profile.retention.defaultStartEvent]);
+
+  // For backend projects, auto-select the top observed non-screen_view event as cohort entry.
+  useEffect(() => {
+    if (normalizedType !== 'backend' || userPickedStart || observedNames.length === 0) return;
+    const topEvent = observedNames.find((n) => n !== 'screen_view') ?? observedNames[0];
+    if (topEvent) {
+      setStartEvent(topEvent);
+      setUserPickedStart(true);
+    }
+  }, [normalizedType, userPickedStart, observedNames]);
   const [returnEvent, setReturnEvent] = useState<string>('any');
   const [period, setPeriod] = useState<'day' | 'week' | 'month'>('day');
   const [periods, setPeriods] = useState<number>(7);
@@ -140,7 +164,10 @@ export function RetentionPage({
               <span className="text-muted-foreground">{t('retention.cohortStart')}</span>
               <BeSelect
                 value={startEvent}
-                onValueChange={(v) => setStartEvent(v as Exclude<CustomEventKey, '$all'>)}
+                onValueChange={(v) => {
+                  setUserPickedStart(true);
+                  setStartEvent(v as Exclude<CustomEventKey, '$all'>);
+                }}
                 className="w-44"
                 triggerClassName="font-mono"
                 options={eventOptions}

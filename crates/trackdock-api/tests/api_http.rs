@@ -1761,7 +1761,51 @@ async fn dashboard_share_does_not_disclose_project_metrics_or_query_spec() {
     assert_eq!(status, StatusCode::OK);
     assert!(view.get("metrics").is_none() && view.get("trends").is_none());
     assert_eq!(view["dashboard_view"]["charts"][0]["name"], "Synthetic");
+    assert_eq!(view["project_type"], "web");
     assert!(!view.to_string().contains("synth_private"));
+}
+
+#[tokio::test]
+async fn public_share_returns_project_type_for_web_app_and_backend() {
+    let (app, cid, _) = setup_app().await;
+
+    for (proj_type, domain) in [
+        ("web", "web.example.test"),
+        ("app", "com.example.synthapp"),
+        ("backend", "api.example.test"),
+    ] {
+        let (status, created) = send_json(
+            &app,
+            Method::POST,
+            "/v1/projects",
+            &cid,
+            "application/json",
+            Some(json!({
+                "name": format!("Synthetic {proj_type}"),
+                "project_type": proj_type,
+                "domain": domain,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "created={created}");
+        let proj_cid = created["client"]["client_id"].as_str().unwrap().to_string();
+
+        let (status, share) = send_json(
+            &app,
+            Method::POST,
+            "/v1/shares",
+            &proj_cid,
+            "application/json",
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "share={share}");
+        let path = format!("/v1/public/share/{}", share["token"].as_str().unwrap());
+        let (status, view) = send_json(&app, Method::GET, &path, "", "", None).await;
+        assert_eq!(status, StatusCode::OK, "view={view}");
+        assert_eq!(view["project_type"], proj_type);
+        assert!(view.get("metrics").is_some());
+    }
 }
 
 #[tokio::test]

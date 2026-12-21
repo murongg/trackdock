@@ -19,9 +19,14 @@ import {
   toFieldRef,
   trackdockApi,
   type BreakdownRowDto,
+  type ProjectType,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import {
+  getProjectProfile,
+  isFilterFieldAllowed,
+} from '@/lib/project-type-profile';
 import {
   createFilterId,
   invertFilterOp,
@@ -78,6 +83,7 @@ const FILTER_FIELDS: FilterFieldMeta[] = [
   { key: 'props.device_brand', labelKey: 'overview.filter.field.deviceBrand', group: 'tech', suggestable: true },
   { key: 'props.device_model', labelKey: 'overview.filter.field.deviceModel', group: 'tech', suggestable: true },
   { key: 'props.app_version', labelKey: 'overview.filter.field.appVersion', group: 'tech', suggestable: true },
+  { key: 'props.build_number', labelKey: 'overview.filter.field.buildNumber', group: 'tech', suggestable: true },
   // Users & Revenue
   { key: 'profile_id', labelKey: 'overview.filter.field.profileId', group: 'userRevenue', suggestable: true },
   { key: 'currency', labelKey: 'overview.filter.field.currency', group: 'userRevenue', suggestable: true },
@@ -128,6 +134,11 @@ const QUICK_PRESETS: QuickPreset[] = [
   { id: 'organic', labelKey: 'overview.filter.preset.organicSearch', dimension: 'channel', op: 'eq', values: ['organic_search'] },
   { id: 'mobile', labelKey: 'overview.filter.preset.mobile', dimension: 'device', op: 'eq', values: ['mobile'] },
   { id: 'desktop', labelKey: 'overview.filter.preset.desktop', dimension: 'device', op: 'eq', values: ['desktop'] },
+  { id: 'ios', labelKey: 'overview.filter.preset.ios', dimension: 'os', op: 'eq', values: ['iOS'] },
+  { id: 'android', labelKey: 'overview.filter.preset.android', dimension: 'os', op: 'eq', values: ['Android'] },
+  { id: 'server_source', labelKey: 'overview.filter.preset.serverSource', dimension: 'source', op: 'eq', values: ['server'] },
+  { id: 'webhook_source', labelKey: 'overview.filter.preset.webhookSource', dimension: 'source', op: 'eq', values: ['webhook'] },
+  { id: 'has_path', labelKey: 'overview.filter.preset.hasPath', dimension: 'path', op: 'is_set', values: [] },
   { id: 'utm', labelKey: 'overview.filter.preset.hasUtm', dimension: 'utm_source', op: 'is_set', values: [] },
   { id: 'revenue', labelKey: 'overview.filter.preset.revenueEvents', dimension: 'name', op: 'eq', values: ['$revenue'], accent: 'text-emerald-400' },
   { id: 'non_direct', labelKey: 'overview.filter.preset.excludeDirect', dimension: 'referrer', op: 'is_set', values: [] },
@@ -151,7 +162,15 @@ export function formatFilterOpLabel(op: OverviewFilterOp, t: ReturnType<typeof u
   }
 }
 
-export function formatFilterFieldLabel(dimension: string, t: ReturnType<typeof useT>): string {
+export function formatFilterFieldLabel(
+  dimension: string,
+  t: ReturnType<typeof useT>,
+  projectType?: ProjectType,
+): string {
+  if (dimension === 'path') {
+    if (projectType === 'app') return t('overview.filter.field.screen');
+    if (projectType === 'backend') return t('overview.filter.field.endpoint');
+  }
   const found = FILTER_FIELDS.find((f) => f.key === dimension);
   if (found) return t(found.labelKey);
   return dimension;
@@ -159,6 +178,7 @@ export function formatFilterFieldLabel(dimension: string, t: ReturnType<typeof u
 
 interface OverviewFilterPanelProps {
   clientId: string;
+  projectType?: ProjectType;
   range: TimeRangeKey;
   filters: OverviewFilterRule[];
   editingRule: OverviewFilterRule | null;
@@ -168,6 +188,7 @@ interface OverviewFilterPanelProps {
 
 export function OverviewFilterPanel({
   clientId,
+  projectType = 'web',
   range,
   filters,
   editingRule,
@@ -175,6 +196,7 @@ export function OverviewFilterPanel({
   onClose,
 }: OverviewFilterPanelProps) {
   const t = useT();
+  const profile = useMemo(() => getProjectProfile(projectType), [projectType]);
 
   const initialIsCustom = Boolean(
     editingRule &&
@@ -184,7 +206,11 @@ export function OverviewFilterPanel({
 
   const [fieldSearch, setFieldSearch] = useState('');
   const [selectedFieldKey, setSelectedFieldKey] = useState<string>(
-    editingRule ? (initialIsCustom ? CUSTOM_PROP_SENTINEL : editingRule.dimension) : 'channel',
+    editingRule
+      ? initialIsCustom
+        ? CUSTOM_PROP_SENTINEL
+        : editingRule.dimension
+      : profile.filters.defaultFieldKey,
   );
   const [customPropKey, setCustomPropKey] = useState<string>(
     initialIsCustom && editingRule ? editingRule.dimension.slice('props.'.length) : '',
@@ -216,6 +242,19 @@ export function OverviewFilterPanel({
       setValueInput(editingRule.values[0] ?? '');
     }
   }, [editingRule]);
+
+  // Keep selected dimension valid when switching project types (e.g. Web -> Backend).
+  useEffect(() => {
+    if (editingRule) return;
+    if (
+      selectedFieldKey !== CUSTOM_PROP_SENTINEL &&
+      !isFilterFieldAllowed(projectType, selectedFieldKey)
+    ) {
+      setSelectedFieldKey(profile.filters.defaultFieldKey);
+      setValueInput('');
+      setSelectedValues([]);
+    }
+  }, [projectType, profile.filters.defaultFieldKey, selectedFieldKey, editingRule]);
 
   const activeFieldMeta = useMemo(
     () => FILTER_FIELDS.find((f) => f.key === selectedFieldKey) ?? FILTER_FIELDS[0],
@@ -278,20 +317,33 @@ export function OverviewFilterPanel({
     };
   }, [clientId, range, effectiveDimension, activeFieldMeta.suggestable, op, selectedFieldKey]);
 
+  const visiblePresets = useMemo(
+    () =>
+      profile.filters.presetIds
+        .map((id) => QUICK_PRESETS.find((p) => p.id === id))
+        .filter((p): p is QuickPreset => Boolean(p)),
+    [profile.filters.presetIds],
+  );
+
   const filteredGroups = useMemo(() => {
     const q = fieldSearch.trim().toLowerCase();
-    return GROUP_ORDER.map((g) => {
-      const items = FILTER_FIELDS.filter((f) => {
-        if (f.group !== g.id) return false;
-        if (!q) return true;
-        return (
-          t(f.labelKey).toLowerCase().includes(q) ||
-          f.key.toLowerCase().includes(q)
-        );
-      });
-      return { ...g, items };
-    }).filter((g) => g.items.length > 0);
-  }, [fieldSearch, t]);
+    return GROUP_ORDER.filter((g) => profile.filters.allowedGroups.includes(g.id))
+      .map((g) => {
+        const items = FILTER_FIELDS.filter((f) => {
+          if (f.group !== g.id) return false;
+          if (f.key !== CUSTOM_PROP_SENTINEL && !isFilterFieldAllowed(projectType, f.key)) {
+            return false;
+          }
+          if (!q) return true;
+          return (
+            formatFilterFieldLabel(f.key, t, projectType).toLowerCase().includes(q) ||
+            f.key.toLowerCase().includes(q)
+          );
+        });
+        return { ...g, items };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [fieldSearch, t, projectType, profile.filters.allowedGroups]);
 
   const filteredSuggestions = useMemo(() => {
     const q = valueInput.trim().toLowerCase();
@@ -386,7 +438,7 @@ export function OverviewFilterPanel({
             <Sparkles className="size-3 text-blue-400" />
             {t('overview.filter.quickPresets')}
           </span>
-          {QUICK_PRESETS.map((preset) => {
+          {visiblePresets.map((preset) => {
             const active = isPresetActive(preset);
             return (
               <button
@@ -457,7 +509,7 @@ export function OverviewFilterPanel({
                             : 'text-foreground/85 hover:bg-muted/50 hover:text-foreground',
                         )}
                       >
-                        <span className="truncate">{t(field.labelKey)}</span>
+                        <span className="truncate">{formatFilterFieldLabel(field.key, t, projectType)}</span>
                         {field.key !== CUSTOM_PROP_SENTINEL && (
                           <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">
                             {field.key.replace(/^props\./, '')}
@@ -704,6 +756,7 @@ export function OverviewFilterPanel({
 
 interface OverviewActiveFilterChipsProps {
   filters: OverviewFilterRule[];
+  projectType?: ProjectType;
   onEdit: (rule: OverviewFilterRule) => void;
   onInvertOp: (ruleId: string) => void;
   onRemove: (ruleId: string) => void;
@@ -713,6 +766,7 @@ interface OverviewActiveFilterChipsProps {
 
 export function OverviewActiveFilterChips({
   filters,
+  projectType = 'web',
   onEdit,
   onInvertOp,
   onRemove,
@@ -749,7 +803,7 @@ export function OverviewActiveFilterChips({
               title={t('overview.filter.clickToEdit')}
               className="cursor-pointer px-2.5 py-0.5 font-medium transition-colors hover:bg-white/5"
             >
-              {formatFilterFieldLabel(rule.dimension, t)}
+              {formatFilterFieldLabel(rule.dimension, t, projectType)}
             </button>
 
             <button

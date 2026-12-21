@@ -112,6 +112,26 @@ pnpm --dir sdks/node build && node --test sdks/node/test/*.mjs
 - **Synthetic Data Only**: Never include real user emails, tokens, domains, or production payloads in tests or screenshots.
 - **License Agreement**: By contributing to `crates/`, `migrations/`, `web/`, or `deploy/`, you agree to license your contributions under **AGPL-3.0-only**. By contributing to `sdks/*`, you agree to license your contributions under **MIT**.
 
+### Generating `CHANGELOG.md` and Release Notes
+
+`CHANGELOG.md` and GitHub Release notes are generated from Conventional Commits by [`git-cliff`](https://git-cliff.org/) configured via [`cliff.toml`](./cliff.toml):
+
+- **Automatic on release**: Pushing a `v*.*.*` tag automatically generates GitHub Release notes in `.github/workflows/release.yml` and opens a PR to refresh `CHANGELOG.md` via `.github/workflows/changelog.yml` (also runnable manually via `workflow_dispatch`).
+- **Local preview / regeneration**:
+
+```bash
+# Regenerate root CHANGELOG.md (works with local git-cliff or via npx)
+git-cliff -o CHANGELOG.md
+# or without installing git-cliff globally:
+npx --yes git-cliff -o CHANGELOG.md
+
+# Preview unreleased changes as an upcoming version before tagging
+npx --yes git-cliff --unreleased --tag v0.4.0
+
+# Preview notes for the latest v*.*.* tag (same output used in GitHub Releases)
+npx --yes git-cliff --latest --strip all
+```
+
 ## Verifying a deployment backup
 
 For L2–L4, apply the ClickHouse configuration in `deploy/clickhouse/trackdock_tuning.xml` before running the first backup. Keep both the PostgreSQL dump and the ClickHouse ZIP from the same run. The script checks gzip and ZIP integrity and requires `unzip` on the host. Schedule retention for the server-side copies in the backup disk as well as the exported files. Pause writes for a coordinated recovery point.

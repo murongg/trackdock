@@ -2957,6 +2957,28 @@ mod tests {
     use serde_json::json;
     use trackdock_core::SeriesSpec;
 
+    #[tokio::test]
+    async fn event_receipts_expire_by_receive_time_and_can_be_reused() {
+        use trackdock_core::MetadataStore;
+
+        let store = SqliteStore::open_in_memory().await.unwrap();
+        let project = store.ensure_default_project().await.unwrap().project_id;
+        let receipt_id = Uuid::now_v7();
+        let event_time = 1_760_054_400_000;
+        let claim = store.claim_event_id(project, receipt_id, event_time).await.unwrap().unwrap();
+        let received_at = store.export_metadata_snapshot().await.unwrap()["event_receipts"][0]["received_at"]
+            .as_i64().expect("server receive time must be persisted separately from event time");
+        assert_eq!(claim.created_at_ms, event_time);
+        assert!(received_at > event_time);
+        assert_eq!(claim.received_at_ms, received_at);
+        let expires_at = received_at + 7 * 86_400_000;
+        store.finish_event_claim(project, receipt_id, claim, true).await.unwrap();
+        store.prune_event_receipts(expires_at - 1).await.unwrap();
+        assert!(store.claim_event_id(project, receipt_id, event_time + 1).await.unwrap().is_none());
+        store.prune_event_receipts(expires_at).await.unwrap();
+        assert_eq!(store.claim_event_id(project, receipt_id, event_time + 1).await.unwrap().unwrap().created_at_ms, event_time + 1);
+    }
+
     fn make_synth_event(
         project_id: Uuid,
         name: &str,

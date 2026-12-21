@@ -16,6 +16,9 @@ pub enum TrackdockError {
     #[error("storage error: {0}")]
     Storage(String),
 
+    #[error("temporarily unavailable: {0}")]
+    Unavailable(String),
+
     #[error("not implemented: {0}")]
     NotImplemented(String),
 

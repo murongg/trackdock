@@ -68,16 +68,24 @@ export function SdkIntegrationPanel({
   data-track-screen-views="true"
   data-track-outgoing-links="true"
   data-track-attributes="true"
+  data-exclude-paths='["/admin/*", "/signin"]'
+  data-redact-params='["invite"]'
   defer
   async
 ></script>
 
 <script>
-  window.td = window.td || function () { (window.td.q = window.td.q || []).push(arguments); };
-  function onPurchaseConfirmed(profileId, amount, plan) {
+  window.td = window.td || function (...args) {
+    args.context = {
+      path: location.pathname, origin: location.origin, search: location.search,
+      referrer: document.referrer, timestamp: Date.now(),
+    };
+    (window.td.q = window.td.q || []).push(args);
+  };
+  function onPurchaseConfirmed(profileId, amount, plan, purchaseId) {
     window.td('identify', { profileId });
     window.td('track', 'plan_activated', { plan });
-    window.td('revenue', amount, 'USD', { plan });
+    window.td('revenue', amount, 'USD', { plan }, { eventId: purchaseId });
   }
 </script>`,
         },
@@ -101,6 +109,8 @@ const tdProps = buildTrackdockScriptProps({
   trackScreenViews: true,
   trackOutgoingLinks: true,
   trackAttributes: true,
+  excludePaths: ['/admin/*', '/signin'],
+  redactParams: ['invite'],
 });
 
 export function TrackdockHead() {
@@ -108,10 +118,10 @@ export function TrackdockHead() {
 }
 
 // Call from client-side event handlers
-export function onPurchaseConfirmed(profileId: string, plan: string, amountUsd: number) {
+export function onPurchaseConfirmed(profileId: string, plan: string, amountUsd: number, purchaseId: string) {
   identifyUser(profileId);
   setGlobalProperties({ plan });
-  trackRevenue(amountUsd, 'USD');
+  trackRevenue(amountUsd, 'USD', {}, { eventId: purchaseId });
 }
 
 export function onSignOut() {

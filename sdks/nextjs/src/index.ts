@@ -8,6 +8,10 @@ export interface TrackdockNextOptions {
   trackScreenViews?: boolean;
   trackOutgoingLinks?: boolean;
   trackAttributes?: boolean;
+  /** Exclude exact paths and subtrees such as `/admin/*`. */
+  excludePaths?: readonly string[];
+  /** Additional URL query parameters to remove, matched case-insensitively. */
+  redactParams?: readonly string[];
   globalProperties?: Record<string, unknown>;
 }
 
@@ -20,6 +24,8 @@ export interface TrackdockScriptDescriptor {
   'data-track-screen-views': string;
   'data-track-outgoing-links': string;
   'data-track-attributes': string;
+  'data-exclude-paths'?: string;
+  'data-redact-params'?: string;
 }
 
 /** Builds Next.js `<Script>` / `<script>` attributes for zero-bundle drop-in tracking. */
@@ -36,6 +42,8 @@ export function buildTrackdockScriptProps(
     'data-track-screen-views': options.trackScreenViews === false ? 'false' : 'true',
     'data-track-outgoing-links': options.trackOutgoingLinks ? 'true' : 'false',
     'data-track-attributes': options.trackAttributes === false ? 'false' : 'true',
+    ...(options.excludePaths && { 'data-exclude-paths': JSON.stringify(options.excludePaths) }),
+    ...(options.redactParams && { 'data-redact-params': JSON.stringify(options.redactParams) }),
   };
 }
 
@@ -47,9 +55,11 @@ export function buildTrackdockInitSnippet(options: TrackdockNextOptions): string
     trackScreenViews: options.trackScreenViews !== false,
     trackOutgoingLinks: Boolean(options.trackOutgoingLinks),
     trackAttributes: options.trackAttributes !== false,
+    excludePaths: options.excludePaths,
+    redactParams: options.redactParams,
     globalProperties: options.globalProperties ?? {},
-  });
-  return `window.td=window.td||function(){(window.td.q=window.td.q||[]).push(arguments);};window.td('init',${initCfg});`;
+  }).replace(/</g, '\\u003c');
+  return `window.td=window.td||(${queueCommand.toString()});window.td('init',${initCfg});`;
 }
 
 declare global {
@@ -62,6 +72,20 @@ declare global {
 }
 
 type EventProperties = Record<string, unknown>;
+
+/** Augment this interface to type custom event names and properties in your app. */
+export interface TrackdockEvents {}
+
+export interface EventOptions {
+  /** Stable business event identifier. Reuse it when retrying the same event. */
+  eventId?: string;
+}
+
+type EventArgs<Events> = {
+  [Name in keyof Events & string]: {} extends Events[Name]
+    ? [name: Name, properties?: Events[Name], options?: EventOptions]
+    : [name: Name, properties: Events[Name], options?: EventOptions];
+}[keyof Events & string];
 
 export interface AiGenerationInput {
   model: string;
@@ -76,14 +100,29 @@ export interface AiGenerationInput {
 
 function dispatch(...args: unknown[]): void {
   if (typeof window === 'undefined') return;
-  window.td ??= (...queued: unknown[]) => {
-    (window.td!.q ??= []).push(queued);
-  };
+  window.td ??= queueCommand.bind(undefined);
   window.td(...args);
 }
 
-export function trackEvent(name: string, properties: EventProperties = {}): void {
-  dispatch('track', name, properties);
+// Serialized into the inline bootstrap, so this function must be self-contained.
+function queueCommand(...args: unknown[]): void {
+  const location = window.location;
+  if (location) {
+    Object.assign(args, { context: {
+      path: location.pathname,
+      origin: location.origin,
+      search: location.search,
+      referrer: typeof document === 'undefined' ? '' : document.referrer,
+      timestamp: Date.now(),
+    } });
+  }
+  (window.td!.q ??= []).push(args);
+}
+
+export function trackEvent(...args: EventArgs<keyof TrackdockEvents extends never ? Record<string, EventProperties> : TrackdockEvents>): void;
+export function trackEvent(name: string, properties: unknown = {}, options?: EventOptions): void {
+  if (options) dispatch('track', name, properties, options);
+  else dispatch('track', name, properties);
 }
 
 export function trackScreenView(path?: string, properties: EventProperties = {}): void {
@@ -116,8 +155,9 @@ export function decrement(property: string, value = 1): void {
   dispatch('decrement', property, value);
 }
 
-export function trackRevenue(amount: number, currency = 'USD', properties: EventProperties = {}): void {
-  dispatch('revenue', amount, currency, properties);
+export function trackRevenue(amount: number, currency = 'USD', properties: EventProperties = {}, options?: EventOptions): void {
+  if (options) dispatch('revenue', amount, currency, properties, options);
+  else dispatch('revenue', amount, currency, properties);
 }
 
 export function setGlobalProperties(properties: EventProperties): void {
@@ -129,7 +169,7 @@ export function clear(): void {
 }
 
 export function trackAiGeneration(input: AiGenerationInput): void {
-  trackEvent('$ai_generation', {
+  dispatch('track', '$ai_generation', {
     model: input.model,
     provider: input.provider ?? 'custom',
     input_tokens: input.inputTokens ?? 0,

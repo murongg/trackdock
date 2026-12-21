@@ -1,10 +1,105 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import {
   buildTrackdockInitSnippet,
   buildTrackdockScriptProps,
   createAiCrawlerReporter,
+  trackEvent,
 } from '../dist/index.js';
+
+const tracker = readFileSync(new URL('../../../crates/trackdock-api/assets/td.js', import.meta.url), 'utf8');
+
+test('/td.js leaves the OpenPanel queue untouched', () => {
+  const op = () => {};
+  op.q = [['track', 'synthetic_openpanel_event']];
+  let reads = 0;
+  const window = { get op() { reads++; return op; } };
+  runInNewContext(tracker, { window, document: { querySelector: () => null } });
+  assert.equal(reads, 0);
+  assert.deepEqual(op.q, [['track', 'synthetic_openpanel_event']]);
+  assert.equal(typeof window.td, 'function');
+});
+
+test('the /op1.js fallback accepts the legacy queue and keeps the Trackdock API', () => {
+  const compatibility = readFileSync(new URL('../../../crates/trackdock-api/assets/op-compat.js', import.meta.url), 'utf8');
+  const op = () => {};
+  op.q = [['init', { clientId: 'td_pub_synth' }], ['track', 'legacy_event']];
+  const window = { op };
+  const sent = [];
+  runInNewContext(`(${compatibility})(function () { ${tracker} });`, {
+    window, document: { querySelector: () => null },
+    fetch: async (_, init) => { sent.push(JSON.parse(init.body)); },
+  });
+  assert.equal(window.op, window.td);
+  assert.deepEqual(sent.map(({ payload }) => payload.name), ['legacy_event']);
+});
+
+test('queues events when the async tracker loads before its inline configuration', () => {
+  const location = new URL('https://app.example.test/checkout');
+  const window = { location };
+  const sent = [];
+  let now = 1000;
+  const context = {
+    window, document: { querySelector: () => null }, URLSearchParams, Date: { now: () => now },
+    fetch: async (_, init) => { sent.push(JSON.parse(init.body)); },
+  };
+  runInNewContext(tracker, context);
+  window.td('track', 'before_config');
+  location.pathname = '/completed';
+  now = 5000;
+  window.td('init', { clientId: 'td_pub_synth' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].payload.path, '/checkout');
+  assert.equal(sent[0].payload.timestamp, 1000);
+});
+
+test('replays Next.js commands with their original page context and applies URL privacy rules', (t) => {
+  const options = {
+    clientId: 'td_pub_demo', apiUrl: 'https://analytics.example.test', trackScreenViews: false,
+    trackAttributes: false, excludePaths: ['/admin/*', '/signin'], redactParams: ['invite'],
+  };
+  const location = new URL('https://app.example.test/original?utm_source=synth');
+  const window = { location };
+  const document = { referrer: 'https://ref.example.test/?TOKEN=synth&ok=yes', querySelector: () => null };
+  const sent = [];
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const context = {
+    window, document, URL, URLSearchParams, Date: { now: () => now },
+    fetch: async (_, init) => { sent.push(JSON.parse(init.body)); },
+  };
+  globalThis.window = window;
+  globalThis.document = document;
+  try {
+    trackEvent('before_init', {}, { eventId: 'synth_signup_1' });
+    runInNewContext(buildTrackdockInitSnippet(options), context);
+    window.td('track', 'before_load');
+    window.td('screenView', '/manual?invite=synth&email=synth&ok=yes');
+    location.pathname = '/admin/private';
+    window.td('track', 'excluded');
+    location.pathname = '/later';
+    location.search = '?utm_source=later';
+    now = 5000;
+    runInNewContext(tracker, context);
+    window.td('track', 'live');
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+  }
+
+  assert.deepEqual(sent.map(({ payload }) => payload.name), ['before_init', 'before_load', 'screen_view', 'live']);
+  assert.equal(sent[0].payload.path, '/original');
+  assert.equal(sent[0].payload.eventId, 'synth_signup_1');
+  assert.deepEqual(sent.map(({ payload }) => [payload.path, payload.timestamp, payload.utmSource]), [
+    ['/original', 1000, 'synth'], ['/original', 1000, 'synth'], ['/manual?ok=yes', 1000, 'synth'], ['/later', 5000, 'later'],
+  ]);
+  assert.equal(sent[1].payload.referrer, 'https://ref.example.test/?ok=yes');
+  const props = buildTrackdockScriptProps(options);
+  assert.deepEqual(JSON.parse(props['data-exclude-paths']), options.excludePaths);
+  assert.deepEqual(JSON.parse(props['data-redact-params']), options.redactParams);
+});
 
 test('buildTrackdockScriptProps generates valid drop-in /td.js script attributes', () => {
   const props = buildTrackdockScriptProps({

@@ -9,11 +9,15 @@
     trackScreenViews: false,
     trackOutgoingLinks: false,
     trackAttributes: false,
+    excludePaths: [],
+    redactParams: ['token', 'key', 'email'],
     globalProperties: {},
   };
   var profileId;
   var lastPath;
   var listenersBound = false;
+  var booting = true;
+  var pending = [];
 
   function scriptEl() {
     return (
@@ -30,10 +34,45 @@
     return '/e';
   }
 
-  function readUtm() {
+  function snapshot() {
+    return {
+      path: w.location ? w.location.pathname : '/',
+      origin: w.location ? w.location.origin : '',
+      search: w.location ? w.location.search : '',
+      referrer: d.referrer || '',
+      timestamp: Date.now(),
+    };
+  }
+
+  function excludesPath(value) {
+    var path = value.split(/[?#]/, 1)[0];
+    return cfg.excludePaths.some(function (pattern) {
+      if (!pattern.endsWith('/*')) return path === pattern;
+      var root = pattern.slice(0, -2);
+      return path === root || path.indexOf(root + '/') === 0;
+    });
+  }
+
+  function redactUrl(value) {
+    var queryStart = value.indexOf('?');
+    var hashStart = value.indexOf('#');
+    if (queryStart === -1 || (hashStart !== -1 && hashStart < queryStart)) return value;
+    var end = hashStart === -1 ? value.length : hashStart;
+    var params = new URLSearchParams(value.slice(queryStart + 1, end));
+    var names = [];
+    params.forEach(function (_, name) {
+      if (cfg.redactParams.indexOf(name.toLowerCase()) !== -1) names.push(name);
+    });
+    if (!names.length) return value;
+    names.forEach(function (name) { params.delete(name); });
+    var query = params.toString();
+    return value.slice(0, queryStart) + (query ? '?' + query : '') + value.slice(end);
+  }
+
+  function readUtm(search) {
     var out = {};
     try {
-      var p = new URLSearchParams(w.location.search);
+      var p = new URLSearchParams(search);
       var map = {
         utm_source: 'utmSource',
         utm_medium: 'utmMedium',
@@ -42,15 +81,20 @@
         utm_content: 'utmContent',
       };
       for (var k in map) {
-        var v = p.get(k);
+        var v = cfg.redactParams.indexOf(k) === -1 ? p.get(k) : null;
         if (v) out[map[k]] = v;
       }
     } catch (_) {}
     return out;
   }
 
-  function send(envelope) {
-    if (!cfg.clientId) return;
+  function send(envelope, context) {
+    if (!cfg.clientId || excludesPath(context.path)) return;
+    var payload = envelope.payload;
+    if (typeof payload.path === 'string') {
+      if (excludesPath(payload.path)) return;
+      payload.path = redactUrl(payload.path);
+    }
     envelope.clientId = cfg.clientId;
     var url = (cfg.apiUrl || defaultEndpoint()).replace(/\/$/, '');
     var body = JSON.stringify(envelope);
@@ -79,19 +123,19 @@
     return out;
   }
 
-  function basePayload(extra) {
-    var utm = readUtm();
+  function basePayload(context, extra) {
+    var utm = readUtm(context.search);
     var p = {
       profileId: profileId,
-      path: w.location ? w.location.pathname : '/',
-      origin: w.location ? w.location.origin : '',
-      referrer: d.referrer || '',
+      path: context.path,
+      origin: context.origin,
+      referrer: redactUrl(context.referrer),
       utmSource: utm.utmSource,
       utmMedium: utm.utmMedium,
       utmCampaign: utm.utmCampaign,
       utmTerm: utm.utmTerm,
       utmContent: utm.utmContent,
-      timestamp: Date.now(),
+      timestamp: context.timestamp,
     };
     if (extra) {
       for (var k in extra) p[k] = extra[k];
@@ -99,24 +143,24 @@
     return p;
   }
 
-  function track(name, props) {
+  function track(name, props, context, options) {
     if (!name) return;
     send({
       type: 'track',
-      payload: basePayload({ name: String(name), properties: mergeProps(props) }),
-    });
+      payload: basePayload(context, { name: String(name), eventId: options && options.eventId, properties: mergeProps(props) }),
+    }, context);
   }
 
-  function screenView(path, props) {
-    var target = path || (w.location ? w.location.pathname : '/');
+  function screenView(path, props, context) {
+    var target = path || context.path;
     lastPath = target;
     send({
       type: 'track',
-      payload: basePayload({ name: 'screen_view', path: target, properties: mergeProps(props) }),
-    });
+      payload: basePayload(context, { name: 'screen_view', path: target, properties: mergeProps(props) }),
+    }, context);
   }
 
-  function identify(idOrTraits, traits) {
+  function identify(idOrTraits, traits, context) {
     var t =
       typeof idOrTraits === 'string'
         ? Object.assign({}, traits || {}, { profileId: idOrTraits })
@@ -131,10 +175,10 @@
         firstName: t.firstName,
         lastName: t.lastName,
         avatar: t.avatar,
-        timestamp: Date.now(),
+        timestamp: context.timestamp,
         properties: mergeProps(t.properties),
       },
-    });
+    }, context);
   }
 
   function bindAutoListeners() {
@@ -142,18 +186,19 @@
     listenersBound = true;
 
     if (cfg.trackScreenViews) {
-      screenView();
       var check = function () {
-        var cur = w.location ? w.location.pathname : '/';
-        if (cur !== lastPath) screenView(cur);
+        var context = snapshot();
+        if (context.path !== lastPath) screenView(context.path, undefined, context);
       };
-      if (w.history && w.history.pushState) {
-        var origPush = w.history.pushState.bind(w.history);
-        w.history.pushState = function () {
-          origPush.apply(w.history, arguments);
+      check();
+      ['pushState', 'replaceState'].forEach(function (method) {
+        if (!w.history || !w.history[method]) return;
+        var original = w.history[method].bind(w.history);
+        w.history[method] = function () {
+          original.apply(null, arguments);
           check();
         };
-      }
+      });
       w.addEventListener('popstate', check);
     }
 
@@ -163,6 +208,7 @@
         function (ev) {
           var target = ev.target;
           if (!target || !target.closest) return;
+          var context = snapshot();
           if (cfg.trackAttributes) {
             var trackedEl = target.closest('[data-track]');
             if (trackedEl) {
@@ -175,7 +221,7 @@
                     attrs[a.name.slice(11)] = a.value;
                   }
                 }
-                track(evName, attrs);
+                track(evName, attrs, context);
               }
             }
           }
@@ -185,7 +231,7 @@
               try {
                 var u = new URL(anchor.getAttribute('href'), w.location.href);
                 if (u.origin !== w.location.origin && (u.protocol === 'http:' || u.protocol === 'https:')) {
-                  track('link_out', { href: u.href, host: u.host });
+                  track('link_out', { href: redactUrl(u.href), host: u.host }, context);
                 }
               } catch (_) {}
             }
@@ -196,43 +242,63 @@
     }
   }
 
-  function dispatch(cmd, a, b, c) {
+  function strings(value) {
+    return Array.isArray(value) ? value.filter(function (item) { return typeof item === 'string'; }) : [];
+  }
+
+  function listAttribute(script, name) {
+    try { return JSON.parse(script.getAttribute(name)); } catch (_) { return []; }
+  }
+
+  function run(args) {
+    var cmd = args[0], a = args[1], b = args[2], c = args[3];
+    var context = args.context || snapshot();
+    if (!cfg.clientId && cmd !== 'init') {
+      pending.push(Object.assign(Array.prototype.slice.call(args), { context: context }));
+      return;
+    }
     if (cmd === 'init' && a && typeof a === 'object') {
       if (a.clientId) cfg.clientId = String(a.clientId);
       if (a.apiUrl) cfg.apiUrl = String(a.apiUrl);
-      if (a.trackScreenViews) cfg.trackScreenViews = true;
-      if (a.trackOutgoingLinks) cfg.trackOutgoingLinks = true;
-      if (a.trackAttributes) cfg.trackAttributes = true;
+      if (typeof a.trackScreenViews === 'boolean') cfg.trackScreenViews = a.trackScreenViews;
+      if (typeof a.trackOutgoingLinks === 'boolean') cfg.trackOutgoingLinks = a.trackOutgoingLinks;
+      if (typeof a.trackAttributes === 'boolean') cfg.trackAttributes = a.trackAttributes;
+      if (a.excludePaths) cfg.excludePaths = strings(a.excludePaths);
+      if (a.redactParams) cfg.redactParams = ['token', 'key', 'email'].concat(strings(a.redactParams).map(function (name) { return name.toLowerCase(); }));
       if (a.globalProperties) cfg.globalProperties = Object.assign({}, cfg.globalProperties, a.globalProperties);
-      bindAutoListeners();
+      if (cfg.clientId) {
+        pending.splice(0).forEach(run);
+        if (!booting) bindAutoListeners();
+      }
     } else if (cmd === 'track') {
-      track(a, b);
+      track(a, b, context, c);
     } else if (cmd === 'screenView') {
-      screenView(a, b);
+      screenView(a, b, context);
     } else if (cmd === 'identify') {
-      identify(a, b);
+      identify(a, b, context);
     } else if (cmd === 'alias') {
       if (a) {
         profileId = String(a);
-        send({ type: 'alias', payload: { profileId: profileId, deviceId: b, timestamp: Date.now() } });
+        send({ type: 'alias', payload: { profileId: profileId, deviceId: b, timestamp: context.timestamp } }, context);
       }
     } else if (cmd === 'increment' || cmd === 'decrement') {
       if (a) {
         send({
           type: cmd,
-          payload: { profileId: profileId, property: String(a), value: typeof b === 'number' ? b : 1, timestamp: Date.now() },
-        });
+          payload: { profileId: profileId, property: String(a), value: typeof b === 'number' ? b : 1, timestamp: context.timestamp },
+        }, context);
       }
     } else if (cmd === 'revenue') {
       send({
         type: 'revenue',
-        payload: basePayload({
+        payload: basePayload(context, {
           name: '$revenue',
+          eventId: args[4] && args[4].eventId,
           revenue: Number(a) || 0,
           currency: (b || 'USD').toUpperCase(),
           properties: mergeProps(c),
         }),
-      });
+      }, context);
     } else if (cmd === 'setGlobalProperties' && a) {
       cfg.globalProperties = Object.assign({}, cfg.globalProperties, a);
     } else if (cmd === 'clear') {
@@ -242,22 +308,26 @@
   }
 
   var prevTd = w.td && w.td.q ? w.td.q.slice() : [];
-  var prevOp = w.op && w.op.q ? w.op.q.slice() : [];
-  w.td = dispatch;
-  if (!w.op || w.op.q) w.op = dispatch;
+  w.td = function () { run(arguments); };
 
   var s = scriptEl();
   if (s && s.getAttribute('data-client-id')) {
-    dispatch('init', {
+    run(['init', {
       clientId: s.getAttribute('data-client-id'),
       apiUrl: s.getAttribute('data-api-url') || defaultEndpoint(),
       trackScreenViews: s.getAttribute('data-track-screen-views') !== 'false',
       trackOutgoingLinks: s.getAttribute('data-track-outgoing-links') === 'true',
       trackAttributes: s.getAttribute('data-track-attributes') !== 'false',
-    });
+      excludePaths: listAttribute(s, 'data-exclude-paths'),
+      redactParams: listAttribute(s, 'data-redact-params'),
+    }]);
+  } else {
+    // Client helpers may queue events before the inline configuration runs.
+    var initIndex = prevTd.findIndex(function (args) { return args[0] === 'init'; });
+    if (initIndex !== -1) run(prevTd.splice(initIndex, 1)[0]);
   }
 
-  prevTd.concat(prevOp).forEach(function (args) {
-    dispatch.apply(null, args);
-  });
+  prevTd.forEach(run);
+  booting = false;
+  if (cfg.clientId) bindAutoListeners();
 })(window, document);

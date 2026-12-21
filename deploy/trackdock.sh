@@ -11,6 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${TRACKDOCK_ENV_FILE:-${SCRIPT_DIR}/.env}"
 BACKUP_DIR="${SCRIPT_DIR}/backups"
+PROXY_DIR="${SCRIPT_DIR}/proxy"
 COMPOSE_PROJECT="${TRACKDOCK_COMPOSE_PROJECT:-trackdock}"
 
 # ---- Formatting helpers ----
@@ -37,6 +38,7 @@ Trackdock Deployment & Progressive Upgrade CLI
 
 Usage:
   ./deploy/trackdock.sh install [l0|l1|l2|l3|l4] [options]
+  ./deploy/trackdock.sh proxy <caddy|nginx|caddy-host|none> --domain <host> [options]
   ./deploy/trackdock.sh upgrade <l1|l2|l3|l4> [options]
   ./deploy/trackdock.sh update [options]
   ./deploy/trackdock.sh import <openpanel|plausible|umami> [import-args...]
@@ -48,6 +50,12 @@ Usage:
 Commands:
   install [tier]   Deploy Trackdock at the requested tier (default: l0).
                    Creates deploy/.env with random secrets on first run.
+                   Pass --domain <host> [--proxy caddy|nginx|caddy-host] to configure HTTPS proxy.
+  proxy <mode>     Configure reverse proxy & HTTPS for an existing or fresh deployment:
+                     caddy       Run bundled Caddy container on ports 80/443 (auto HTTPS).
+                     nginx       Generate host Nginx config in deploy/proxy/ (for shared servers).
+                     caddy-host  Generate host Caddyfile snippet in deploy/proxy/ (for shared servers).
+                     none        Disable reverse proxy and expose Trackdock directly on --port.
   upgrade <tier>   Upgrade from current tier to a higher tier (e.g. l0 -> l1 -> l2 -> l3 -> l4).
                    Automatically runs: backup -> start target DB/infra -> graceful drain ->
                    migrate-meta / migrate-store -> switch compose tier -> /healthz check.
@@ -56,36 +64,41 @@ Commands:
   import <src>     Import historical data from OpenPanel, Plausible CE, or Umami into the running stack.
   backup           Create a point-in-time backup (SQLite VACUUM INTO for L0; pg_dump for L1+, plus ClickHouse for L2+).
   status           Show running containers and live /healthz topology.
-  logs [service]   Tail logs for trackdock (or a specific service such as postgres/clickhouse).
+  logs [service]   Tail logs for trackdock (or a specific service such as postgres/clickhouse/caddy).
   down             Stop containers while preserving all persistent data volumes.
 
 Options:
-  --image <ref>    Override TRACKDOCK_IMAGE (e.g. ghcr.io/trackdock/trackdock:v0.2.0)
+  --image <ref>    Override TRACKDOCK_IMAGE (e.g. ghcr.io/trackdock/trackdock:v0.3.0)
   --build          Build the Trackdock Docker image locally from ../Dockerfile
   --port <port>    Host HTTP port (default: 3000)
+  --domain <host>  Public domain (e.g. analytics.example.com); enables TRACKDOCK_TRUST_PROXY & PUBLIC_URL
+  --proxy <mode>   Reverse proxy mode: caddy (bundled container), nginx (host config), caddy-host, or none
+  --email <addr>   Optional ACME email for Caddy Let's Encrypt certificates
   --days <N>       Historical days to backfill during migrate-store (default: 3650)
   --dry-run        Print the exact upgrade/migration steps without executing them
   -y, --yes        Skip interactive confirmation prompts
   -h, --help       Show this help message
 
 Examples:
-  # 1. Start minimal L0 (SQLite) built locally from source
-  ./deploy/trackdock.sh install l0 --build
+  # 1. Start minimal L0 (SQLite) on a fresh VPS with automatic Caddy HTTPS
+  ./deploy/trackdock.sh install l0 --domain analytics.example.com --proxy caddy
 
-  # 2. Preview L0 -> L1 (PostgreSQL) migration plan without making changes
+  # 2. Deploy L1 on a shared server (80/443 already used by host Nginx) on port 3100
+  ./deploy/trackdock.sh install l1 --port 3100 --domain analytics.example.com --proxy nginx
+
+  # 3. Generate/update Nginx or Caddy proxy config anytime on an existing deployment
+  ./deploy/trackdock.sh proxy nginx --domain analytics.example.com --port 3100
+
+  # 4. Preview L0 -> L1 (PostgreSQL) migration plan without making changes
   ./deploy/trackdock.sh upgrade l1 --dry-run
 
-  # 3. Upgrade L0 -> L1 (migrates SQLite metadata + 3650d events into PostgreSQL)
+  # 5. Upgrade L0 -> L1 / L1 -> L2 / L4
   ./deploy/trackdock.sh upgrade l1
-
-  # 4. Upgrade L1 -> L2 (adds ClickHouse 25.10 and backfills historical events)
   ./deploy/trackdock.sh upgrade l2 --days 365
-
-  # 5. Upgrade L2 -> L3 (adds NATS JetStream) or L2 -> L4 (adds NATS + Valkey)
   ./deploy/trackdock.sh upgrade l4
 
   # 6. Upgrade Trackdock version in-place on the current tier
-  ./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.2.0
+  ./deploy/trackdock.sh update --image ghcr.io/trackdock/trackdock:v0.3.0
 EOF
 }
 
@@ -225,7 +238,149 @@ dc() {
   shift
   local file
   file="$(compose_file_for "$tier")"
-  docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$file" "$@"
+  local compose_args=(-p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$file")
+  local proxy_mode
+  proxy_mode="$(env_get TRACKDOCK_PROXY || echo none)"
+  if [[ "$proxy_mode" == "caddy" ]]; then
+    local caddy_file="${SCRIPT_DIR}/docker-compose.caddy.yml"
+    [[ -f "$caddy_file" ]] || die "Caddy overlay not found: ${caddy_file}"
+    compose_args+=(-f "$caddy_file")
+  fi
+  docker compose "${compose_args[@]}" "$@"
+}
+
+# ---- Reverse proxy config generators (Caddy & Nginx) ----
+normalize_domain() {
+  local raw="$1"
+  raw="${raw#https://}"
+  raw="${raw#http://}"
+  raw="${raw%%/*}"
+  raw="${raw%:*}"
+  [[ "$raw" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] \
+    || die "Invalid domain '${1}'. Expected a bare hostname like analytics.example.com."
+  printf "%s" "$raw"
+}
+
+write_caddyfile() {
+  local domain="$1"
+  local upstream="$2"
+  local dest="$3"
+  local email="${4:-}"
+  if [[ -n "$email" ]]; then
+    [[ "$email" =~ ^[^[:space:]]+@[^[:space:]]+\.[^[:space:]]+$ ]] \
+      || die "Invalid email '${email}'. Expected an address like ops@example.com."
+  fi
+  mkdir -p "$PROXY_DIR"
+  {
+    if [[ -n "$email" ]]; then
+      printf "{\n\temail %s\n}\n\n" "$email"
+    fi
+    cat <<EOF
+${domain} {
+	encode zstd gzip
+
+	# Flush immediately so /v1/live/stream SSE updates arrive without buffering
+	reverse_proxy ${upstream} {
+		flush_interval -1
+	}
+}
+EOF
+  } > "$dest"
+}
+
+write_nginx_conf() {
+  local domain="$1"
+  local port="$2"
+  local dest="$3"
+  mkdir -p "$PROXY_DIR"
+  cat > "$dest" <<EOF
+# Managed by deploy/trackdock.sh — drop into /etc/nginx/sites-available/ or /etc/nginx/conf.d/
+# Then run: sudo nginx -t && sudo systemctl reload nginx
+# For Let's Encrypt TLS: sudo certbot --nginx -d ${domain}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${domain};
+
+    client_max_body_size 2m;
+
+    # Disable proxy buffering on SSE live stream for instant Realtime updates
+    location = /v1/live/stream {
+        proxy_pass http://127.0.0.1:${port};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:${port};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+EOF
+}
+
+configure_proxy() {
+  local mode="$1"
+  local raw_domain="${2:-}"
+  local email="${3:-}"
+  local port
+  port="$(env_get TRACKDOCK_PORT || echo 3000)"
+
+  case "$mode" in
+    none)
+      env_set TRACKDOCK_PROXY "none"
+      env_set TRACKDOCK_BIND_HOST "0.0.0.0"
+      env_set TRACKDOCK_TRUST_PROXY "false"
+      env_set TRACKDOCK_PUBLIC_URL ""
+      ok "Reverse proxy disabled (Trackdock binds directly on 0.0.0.0:${port})."
+      return 0
+      ;;
+    caddy|nginx|caddy-host)
+      [[ -n "$raw_domain" ]] || die "--proxy ${mode} requires --domain <hostname> (e.g. --domain analytics.example.com)."
+      local domain
+      domain="$(normalize_domain "$raw_domain")"
+      env_set TRACKDOCK_PROXY "$mode"
+      env_set TRACKDOCK_DOMAIN "$domain"
+      env_set TRACKDOCK_PUBLIC_URL "https://${domain}"
+      # Lock host port to loopback whenever a reverse proxy sits in front so clients cannot spoof IP headers
+      env_set TRACKDOCK_BIND_HOST "127.0.0.1"
+      env_set TRACKDOCK_TRUST_PROXY "true"
+      if [[ -n "$email" ]]; then
+        env_set TRACKDOCK_ACME_EMAIL "$email"
+      fi
+
+      if [[ "$mode" == "caddy" ]]; then
+        write_caddyfile "$domain" "trackdock:3000" "${PROXY_DIR}/Caddyfile" "$email"
+        ok "Configured bundled Caddy HTTPS proxy -> ${PROXY_DIR}/Caddyfile (ports 80/443 -> trackdock:3000)"
+      elif [[ "$mode" == "caddy-host" ]]; then
+        write_caddyfile "$domain" "127.0.0.1:${port}" "${PROXY_DIR}/Caddyfile.host" "$email"
+        ok "Generated host Caddy snippet -> ${PROXY_DIR}/Caddyfile.host"
+        info "Append to your host Caddyfile and reload:"
+        printf "  cat %s | sudo tee -a /etc/caddy/Caddyfile && sudo systemctl reload caddy\n" "${PROXY_DIR}/Caddyfile.host"
+      elif [[ "$mode" == "nginx" ]]; then
+        write_nginx_conf "$domain" "$port" "${PROXY_DIR}/nginx-${domain}.conf"
+        ok "Generated host Nginx config -> ${PROXY_DIR}/nginx-${domain}.conf"
+        info "Install into Nginx and issue TLS certificate:"
+        printf "  sudo cp %s /etc/nginx/conf.d/trackdock.conf && sudo nginx -t && sudo systemctl reload nginx\n" "${PROXY_DIR}/nginx-${domain}.conf"
+        printf "  sudo certbot --nginx -d %s\n" "$domain"
+      fi
+      ;;
+    *)
+      die "Unknown proxy mode '${mode}'. Expected one of: caddy, nginx, caddy-host, none."
+      ;;
+  esac
 }
 
 confirm_or_abort() {
@@ -336,6 +491,9 @@ cmd_install() {
   local do_build="false"
   local custom_image=""
   local custom_port=""
+  local domain=""
+  local proxy_mode=""
+  local acme_email=""
 
   if [[ $# -gt 0 && "$1" != --* && "$1" != -* ]]; then
     tier="$1"
@@ -345,18 +503,29 @@ cmd_install() {
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --build) do_build="true"; shift ;;
-      --image) custom_image="${2:?--image requires a value}"; shift 2 ;;
-      --port)  custom_port="${2:?--port requires a value}"; shift 2 ;;
+      --build)  do_build="true"; shift ;;
+      --image)  custom_image="${2:?--image requires a value}"; shift 2 ;;
+      --port)   custom_port="${2:?--port requires a value}"; shift 2 ;;
+      --domain) domain="${2:?--domain requires a hostname}"; shift 2 ;;
+      --proxy)  proxy_mode="${2:?--proxy requires caddy, nginx, caddy-host, or none}"; shift 2 ;;
+      --email)  acme_email="${2:?--email requires an address}"; shift 2 ;;
       -y|--yes) shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "Unknown option for install: $1" ;;
     esac
   done
 
+  if [[ -n "$domain" && -z "$proxy_mode" ]]; then
+    proxy_mode="caddy"
+  fi
+
   require_prereqs
   ensure_env_file "$tier" "$custom_image" "$custom_port"
   env_set TRACKDOCK_TIER "$tier"
+
+  if [[ -n "$proxy_mode" ]]; then
+    configure_proxy "$proxy_mode" "$domain" "$acme_email"
+  fi
 
   info "Deploying Trackdock ${C_BOLD}$(tier_desc "$tier")${C_RESET}..."
   prepare_image "$tier" "$do_build" "$custom_image"
@@ -365,7 +534,59 @@ cmd_install() {
   local port
   port="$(env_get TRACKDOCK_PORT || echo 3000)"
   wait_healthz "$port" 90
-  ok "Trackdock $(upper "$tier") is ready at http://127.0.0.1:${port}"
+  if [[ "$proxy_mode" == "caddy" ]]; then
+    ok "Trackdock $(upper "$tier") is ready at https://$(env_get TRACKDOCK_DOMAIN) (and http://127.0.0.1:${port})"
+  else
+    ok "Trackdock $(upper "$tier") is ready at http://127.0.0.1:${port}"
+  fi
+}
+
+cmd_proxy() {
+  [[ $# -gt 0 ]] || die "proxy requires a mode: caddy, nginx, caddy-host, or none."
+  local mode="$1"
+  shift
+  local domain=""
+  local custom_port=""
+  local acme_email=""
+  local dry_run="false"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --domain)  domain="${2:?--domain requires a hostname}"; shift 2 ;;
+      --port)    custom_port="${2:?--port requires a value}"; shift 2 ;;
+      --email)   acme_email="${2:?--email requires an address}"; shift 2 ;;
+      --dry-run) dry_run="true"; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "Unknown option for proxy: $1" ;;
+    esac
+  done
+
+  ensure_env_file "l0" "" "$custom_port"
+  if [[ -z "$domain" ]]; then
+    domain="$(env_get TRACKDOCK_DOMAIN || true)"
+  fi
+
+  configure_proxy "$mode" "$domain" "$acme_email"
+
+  if [[ "$dry_run" == "true" ]]; then
+    ok "Dry-run: config files and ${ENV_FILE} updated without restarting containers."
+    return 0
+  fi
+
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    local tier
+    tier="$(env_get TRACKDOCK_TIER || echo l0)"
+    if [[ "$mode" == "caddy" ]]; then
+      info "Applying bundled Caddy HTTPS overlay on $(upper "$tier")..."
+      dc "$tier" up -d
+      # Reload Caddy in case it was already running before domain/email changed
+      dc "$tier" exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+      ok "Bundled Caddy proxy is running for https://$(env_get TRACKDOCK_DOMAIN)"
+    elif docker compose -p "$COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$(compose_file_for "$tier")" ps --status running --services 2>/dev/null | grep -qx "trackdock"; then
+      info "Reloading stack so updated proxy env & bind address take effect..."
+      dc "$tier" up -d --remove-orphans
+    fi
+  fi
 }
 
 cmd_upgrade() {
@@ -617,6 +838,7 @@ main() {
   shift
   case "$cmd" in
     install) cmd_install "$@" ;;
+    proxy)   cmd_proxy "$@" ;;
     upgrade) cmd_upgrade "$@" ;;
     update)  cmd_update "$@" ;;
     import)  cmd_import "$@" ;;

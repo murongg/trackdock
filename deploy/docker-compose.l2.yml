@@ -42,13 +42,15 @@ services:
       clickhouse:
         condition: service_healthy
     ports:
-      - "${TRACKDOCK_PORT:-3000}:3000"
+      - "${TRACKDOCK_BIND_HOST:-0.0.0.0}:${TRACKDOCK_PORT:-3000}:3000"
     environment:
       TRACKDOCK_BIND: "0.0.0.0:3000"
       TRACKDOCK_DATA_DIR: "/data"
       DATABASE_URL: "postgres://trackdock:${POSTGRES_PASSWORD}@postgres:5432/trackdock"
       EVENT_STORE_URL: "clickhouse://trackdock:${CLICKHOUSE_PASSWORD}@clickhouse:8123/trackdock"
       TRACKDOCK_AUTH_SECRET:
+      TRACKDOCK_TRUST_PROXY: "${TRACKDOCK_TRUST_PROXY:-false}"
+      TRACKDOCK_PUBLIC_URL: "${TRACKDOCK_PUBLIC_URL:-}"
       TRACKDOCK_REQUIRE_AUTH: "${TRACKDOCK_REQUIRE_AUTH:-true}"
       ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
       ALLOW_INVITATION: "${ALLOW_INVITATION:-true}"

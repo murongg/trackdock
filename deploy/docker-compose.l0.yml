@@ -6,11 +6,13 @@ services:
       context: ..
       dockerfile: Dockerfile
     ports:
-      - "${TRACKDOCK_PORT:-3000}:3000"
+      - "${TRACKDOCK_BIND_HOST:-0.0.0.0}:${TRACKDOCK_PORT:-3000}:3000"
     environment:
       TRACKDOCK_BIND: "0.0.0.0:3000"
       TRACKDOCK_DATA_DIR: "/data"
       TRACKDOCK_AUTH_SECRET:
+      TRACKDOCK_TRUST_PROXY: "${TRACKDOCK_TRUST_PROXY:-false}"
+      TRACKDOCK_PUBLIC_URL: "${TRACKDOCK_PUBLIC_URL:-}"
       TRACKDOCK_REQUIRE_AUTH: "${TRACKDOCK_REQUIRE_AUTH:-true}"
       ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-true}"
       ALLOW_INVITATION: "${ALLOW_INVITATION:-true}"

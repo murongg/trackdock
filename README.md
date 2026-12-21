@@ -276,14 +276,25 @@ Install in one line (downloads `deploy/trackdock.sh` + compose files into `./tra
 # One-line install (default L0 SQLite; pass l1/l2/l3/l4 for higher tiers)
 curl -fsSL https://trackdock.dev/install.sh | bash
 
+# Fresh VPS with automatic Caddy HTTPS (ports 80/443 free)
+curl -fsSL https://trackdock.dev/install.sh | bash -s -- l0 --domain analytics.example.com --proxy caddy
+
+# Shared VPS (ports 80/443 already used by host Nginx/Caddy) — binds 127.0.0.1:3100 + generates Nginx config
+curl -fsSL https://trackdock.dev/install.sh | bash -s -- l1 --port 3100 --domain analytics.example.com --proxy nginx
+
 # Or download ./trackdock/deploy/* without starting containers
 curl -fsSL https://trackdock.dev/install.sh | bash -s -- --download-only
 ```
 
-Then use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to upgrade between tiers with automatic backup + metadata/event migration, or update Trackdock in-place:
+Then use [`deploy/trackdock.sh`](./deploy/trackdock.sh) to configure/switch reverse proxies (`caddy`, `nginx`, `caddy-host`, `none`), upgrade between tiers with automatic backup + metadata/event migration, or update Trackdock in-place:
 
 ```bash
 cd trackdock
+
+# Configure HTTPS reverse proxy anytime (auto-sets TRACKDOCK_TRUST_PROXY, TRACKDOCK_PUBLIC_URL, 127.0.0.1 bind)
+./deploy/trackdock.sh proxy caddy --domain analytics.example.com --email ops@example.com
+./deploy/trackdock.sh proxy nginx --domain analytics.example.com --port 3100
+./deploy/trackdock.sh proxy caddy-host --domain analytics.example.com --port 3100
 
 # 1. Preview an upgrade plan safely without making changes
 ./deploy/trackdock.sh upgrade l1 --dry-run

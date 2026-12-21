@@ -4,6 +4,8 @@
 #   curl -fsSL https://trackdock.dev/install.sh | bash
 #   curl -fsSL https://trackdock.dev/install.sh | bash -s -- l2
 #   curl -fsSL https://trackdock.dev/install.sh | bash -s -- l1 --port 8080
+#   curl -fsSL https://trackdock.dev/install.sh | bash -s -- l0 --domain analytics.example.com --proxy caddy
+#   curl -fsSL https://trackdock.dev/install.sh | bash -s -- l1 --port 3100 --domain analytics.example.com --proxy nginx
 #   curl -fsSL https://trackdock.dev/install.sh | bash -s -- --download-only
 
 set -euo pipefail
@@ -59,6 +61,9 @@ Options:
   --dir <path>       Target directory (default: ./trackdock)
   --download-only    Download deploy/ files without starting Docker containers
   --port <port>      Host HTTP port passed to trackdock.sh (default: 3000)
+  --domain <host>    Public domain (enables TRACKDOCK_TRUST_PROXY & HTTPS reverse proxy)
+  --proxy <mode>     Reverse proxy mode: caddy (auto HTTPS), nginx, caddy-host, or none
+  --email <addr>     Optional ACME email for Caddy Let's Encrypt certificates
   --image <ref>      Docker image ref passed to trackdock.sh
   --dry-run          Preview actions without executing
   -y, --yes          Skip confirmation prompts
@@ -82,6 +87,7 @@ FILES=(
   "docker-compose.l2.yml"
   "docker-compose.l3.yml"
   "docker-compose.l4.yml"
+  "docker-compose.caddy.yml"
   "clickhouse/trackdock_tuning.xml"
 )
 

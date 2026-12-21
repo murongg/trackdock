@@ -5,6 +5,7 @@
 # Local runtime data & SQLite files
 /data/
 deploy/backups/
+deploy/proxy/
 *.db
 *.db-wal
 *.db-shm

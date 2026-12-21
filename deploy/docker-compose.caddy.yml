@@ -1,0 +1,20 @@
+# Optional bundled Caddy 2 HTTPS reverse-proxy overlay (used when TRACKDOCK_PROXY=caddy).
+# Automatically terminates Let's Encrypt TLS on ports 80/443 and forwards SSE unbuffered to trackdock:3000.
+services:
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      - trackdock
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -74,6 +74,16 @@ function formatDate(ms: number): string {
   });
 }
 
+function resolveTopologyTier(topology?: AdminOverviewDto['topology']): string {
+  if (!topology) return 'L0';
+  if (topology.tier) return topology.tier.toUpperCase();
+  if (topology.cache === 'redis' || topology.cache === 'valkey') return 'L4';
+  if (topology.realtime === 'nats' || topology.queue === 'nats') return 'L3';
+  if (topology.events === 'clickhouse') return 'L2';
+  if (topology.meta === 'postgres') return 'L1';
+  return 'L0';
+}
+
 interface AdminPageProps {
   currentUser: AuthUserDto;
   onBackToWorkspace: () => void;
@@ -576,7 +586,7 @@ export function AdminPage({
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="pt-0 font-mono text-[11px] text-muted-foreground">
-                      v{overview.version} · {overview.topology.tier.toUpperCase()}
+                      v{overview.version} · {resolveTopologyTier(overview.topology)}
                     </CardContent>
                   </Card>
 
@@ -622,7 +632,7 @@ export function AdminPage({
                   <CardContent>
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                       {[
-                        ['Tier', overview.topology.tier.toUpperCase()],
+                        ['Tier', resolveTopologyTier(overview.topology)],
                         ['Metadata', overview.topology.meta],
                         ['Events', overview.topology.events],
                         ['Queue', overview.topology.queue],

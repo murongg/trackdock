@@ -3678,6 +3678,7 @@ async fn instance_admin_controls_all_orgs_users_and_live_settings() {
     assert_eq!(overview["stats"]["total_orgs"], 2);
     assert_eq!(overview["stats"]["total_users"], 2);
     assert_eq!(overview["stats"]["active_admins"], 1);
+    assert_eq!(overview["topology"]["tier"], "l0");
 
     // 5. Instance Admin updates Beta Org plan, quota, and suspends it
     let patch_org = app

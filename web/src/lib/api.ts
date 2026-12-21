@@ -415,7 +415,7 @@ export interface AdminUserSummaryDto {
 export interface AdminOverviewDto {
   version: string;
   topology: {
-    tier: string;
+    tier?: string;
     meta: string;
     events: string;
     queue: string;

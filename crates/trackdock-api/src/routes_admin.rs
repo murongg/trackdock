@@ -163,10 +163,30 @@ pub async fn admin_overview(
         realtime: state.realtime.backend(),
         ..state.config.topology_summary()
     };
+    let tier = if topology.cache == "redis" || topology.cache == "valkey" {
+        "l4"
+    } else if topology.realtime == "nats" || topology.queue == "nats" {
+        "l3"
+    } else if topology.events == "clickhouse" {
+        "l2"
+    } else if topology.meta == "postgres" {
+        "l1"
+    } else {
+        "l0"
+    };
 
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "topology": topology,
+        "topology": {
+            "tier": tier,
+            "meta": topology.meta,
+            "events": topology.events,
+            "queue": topology.queue,
+            "mode": topology.mode,
+            "realtime": topology.realtime,
+            "cache": topology.cache,
+            "storage": topology.storage,
+        },
         "settings": settings,
         "stats": {
             "total_orgs": total_orgs,

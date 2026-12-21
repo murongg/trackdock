@@ -30,8 +30,14 @@ import {
   trackdockApi,
   type BreakdownRowDto,
   type LiveStatsDto,
+  type ProjectType,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import {
+  getProjectProfile,
+  normalizeProjectType,
+  type RealtimeRightTabKey,
+} from '@/lib/project-type-profile';
 import { cn } from '@/lib/utils';
 
 interface LiveFeedItem {
@@ -48,8 +54,6 @@ interface LiveFeedItem {
   network_provider: string;
   created_at_ms: number;
 }
-
-type RealtimeRightTab = 'pages' | 'referrers' | 'countries';
 
 const regionFormatter =
   typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
@@ -75,21 +79,26 @@ function formatArrivalAge(createdAtMs: number, nowMs: number, justNowLabel: stri
 
 export function RealtimePage({
   clientId,
+  projectType = 'web',
   onOpenProfile,
 }: {
   clientId: string;
+  projectType?: ProjectType;
   onOpenProfile: (profileId: string) => void;
 }) {
   const t = useT();
+  const normalizedType = normalizeProjectType(projectType);
+  const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [live, setLive] = useState<LiveStatsDto>({
     online_visitors: 0,
     ai_online_visitors: 0,
     active_sessions: 0,
     per_minute: Array(30).fill(0),
   });
-  const [rightTab, setRightTab] = useState<RealtimeRightTab>('pages');
+  const [rightTab, setRightTab] = useState<RealtimeRightTabKey>(profile.realtime.tabs[0]);
   const [activePages, setActivePages] = useState<BreakdownRowDto[]>([]);
   const [activeReferrers, setActiveReferrers] = useState<BreakdownRowDto[]>([]);
+  const [activeEvents, setActiveEvents] = useState<BreakdownRowDto[]>([]);
   const [activeCountries, setActiveCountries] = useState<BreakdownRowDto[]>([]);
   const [feed, setFeed] = useState<LiveFeedItem[]>([]);
   const [pulses, setPulses] = useState<LiveMapPulse[]>([]);
@@ -98,25 +107,36 @@ export function RealtimePage({
   const [connected, setConnected] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  useEffect(() => {
+    setRightTab(profile.realtime.tabs[0]);
+  }, [clientId, profile]);
+
   const loadSnapshot = useCallback(async () => {
     if (!clientId) return;
     const now = Date.now();
     const range = { start_ms: now - 30 * 60_000, end_ms: now, timezone: 'UTC' };
     try {
-      const [liveRes, pagesRes, refsRes, geoRes, recentRes] = await Promise.all([
+      const [liveRes, pagesRes, secondRes, geoRes, recentRes] = await Promise.all([
         trackdockApi.liveStats(clientId),
         trackdockApi.queryBreakdown(clientId, {
           range,
           dimension: { kind: 'column', name: 'path' },
-          agg: 'unique_users',
+          agg: normalizedType === 'backend' ? 'count' : 'unique_users',
           limit: 8,
         }),
-        trackdockApi.queryBreakdown(clientId, {
-          range,
-          dimension: { kind: 'column', name: 'referrer' },
-          agg: 'unique_users',
-          limit: 8,
-        }),
+        normalizedType === 'web'
+          ? trackdockApi.queryBreakdown(clientId, {
+              range,
+              dimension: { kind: 'column', name: 'referrer' },
+              agg: 'unique_users',
+              limit: 8,
+            })
+          : trackdockApi.queryBreakdown(clientId, {
+              range,
+              dimension: { kind: 'column', name: 'name' },
+              agg: normalizedType === 'backend' ? 'count' : 'unique_users',
+              limit: 8,
+            }),
         trackdockApi.queryBreakdown(clientId, {
           range,
           dimension: { kind: 'column', name: 'country' },
@@ -127,14 +147,20 @@ export function RealtimePage({
       ]);
       setLive(liveRes);
       setActivePages(pagesRes.rows.filter((r) => r.value > 0));
-      setActiveReferrers(refsRes.rows.filter((r) => r.value > 0));
+      if (normalizedType === 'web') {
+        setActiveReferrers(secondRes.rows.filter((r) => r.value > 0));
+        setActiveEvents([]);
+      } else {
+        setActiveEvents(secondRes.rows.filter((r) => r.value > 0));
+        setActiveReferrers([]);
+      }
       setActiveCountries(geoRes.rows.filter((r) => r.value > 0));
       setFeed(recentRes.events);
       setNowMs(Date.now());
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load realtime snapshot');
     }
-  }, [clientId]);
+  }, [clientId, normalizedType]);
 
   useEffect(() => {
     void loadSnapshot();
@@ -204,22 +230,43 @@ export function RealtimePage({
   }, [feed, selectedCountry]);
 
   const activeRightRows = useMemo(() => {
-    if (rightTab === 'pages') return activePages.slice(0, 6);
+    if (rightTab === 'pages' || rightTab === 'screens' || rightTab === 'endpoints') {
+      return activePages.slice(0, 6);
+    }
+    if (rightTab === 'events') return activeEvents.slice(0, 6);
     if (rightTab === 'referrers') return activeReferrers.slice(0, 6);
     return activeCountries.slice(0, 6);
-  }, [rightTab, activePages, activeReferrers, activeCountries]);
+  }, [rightTab, activePages, activeEvents, activeReferrers, activeCountries]);
 
   const maxRightVal = useMemo(
     () => Math.max(...activeRightRows.map((r) => r.value), 1),
     [activeRightRows],
   );
 
-  const rightHeaderLabel =
-    rightTab === 'pages'
-      ? t('realtime.tab.pages')
-      : rightTab === 'referrers'
-        ? t('realtime.tab.referrers')
-        : t('realtime.tab.countries');
+  const rightTabLabel = (key: RealtimeRightTabKey): string => {
+    switch (key) {
+      case 'pages':
+        return t('realtime.tab.pages');
+      case 'screens':
+        return t('realtime.tab.screens');
+      case 'endpoints':
+        return t('realtime.tab.endpoints');
+      case 'events':
+        return t('realtime.tab.events');
+      case 'referrers':
+        return t('realtime.tab.referrers');
+      case 'countries':
+        return t('realtime.tab.countries');
+    }
+  };
+  const rightHeaderLabel = rightTabLabel(rightTab);
+  const rightValueHeader =
+    normalizedType === 'backend' && rightTab !== 'countries'
+      ? t('realtime.col.events')
+      : normalizedType === 'app'
+        ? t('realtime.col.users')
+        : t('realtime.col.visitors');
+  const total30mEvents = minuteBuckets.reduce((a, b) => a + b, 0);
 
   return (
     <div className="min-h-full">
@@ -229,7 +276,11 @@ export function RealtimePage({
             <SidebarToggle />
             <h1 className="text-sm font-semibold tracking-tight">{t('nav.realtime')}</h1>
             <span className="hidden font-mono text-xs text-muted-foreground sm:inline">
-              {t('realtime.fromAi', { ai: live.ai_online_visitors, sessions: live.active_sessions })}
+              {normalizedType === 'web'
+                ? t('realtime.fromAi', { ai: live.ai_online_visitors, sessions: live.active_sessions })
+                : normalizedType === 'app'
+                  ? `${live.active_sessions.toLocaleString()} ${t('common.sessions')} · ${t('realtime.totalEvents', { count: total30mEvents })}`
+                  : `${t('realtime.totalEvents', { count: total30mEvents })} / 30m`}
             </span>
           </div>
 
@@ -250,7 +301,7 @@ export function RealtimePage({
               variant="outline"
               onClick={async () => {
                 try {
-                  await trackdockApi.trackTestEvent(clientId, 'screen_view', {
+                  await trackdockApi.trackTestEvent(clientId, profile.realtime.defaultPingEvent, {
                     plan: 'pro',
                     source: 'realtime_ping',
                   });
@@ -285,7 +336,11 @@ export function RealtimePage({
                         <NumberTicker value={live.online_visitors} />
                       </span>
                       <span className="text-sm text-muted-foreground">
-                        {t('realtime.visitorsOnline')}
+                        {normalizedType === 'backend'
+                          ? t('realtime.profilesActive')
+                          : normalizedType === 'app'
+                            ? t('realtime.usersOnline')
+                            : t('realtime.visitorsOnline')}
                       </span>
                       {thirtyMinDeltaPct !== null && (
                         <span
@@ -399,19 +454,13 @@ export function RealtimePage({
               <div className="space-y-4">
                 {/* Pill Tab Switcher */}
                 <div className="grid grid-cols-3 rounded-full border border-border/80 bg-muted/35 p-1 text-xs">
-                  {(
-                    [
-                      { key: 'pages', label: t('realtime.tab.pages') },
-                      { key: 'referrers', label: t('realtime.tab.referrers') },
-                      { key: 'countries', label: t('realtime.tab.countries') },
-                    ] as const
-                  ).map((tab) => {
-                    const active = rightTab === tab.key;
+                  {profile.realtime.tabs.map((tabKey) => {
+                    const active = rightTab === tabKey;
                     return (
                       <button
-                        key={tab.key}
+                        key={tabKey}
                         type="button"
-                        onClick={() => setRightTab(tab.key)}
+                        onClick={() => setRightTab(tabKey)}
                         className={cn(
                           'cursor-pointer rounded-full px-3 py-1.5 font-medium transition-colors',
                           active
@@ -419,7 +468,7 @@ export function RealtimePage({
                             : 'text-muted-foreground hover:text-foreground',
                         )}
                       >
-                        {tab.label}
+                        {rightTabLabel(tabKey)}
                       </button>
                     );
                   })}
@@ -428,7 +477,7 @@ export function RealtimePage({
                 {/* Column Header */}
                 <div className="flex items-center justify-between px-1 text-xs text-muted-foreground">
                   <span>{rightHeaderLabel}</span>
-                  <span>{t('realtime.col.visitors')}</span>
+                  <span>{rightValueHeader}</span>
                 </div>
 
                 {/* Rounded Emerald Progress Bar Rows */}
@@ -437,9 +486,15 @@ export function RealtimePage({
                     <div className="py-10 text-center text-xs text-muted-foreground">
                       {rightTab === 'pages'
                         ? t('realtime.noActivePages')
-                        : rightTab === 'referrers'
-                          ? t('realtime.noActiveReferrers')
-                          : t('realtime.noActiveRegions')}
+                        : rightTab === 'screens'
+                          ? t('realtime.noActiveScreens')
+                          : rightTab === 'endpoints'
+                            ? t('realtime.noActiveEndpoints')
+                            : rightTab === 'events'
+                              ? t('realtime.noActiveEvents')
+                              : rightTab === 'referrers'
+                                ? t('realtime.noActiveReferrers')
+                                : t('realtime.noActiveRegions')}
                     </div>
                   ) : (
                     activeRightRows.map((row) => {
@@ -490,7 +545,10 @@ export function RealtimePage({
                             <span
                               className={cn(
                                 'truncate',
-                                rightTab === 'pages'
+                                rightTab === 'pages' ||
+                                  rightTab === 'screens' ||
+                                  rightTab === 'endpoints' ||
+                                  rightTab === 'events'
                                   ? 'font-mono text-[13px] text-foreground'
                                   : 'text-[13px] text-foreground',
                               )}

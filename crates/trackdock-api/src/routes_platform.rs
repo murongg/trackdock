@@ -575,6 +575,12 @@ pub async fn view_public_share(
     }
 
     let project = state.meta.get_project(share.project_id).await?;
+    // Expose project_type in both share responses because unauthenticated viewers cannot query
+    // /v1/projects and rely on it to render web/app/backend-specific metrics.
+    let project_type = project
+        .as_ref()
+        .map(|p| p.project_type)
+        .unwrap_or_default();
     if let Some(dash_id) = share.dashboard_id {
         let d = state
             .meta
@@ -592,6 +598,7 @@ pub async fn view_public_share(
             .collect();
         return Ok(Json(json!({
             "share":share, "project_name":project.map(|p|p.name),
+            "project_type": project_type,
             "dashboard_view":{"dashboard":{"name":d.name,"description":d.description},"charts":charts}
         })));
     }
@@ -661,6 +668,7 @@ pub async fn view_public_share(
     Ok(Json(json!({
         "share": share,
         "project_name": project.map(|p| p.name).unwrap_or_else(|| "Project".into()),
+        "project_type": project_type,
         "dashboard_view": null,
         "metrics": metrics,
         "trends": trends,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, DollarSign, Eye, Lock, Users } from 'lucide-react';
+import { Activity, DollarSign, Eye, Layers, Lock, Users, Zap } from 'lucide-react';
 import { TrackdockLogo } from '@/components/trackdock-logo';
 import { LineChart } from '@/components/charts/line-chart';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
@@ -23,12 +23,15 @@ import {
   type ChartReportDto,
   type DashboardDto,
   type MetricsResultDto,
+  type ProjectType,
   type TrendResultDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 
 interface ShareData {
   project_name: string;
+  project_type?: ProjectType;
   dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
   metrics?: MetricsResultDto;
   trends?: TrendResultDto;
@@ -127,6 +130,9 @@ export function PublicSharePage({ token }: { token: string }) {
     );
   }
 
+  const projectType = normalizeProjectType(data?.project_type);
+  const profile = getProjectProfile(projectType);
+
   const pts = data?.trends?.series[0]?.points ?? [];
   const categories = pts.map((p) => {
     const d = new Date(p.bucket_ms);
@@ -134,12 +140,33 @@ export function PublicSharePage({ token }: { token: string }) {
       ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
       : `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
   });
-  const series = (data?.trends?.series ?? []).map((s, idx) => ({
+  const orderedTrendSeries =
+    projectType === 'backend'
+      ? [...(data?.trends?.series ?? [])].sort((a, b) =>
+          a.id === 'events' ? -1 : b.id === 'events' ? 1 : 0,
+        )
+      : (data?.trends?.series ?? []);
+  const series = orderedTrendSeries.map((s, idx) => ({
     id: s.id,
-    name: s.id === 'visitors' ? t('common.visitors') : t('common.events'),
+    name:
+      s.id === 'visitors'
+        ? projectType === 'backend'
+          ? t('common.activeProfiles')
+          : projectType === 'app'
+            ? t('common.activeUsers')
+            : t('common.visitors')
+        : projectType === 'backend'
+          ? t('common.totalEvents')
+          : t('common.events'),
     color: idx === 0 ? '#3b82f6' : '#64748b',
     values: s.points.map((p) => Math.round(p.value)),
   }));
+  const chartTitle =
+    projectType === 'backend'
+      ? t('share.backendTrafficTitle')
+      : projectType === 'app'
+        ? t('share.appTrafficTitle')
+        : t('share.trafficTitle');
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -189,55 +216,112 @@ export function PublicSharePage({ token }: { token: string }) {
           <>
             {data.metrics && <>
             <section className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-              <Card size="compact">
-                <CardHeader className="pb-1">
-                  <CardDescription className="text-[11px]">{t('common.visitors')}</CardDescription>
-                  <CardAction><Users className="size-3.5 text-muted-foreground" /></CardAction>
-                </CardHeader>
-                <CardContent>
-                  <div className="font-mono text-2xl font-semibold tabular-nums">
-                    <NumberTicker value={data.metrics.unique_visitors} />
-                  </div>
-                </CardContent>
-              </Card>
-              <Card size="compact">
-                <CardHeader className="pb-1">
-                  <CardDescription className="text-[11px]">{t('common.sessions')}</CardDescription>
-                  <CardAction><Activity className="size-3.5 text-muted-foreground" /></CardAction>
-                </CardHeader>
-                <CardContent>
-                  <div className="font-mono text-2xl font-semibold tabular-nums">
-                    <NumberTicker value={data.metrics.total_sessions} />
-                  </div>
-                </CardContent>
-              </Card>
-              <Card size="compact">
-                <CardHeader className="pb-1">
-                  <CardDescription className="text-[11px]">{t('common.pageviews')}</CardDescription>
-                  <CardAction><Eye className="size-3.5 text-muted-foreground" /></CardAction>
-                </CardHeader>
-                <CardContent>
-                  <div className="font-mono text-2xl font-semibold tabular-nums">
-                    <NumberTicker value={data.metrics.pageviews} />
-                  </div>
-                </CardContent>
-              </Card>
-              <Card size="compact">
-                <CardHeader className="pb-1">
-                  <CardDescription className="text-[11px]">{t('common.revenue')}</CardDescription>
-                  <CardAction><DollarSign className="size-3.5 text-muted-foreground" /></CardAction>
-                </CardHeader>
-                <CardContent>
-                  <div className="font-mono text-2xl font-semibold tabular-nums">
-                    {formatRevenue(data.metrics.revenue_by_currency)}
-                  </div>
-                </CardContent>
-              </Card>
+              {profile.share.kpis.map((kpiKey) => {
+                const m = data.metrics!;
+                if (kpiKey === 'visitors' || kpiKey === 'active_users' || kpiKey === 'active_profiles') {
+                  const label =
+                    kpiKey === 'active_profiles'
+                      ? t('common.activeProfiles')
+                      : kpiKey === 'active_users'
+                        ? t('common.activeUsers')
+                        : t('common.visitors');
+                  return (
+                    <Card key={kpiKey} size="compact">
+                      <CardHeader className="pb-1">
+                        <CardDescription className="text-[11px]">{label}</CardDescription>
+                        <CardAction><Users className="size-3.5 text-muted-foreground" /></CardAction>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="font-mono text-2xl font-semibold tabular-nums">
+                          <NumberTicker value={m.unique_visitors} />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                }
+                if (kpiKey === 'sessions') {
+                  return (
+                    <Card key={kpiKey} size="compact">
+                      <CardHeader className="pb-1">
+                        <CardDescription className="text-[11px]">{t('common.sessions')}</CardDescription>
+                        <CardAction><Activity className="size-3.5 text-muted-foreground" /></CardAction>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="font-mono text-2xl font-semibold tabular-nums">
+                          <NumberTicker value={m.total_sessions} />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                }
+                if (kpiKey === 'pageviews' || kpiKey === 'screen_views') {
+                  return (
+                    <Card key={kpiKey} size="compact">
+                      <CardHeader className="pb-1">
+                        <CardDescription className="text-[11px]">
+                          {kpiKey === 'screen_views' ? t('common.screenViews') : t('common.pageviews')}
+                        </CardDescription>
+                        <CardAction><Eye className="size-3.5 text-muted-foreground" /></CardAction>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="font-mono text-2xl font-semibold tabular-nums">
+                          <NumberTicker value={m.pageviews} />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                }
+                if (kpiKey === 'total_events') {
+                  return (
+                    <Card key={kpiKey} size="compact">
+                      <CardHeader className="pb-1">
+                        <CardDescription className="text-[11px]">{t('common.totalEvents')}</CardDescription>
+                        <CardAction><Zap className="size-3.5 text-muted-foreground" /></CardAction>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="font-mono text-2xl font-semibold tabular-nums">
+                          <NumberTicker value={m.total_events} />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                }
+                if (kpiKey === 'events_per_profile') {
+                  const ratio =
+                    m.unique_visitors > 0 ? Number((m.total_events / m.unique_visitors).toFixed(2)) : 0;
+                  return (
+                    <Card key={kpiKey} size="compact">
+                      <CardHeader className="pb-1">
+                        <CardDescription className="text-[11px]">{t('common.eventsPerProfile')}</CardDescription>
+                        <CardAction><Layers className="size-3.5 text-muted-foreground" /></CardAction>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="font-mono text-2xl font-semibold tabular-nums">
+                          <NumberTicker value={ratio} decimals={2} />
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                }
+                return (
+                  <Card key={kpiKey} size="compact">
+                    <CardHeader className="pb-1">
+                      <CardDescription className="text-[11px]">{t('common.revenue')}</CardDescription>
+                      <CardAction><DollarSign className="size-3.5 text-muted-foreground" /></CardAction>
+                    </CardHeader>
+                    <CardContent>
+                      <div className="font-mono text-2xl font-semibold tabular-nums">
+                        {formatRevenue(m.revenue_by_currency)}
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
             </section>
 
             <Card size="compact">
               <CardHeader>
-                <CardTitle className="text-sm">{t('share.trafficTitle')}</CardTitle>
+                <CardTitle className="text-sm">{chartTitle}</CardTitle>
                 <CardDescription>{t('share.trafficDesc')}</CardDescription>
                 <CardAction>
                   <AnimatedBadge status="success" size="sm" showIcon={false}>
@@ -251,7 +335,7 @@ export function PublicSharePage({ token }: { token: string }) {
                   categories={categories.length ? categories : ['—']}
                   variant="area"
                   curve="monotone"
-                  label={t('share.trafficTitle')}
+                  label={chartTitle}
                   formatValue={(v) => Math.round(v).toLocaleString()}
                 />
               </CardContent>

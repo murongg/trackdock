@@ -37,9 +37,11 @@ export type CustomBreakdownKey =
   | 'utm_medium'
   | 'utm_campaign'
   // Content & Product
+  | 'name'
   | 'path'
   | 'origin'
   | 'source'
+  | 'profile_id'
   // Geo & Tech
   | 'country'
   | 'region'
@@ -49,7 +51,9 @@ export type CustomBreakdownKey =
   | 'device'
   | 'os'
   | 'browser'
-  // Custom JSON properties
+  // App & Custom JSON properties
+  | 'props.app_version'
+  | 'props.device_model'
   | 'props.plan'
   | 'props.seats'
   | 'props.llm_model';
@@ -124,9 +128,11 @@ export const DIMENSION_GROUPS: DimensionGroup[] = [
   {
     group: 'Content & Source',
     items: [
+      { id: 'name', label: 'Event Name', kind: 'column' },
       { id: 'path', label: 'Page Path', kind: 'column' },
       { id: 'origin', label: 'Origin Host', kind: 'column' },
       { id: 'source', label: 'Ingest Source', kind: 'column' },
+      { id: 'profile_id', label: 'Profile ID', kind: 'column' },
     ],
   },
   {
@@ -140,6 +146,8 @@ export const DIMENSION_GROUPS: DimensionGroup[] = [
       { id: 'device', label: 'Device Type', kind: 'column' },
       { id: 'os', label: 'Operating System', kind: 'column' },
       { id: 'browser', label: 'Browser', kind: 'column' },
+      { id: 'props.app_version', label: 'App Version', kind: 'prop' },
+      { id: 'props.device_model', label: 'Device Model', kind: 'prop' },
     ],
   },
   {
@@ -195,6 +203,13 @@ export const DIMENSION_BUCKETS: Record<Exclude<CustomBreakdownKey, 'none'>, Arra
     { key: 'rust_benchmark', weight: 0.22 },
     { key: 'sqlite_to_ch', weight: 0.2 },
   ],
+  name: [
+    { key: 'api_request', weight: 0.36 },
+    { key: 'job_completed', weight: 0.24 },
+    { key: 'signup_completed', weight: 0.18 },
+    { key: 'webhook_received', weight: 0.12 },
+    { key: '$revenue', weight: 0.1 },
+  ],
   path: [
     { key: '/pricing', weight: 0.28 },
     { key: '/docs/quickstart', weight: 0.24 },
@@ -214,6 +229,7 @@ export const DIMENSION_BUCKETS: Record<Exclude<CustomBreakdownKey, 'none'>, Arra
     { key: 'mobile', weight: 0.05 },
     { key: 'desktop', weight: 0.05 },
   ],
+  profile_id: [],
   country: [
     { key: 'US', weight: 0.37 },
     { key: 'CN', weight: 0.19 },
@@ -257,6 +273,17 @@ export const DIMENSION_BUCKETS: Record<Exclude<CustomBreakdownKey, 'none'>, Arra
     { key: 'Arc', weight: 0.11 },
     { key: 'Firefox', weight: 0.09 },
     { key: 'Edge', weight: 0.05 },
+  ],
+  'props.app_version': [
+    { key: '2.4.0', weight: 0.48 },
+    { key: '2.3.1', weight: 0.31 },
+    { key: '2.2.0', weight: 0.21 },
+  ],
+  'props.device_model': [
+    { key: 'iPhone 16 Pro', weight: 0.34 },
+    { key: 'Pixel 9', weight: 0.24 },
+    { key: 'Galaxy S24', weight: 0.22 },
+    { key: 'iPad Air', weight: 0.2 },
   ],
   'props.plan': [
     { key: 'pro', weight: 0.42 },

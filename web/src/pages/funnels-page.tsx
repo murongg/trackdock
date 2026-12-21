@@ -29,9 +29,11 @@ import {
   type DashboardDto,
   type FilterRuleDto,
   type FunnelResultDto,
+  type ProjectType,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { useProjectEvents } from '@/lib/use-project-events';
 import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
 
@@ -45,6 +47,7 @@ interface FunnelStepDraft {
 
 interface FunnelsPageProps {
   clientId: string;
+  projectType?: ProjectType;
   range: TimeRangeKey;
   refreshTick: number;
   dashboards: DashboardDto[];
@@ -59,8 +62,20 @@ const WINDOW_MAP: Record<'1h' | '24h' | '7d' | '30d', number> = {
   '30d': 30 * 86_400,
 };
 
+function buildDefaultFunnelSteps(projectType?: ProjectType): FunnelStepDraft[] {
+  const profile = getProjectProfile(projectType);
+  return profile.funnels.defaultSteps.map((s, idx) => ({
+    id: `st_${idx + 1}`,
+    label: s.label,
+    event: s.event,
+    filterField: '',
+    filterValue: '',
+  }));
+}
+
 export function FunnelsPage({
   clientId,
+  projectType = 'web',
   range,
   refreshTick,
   dashboards,
@@ -68,14 +83,36 @@ export function FunnelsPage({
   onSaveToDashboard,
 }: FunnelsPageProps) {
   const t = useT();
-  const { options: eventOptions } = useProjectEvents(clientId, false);
+  const normalizedType = normalizeProjectType(projectType);
+  const { options: eventOptions, observedNames } = useProjectEvents(clientId, false);
   const [title, setTitle] = useState('Activation to Paid Funnel');
-  const [steps, setSteps] = useState<FunnelStepDraft[]>([
-    { id: 'st_1', label: 'Landing / View', event: 'screen_view', filterField: '', filterValue: '' },
-    { id: 'st_2', label: 'Signed Up', event: 'signup_completed', filterField: '', filterValue: '' },
-    { id: 'st_3', label: 'SDK Connected', event: 'sdk_connected', filterField: '', filterValue: '' },
-    { id: 'st_4', label: 'Converted ($)', event: '$revenue', filterField: '', filterValue: '' },
-  ]);
+  const [steps, setSteps] = useState<FunnelStepDraft[]>(() =>
+    buildDefaultFunnelSteps(normalizedType),
+  );
+  const [userEditedSteps, setUserEditedSteps] = useState(false);
+
+  useEffect(() => {
+    setSteps(buildDefaultFunnelSteps(normalizedType));
+    setUserEditedSteps(false);
+  }, [clientId, normalizedType]);
+
+  // For backend projects, auto-seed funnel steps from actual observed project events so users
+  // see live conversion data instead of hardcoded web events.
+  useEffect(() => {
+    if (normalizedType !== 'backend' || userEditedSteps || observedNames.length < 2) return;
+    const picked = observedNames.filter((n) => n !== 'screen_view').slice(0, 3);
+    if (picked.length < 2) return;
+    setSteps(
+      picked.map((ev, idx) => ({
+        id: `st_${idx + 1}`,
+        label: ev,
+        event: ev,
+        filterField: '',
+        filterValue: '',
+      })),
+    );
+    setUserEditedSteps(true);
+  }, [normalizedType, userEditedSteps, observedNames]);
   const [windowKey, setWindowKey] = useState<'1h' | '24h' | '7d' | '30d'>('7d');
   const [order, setOrder] = useState<'loose' | 'strict'>('loose');
   const [result, setResult] = useState<FunnelResultDto | null>(null);
@@ -125,6 +162,7 @@ export function FunnelsPage({
 
   const addStep = () => {
     if (steps.length >= 8) return;
+    setUserEditedSteps(true);
     setSteps((prev) => [
       ...prev,
       {
@@ -138,11 +176,13 @@ export function FunnelsPage({
   };
 
   const updateStep = (id: string, patch: Partial<FunnelStepDraft>) => {
+    setUserEditedSteps(true);
     setSteps((prev) => prev.map((s) => (s.id === id ? { ...s, ...patch } : s)));
   };
 
   const removeStep = (id: string) => {
     if (steps.length <= 2) return;
+    setUserEditedSteps(true);
     setSteps((prev) => prev.filter((s) => s.id !== id));
   };
 

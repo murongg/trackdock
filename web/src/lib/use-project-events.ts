@@ -60,8 +60,14 @@ export function useProjectEvents(clientId: string, includeAll = false) {
     return out;
   }, [query.data, includeAll]);
 
+  const observedNames = useMemo(
+    () => (query.data ?? []).map((r) => r.key),
+    [query.data],
+  );
+
   return {
     options,
+    observedNames,
     discoveredCount: query.data?.length ?? 0,
     isLoading: query.isLoading,
     refetch: query.refetch,

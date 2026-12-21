@@ -959,6 +959,7 @@ export const trackdockApi = {
     return (await resp.json()) as {
       share: ShareLinkDto;
       project_name: string;
+      project_type?: ProjectType;
       dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
       metrics?: MetricsResultDto;
       trends?: TrendResultDto;

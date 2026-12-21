@@ -16,9 +16,11 @@ import {
   Network,
   Radio,
   Search,
+  Server,
   Sparkles,
   TrendingDown,
   TrendingUp,
+  UserCircle,
   Users,
   Zap,
 } from 'lucide-react';
@@ -80,16 +82,14 @@ import {
   toggleDimensionValueFilter,
   type OverviewFilterRule,
 } from '@/lib/overview-filters';
+import {
+  getProjectProfile,
+  normalizeProjectType,
+  type OverviewMetricKey,
+} from '@/lib/project-type-profile';
 import { cn } from '@/lib/utils';
 
-type MetricTabKey =
-  | 'visitors'
-  | 'sessions'
-  | 'pageviews'
-  | 'pages_per_session'
-  | 'bounce_rate'
-  | 'duration'
-  | 'revenue';
+type MetricTabKey = Exclude<OverviewMetricKey, 'ai_geo'>;
 
 interface OverviewPageProps {
   clientId: string;
@@ -175,8 +175,12 @@ export function OverviewPage({
   onNavigate,
 }: OverviewPageProps) {
   const t = useT();
+  const normalizedType = normalizeProjectType(projectType);
+  const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
-  const [activeMetric, setActiveMetric] = useState<MetricTabKey>('visitors');
+  const [activeMetric, setActiveMetric] = useState<MetricTabKey>(
+    profile.overview.defaultMetric as MetricTabKey,
+  );
   const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('line');
   const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
   const [comparePeriod, setComparePeriod] = useState(false);
@@ -184,16 +188,21 @@ export function OverviewPage({
   const [showAddFilter, setShowAddFilter] = useState(false);
   const [editingFilter, setEditingFilter] = useState<OverviewFilterRule | null>(null);
 
-  const [sourceTab, setSourceTab] = useState<SourceDimensionTab>('refs');
+  const [sourceTab, setSourceTab] = useState<SourceDimensionTab>(
+    profile.overview.defaultAttributionTab,
+  );
   const [sourceSort, setSourceSort] = useState<'views' | 'secondary'>('views');
   const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
   const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
   const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities' | 'network_provider' | 'asn'>('countries');
-  const [techTab, setTechTab] = useState<TechDimensionTab>('devices');
+  const [techTab, setTechTab] = useState<TechDimensionTab>(profile.overview.defaultTechTab);
   const [techSort, setTechSort] = useState<'views' | 'secondary'>('views');
   const [sourceSearch, setSourceSearch] = useState('');
   const [pageSearch, setPageSearch] = useState('');
   const [techSearch, setTechSearch] = useState('');
+  const [eventsSearch, setEventsSearch] = useState('');
+  const [eventsSort, setEventsSort] = useState<'views' | 'secondary'>('views');
+  const [profilesSearch, setProfilesSearch] = useState('');
   const [shareUrl, setShareUrl] = useState('');
   const [clearingSample, setClearingSample] = useState(false);
 
@@ -201,7 +210,7 @@ export function OverviewPage({
     setIntervalMode(range === '24h' ? 'hour' : 'day');
   }, [range]);
 
-  // Clear project-scoped transient UI state when switching projects.
+  // Clear project-scoped transient UI state and align default tabs when switching projects or types.
   useEffect(() => {
     setShareUrl('');
     setFilters([]);
@@ -210,11 +219,14 @@ export function OverviewPage({
     setSourceSearch('');
     setPageSearch('');
     setTechSearch('');
-    setActiveMetric('visitors');
+    setEventsSearch('');
+    setProfilesSearch('');
+    setActiveMetric(profile.overview.defaultMetric as MetricTabKey);
+    setSourceTab(profile.overview.defaultAttributionTab);
     setPageTab('top');
     setGeoTab('countries');
-    setTechTab('devices');
-  }, [clientId]);
+    setTechTab(profile.overview.defaultTechTab);
+  }, [clientId, profile]);
 
   const filterRules = useMemo<FilterRuleDto[]>(
     () => toBackendFilterRules(filters),
@@ -333,21 +345,25 @@ export function OverviewPage({
             ]),
         {
           id: 'kpi_pageviews',
-          event_name: projectType === 'backend' ? null : 'screen_view',
+          event_name: normalizedType === 'backend' ? null : 'screen_view',
           agg: 'count',
           agg_field: null,
           filters: filterRules,
         },
-        {
-          id: 'kpi_ai_search',
-          event_name: null,
-          agg: 'unique_users',
-          agg_field: null,
-          filters: [
-            ...filterRules,
-            { field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' },
-          ],
-        },
+        ...(profile.overview.showAiSearchOverlay
+          ? [
+              {
+                id: 'kpi_ai_search',
+                event_name: null,
+                agg: 'unique_users',
+                agg_field: null,
+                filters: [
+                  ...filterRules,
+                  { field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' },
+                ],
+              },
+            ]
+          : []),
       ];
       if (revenueUnits.length <= 1) {
         seriesReq.push({
@@ -385,10 +401,10 @@ export function OverviewPage({
   });
 
   // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
-  // card (1-2 requests) instead of all 12 overview endpoints.
+  // card (1-2 requests) instead of all overview endpoints.
   const sourcesQuery = useQuery({
-    queryKey: ['overview-sources', clientId, range, sourceTab, filterKey, refreshTick] as const,
-    enabled: Boolean(clientId),
+    queryKey: ['overview-sources', clientId, range, sourceTab, normalizedType, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId) && profile.overview.attributionTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
       const sourceDimKey =
@@ -398,16 +414,20 @@ export function OverviewPage({
             ? 'ai_engine'
             : sourceTab === 'types'
               ? 'channel'
-              : sourceTab === 'utm_term'
-                ? 'props.utm_term'
-                : sourceTab === 'utm_content'
-                  ? 'props.utm_content'
-                  : sourceTab;
+              : sourceTab === 'locale'
+                ? 'props.locale'
+                : sourceTab === 'utm_term'
+                  ? 'props.utm_term'
+                  : sourceTab === 'utm_content'
+                    ? 'props.utm_content'
+                    : sourceTab;
       const sourceField = toFieldRef(sourceDimKey);
       const sourceFilters =
         sourceTab === 'ai_engines'
           ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
-          : filterRules;
+          : sourceTab === 'locale'
+            ? [...filterRules, { field: { kind: 'prop' as const, name: 'locale' }, op: 'is_set' }]
+            : filterRules;
       const [viewsRes, sessRes] = await Promise.all([
         trackdockApi.queryBreakdown(
           clientId,
@@ -505,8 +525,8 @@ export function OverviewPage({
   });
 
   const techQuery = useQuery({
-    queryKey: ['overview-tech', clientId, range, techTab, projectType, filterKey, refreshTick] as const,
-    enabled: Boolean(clientId) && projectType !== 'backend',
+    queryKey: ['overview-tech', clientId, range, techTab, normalizedType, filterKey, refreshTick] as const,
+    enabled: Boolean(clientId) && profile.overview.techTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
       const techDimKey =
@@ -522,9 +542,11 @@ export function OverviewPage({
                   ? 'props.device_brand'
                   : techTab === 'models'
                     ? 'props.device_model'
-                    : projectType === 'app'
+                    : techTab === 'app_version'
                       ? 'props.app_version'
-                      : 'browser';
+                      : techTab === 'build_number'
+                        ? 'props.build_number'
+                        : 'browser';
       const techDimField = toFieldRef(techDimKey);
       const [viewsRes, sessRes] = await Promise.all([
         trackdockApi.queryBreakdown(
@@ -543,16 +565,76 @@ export function OverviewPage({
   });
 
   const channelsEventsQuery = useQuery({
-    queryKey: ['overview-channels-events', clientId, range, filterKey, refreshTick] as const,
+    queryKey: ['overview-channels-events', clientId, range, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
-      const [channelRes, eventsRes] = await Promise.all([
+      if (normalizedType === 'backend') {
+        const [eventsCountRes, eventsUsersRes, profilesRes, eventSourcesRes] = await Promise.all([
+          trackdockApi.queryBreakdown(
+            clientId,
+            {
+              range: dateRange,
+              dimension: { kind: 'column', name: 'name' },
+              agg: 'count',
+              filters: filterRules,
+              limit: 25,
+            },
+            signal,
+          ),
+          trackdockApi.queryBreakdown(
+            clientId,
+            {
+              range: dateRange,
+              dimension: { kind: 'column', name: 'name' },
+              agg: 'unique_users',
+              filters: filterRules,
+              limit: 25,
+            },
+            signal,
+          ),
+          trackdockApi.queryBreakdown(
+            clientId,
+            {
+              range: dateRange,
+              dimension: { kind: 'column', name: 'profile_id' },
+              agg: 'count',
+              filters: [
+                ...filterRules,
+                { field: { kind: 'column', name: 'profile_id' }, op: 'is_set' },
+              ],
+              limit: 25,
+            },
+            signal,
+          ),
+          trackdockApi.queryBreakdown(
+            clientId,
+            {
+              range: dateRange,
+              dimension: { kind: 'column', name: 'source' },
+              agg: 'unique_users',
+              filters: filterRules,
+              limit: 8,
+            },
+            signal,
+          ),
+        ]);
+        return {
+          channels: EMPTY_ROWS,
+          osMix: EMPTY_ROWS,
+          businessEvents: eventsCountRes.rows,
+          businessEventUsers: eventsUsersRes.rows,
+          topProfiles: profilesRes.rows,
+          eventSources: eventSourcesRes.rows,
+        };
+      }
+
+      const [mixRes, eventsRes] = await Promise.all([
         trackdockApi.queryBreakdown(
           clientId,
           {
             range: dateRange,
-            dimension: { kind: 'column', name: 'channel' },
+            dimension: { kind: 'column', name: normalizedType === 'app' ? 'os' : 'channel' },
             agg: 'unique_users',
             filters: filterRules,
             limit: 6,
@@ -574,7 +656,14 @@ export function OverviewPage({
           signal,
         ),
       ]);
-      return { channels: channelRes.rows, businessEvents: eventsRes.rows };
+      return {
+        channels: normalizedType === 'web' ? mixRes.rows : EMPTY_ROWS,
+        osMix: normalizedType === 'app' ? mixRes.rows : EMPTY_ROWS,
+        businessEvents: eventsRes.rows,
+        businessEventUsers: EMPTY_ROWS,
+        topProfiles: EMPTY_ROWS,
+        eventSources: EMPTY_ROWS,
+      };
     },
   });
 
@@ -602,15 +691,21 @@ export function OverviewPage({
   const techViews = techQuery.data?.views ?? EMPTY_ROWS;
   const techSessions = techQuery.data?.sessions ?? EMPTY_ROWS;
   const channels = channelsEventsQuery.data?.channels ?? EMPTY_ROWS;
+  const osMix = channelsEventsQuery.data?.osMix ?? EMPTY_ROWS;
   const businessEvents = channelsEventsQuery.data?.businessEvents ?? EMPTY_ROWS;
+  const businessEventUsers = channelsEventsQuery.data?.businessEventUsers ?? EMPTY_ROWS;
+  const topProfiles = channelsEventsQuery.data?.topProfiles ?? EMPTY_ROWS;
+  const eventSources = channelsEventsQuery.data?.eventSources ?? EMPTY_ROWS;
   const loading = metricsQuery.isFetching || trendsQuery.isFetching;
 
   const multiCurrency = revenueUnits.length > 1;
   useEffect(() => {
     if (!multiCurrency) return;
-    if (activeMetric === 'revenue') setActiveMetric('visitors');
+    if (activeMetric === 'revenue') {
+      setActiveMetric(profile.overview.defaultMetric as MetricTabKey);
+    }
     if (showRevenueOverlay) setShowRevenueOverlay(false);
-  }, [multiCurrency, activeMetric, showRevenueOverlay]);
+  }, [multiCurrency, activeMetric, showRevenueOverlay, profile.overview.defaultMetric]);
 
   const units = Object.keys(metrics?.revenue_by_currency ?? {});
   const singleUnit = units.length === 1 ? units[0] : undefined;
@@ -619,7 +714,10 @@ export function OverviewPage({
     const sList = trends?.series ?? [];
     const byId = new Map(sList.map((s) => [s.id, s]));
     const prevById = new Map((prevTrends?.series ?? []).map((s) => [s.id, s]));
-    const basePoints = byId.get('kpi_visitors')?.points ?? sList[0]?.points ?? [];
+    const basePoints =
+      byId.get(normalizedType === 'backend' ? 'kpi_pageviews' : 'kpi_visitors')?.points ??
+      sList[0]?.points ??
+      [];
     const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval));
 
     const visitorsVals = (byId.get('kpi_visitors')?.points ?? []).map((p) => p.value);
@@ -641,34 +739,44 @@ export function OverviewPage({
         ? revenueVals
         : activeMetric === 'pages_per_session'
           ? pagesPerSessionVals
-          : activeMetric === 'pageviews'
-            ? pageviewsVals
-            : activeMetric === 'sessions'
-              ? sessionsVals
-              : visitorsVals;
+          : activeMetric === 'events_per_profile'
+            ? depthPerVisitorVals
+            : activeMetric === 'pageviews' || activeMetric === 'events'
+              ? pageviewsVals
+              : activeMetric === 'sessions'
+                ? sessionsVals
+                : visitorsVals;
     const primaryName =
       activeMetric === 'revenue'
         ? revenueLabel
         : activeMetric === 'pages_per_session'
-          ? t('common.pagesPerSession')
-          : activeMetric === 'pageviews'
-            ? projectType === 'backend'
-              ? t('common.events')
-              : projectType === 'app'
-                ? t('overview.screens')
-                : t('common.pageviews')
-            : activeMetric === 'sessions'
-              ? t('common.sessions')
-              : t('common.visitors');
+          ? normalizedType === 'app'
+            ? t('common.screensPerSession')
+            : t('common.pagesPerSession')
+          : activeMetric === 'events_per_profile'
+            ? t('common.eventsPerProfile')
+            : activeMetric === 'events'
+              ? t('common.totalEvents')
+              : activeMetric === 'pageviews'
+                ? normalizedType === 'app'
+                  ? t('common.screenViews')
+                  : t('common.pageviews')
+                : activeMetric === 'sessions'
+                  ? t('common.sessions')
+                  : normalizedType === 'backend'
+                    ? t('common.activeProfiles')
+                    : normalizedType === 'app'
+                      ? t('common.activeUsers')
+                      : t('common.visitors');
     const primaryColor =
       activeMetric === 'revenue'
         ? '#10b981'
-        : activeMetric === 'pages_per_session'
-          ? '#0ea5e9'
-          : activeMetric === 'pageviews'
+        : activeMetric === 'pages_per_session' || activeMetric === 'events_per_profile'
+          ? '#8b5cf6'
+          : activeMetric === 'pageviews' || activeMetric === 'events'
             ? '#06b6d4'
             : activeMetric === 'sessions'
-              ? '#8b5cf6'
+              ? '#14b8a6'
               : '#3b82f6';
 
     const mapped: Array<{ id: string; name: string; color: string; values: number[] }> = [
@@ -692,11 +800,16 @@ export function OverviewPage({
                 const s = prevSess[idx] ?? 0;
                 return s > 0 ? Number((pv / s).toFixed(2)) : 0;
               })
-            : activeMetric === 'pageviews'
-              ? prevPv
-              : activeMetric === 'sessions'
-                ? prevSess
-                : prevVis;
+            : activeMetric === 'events_per_profile'
+              ? prevPv.map((pv, idx) => {
+                  const v = prevVis[idx] ?? 0;
+                  return v > 0 ? Number((pv / v).toFixed(2)) : 0;
+                })
+              : activeMetric === 'pageviews' || activeMetric === 'events'
+                ? prevPv
+                : activeMetric === 'sessions'
+                  ? prevSess
+                  : prevVis;
       if (rawPrev.length > 0 && primaryValues.length > 0) {
         // Align previous-period buckets right-to-left with current-period categories.
         const aligned = primaryValues.map((_, idx) => {
@@ -711,7 +824,12 @@ export function OverviewPage({
         });
       }
     }
-    if (activeMetric === 'visitors' && aiSearchVals.length > 0 && !comparePeriod) {
+    if (
+      profile.overview.showAiSearchOverlay &&
+      activeMetric === 'visitors' &&
+      aiSearchVals.length > 0 &&
+      !comparePeriod
+    ) {
       mapped.push({
         id: 'ai_search',
         name: t('overview.aiShare'),
@@ -744,7 +862,18 @@ export function OverviewPage({
         ai_search: aiSearchVals,
       },
     };
-  }, [trends, prevTrends, comparePeriod, interval, activeMetric, showRevenueOverlay, t, projectType, revenueLabel]);
+  }, [
+    trends,
+    prevTrends,
+    comparePeriod,
+    interval,
+    activeMetric,
+    showRevenueOverlay,
+    t,
+    normalizedType,
+    profile.overview.showAiSearchOverlay,
+    revenueLabel,
+  ]);
 
   const prev = metrics?.previous;
   const pagesPerSession =
@@ -753,6 +882,12 @@ export function OverviewPage({
       : 0;
   const prevPagesPerSession =
     prev && prev.total_sessions > 0 ? prev.pageviews / prev.total_sessions : undefined;
+  const eventsPerProfile =
+    metrics && metrics.unique_visitors > 0
+      ? Number((metrics.total_events / metrics.unique_visitors).toFixed(2))
+      : 0;
+  const prevEventsPerProfile =
+    prev && prev.unique_visitors > 0 ? prev.total_events / prev.unique_visitors : undefined;
 
   const aiSharePct = useMemo(() => {
     const total = channels.reduce((a, b) => a + b.value, 0);
@@ -767,11 +902,13 @@ export function OverviewPage({
         ? 'ai_engine'
         : sourceTab === 'types'
           ? 'channel'
-          : sourceTab === 'utm_term'
-            ? 'props.utm_term'
-            : sourceTab === 'utm_content'
-              ? 'props.utm_content'
-              : sourceTab;
+          : sourceTab === 'locale'
+            ? 'props.locale'
+            : sourceTab === 'utm_term'
+              ? 'props.utm_term'
+              : sourceTab === 'utm_content'
+                ? 'props.utm_content'
+                : sourceTab;
 
   const filteredSources = useMemo<DualRankRow[]>(() => {
     const sessMap = new Map(sourceSessions.map((r) => [r.key, Math.round(r.value)]));
@@ -854,9 +991,11 @@ export function OverviewPage({
               ? 'props.device_brand'
               : techTab === 'models'
                 ? 'props.device_model'
-                : projectType === 'app'
+                : techTab === 'app_version'
                   ? 'props.app_version'
-                  : 'browser';
+                  : techTab === 'build_number'
+                    ? 'props.build_number'
+                    : 'browser';
 
   const filteredTech = useMemo<DualRankRow[]>(() => {
     const sessMap = new Map(techSessions.map((r) => [r.key, Math.round(r.value)]));
@@ -878,9 +1017,43 @@ export function OverviewPage({
     );
   }, [techViews, techSessions, techSearch, techSort]);
 
+  const filteredBackendEvents = useMemo<DualRankRow[]>(() => {
+    const usersMap = new Map(businessEventUsers.map((r) => [r.key, Math.round(r.value)]));
+    let rows: DualRankRow[] = businessEvents.map((r) => ({
+      key: r.key,
+      filterKey: r.key,
+      label: r.key,
+      views: Math.round(r.value),
+      secondary: usersMap.get(r.key) ?? 0,
+    }));
+    const q = eventsSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter((r) => r.label.toLowerCase().includes(q));
+    }
+    return rows.sort((a, b) =>
+      eventsSort === 'secondary' ? b.secondary - a.secondary : b.views - a.views,
+    );
+  }, [businessEvents, businessEventUsers, eventsSearch, eventsSort]);
+
+  const filteredTopProfiles = useMemo<BreakdownRowDto[]>(() => {
+    const q = profilesSearch.trim().toLowerCase();
+    if (!q) return topProfiles;
+    return topProfiles.filter((r) => r.key.toLowerCase().includes(q));
+  }, [topProfiles, profilesSearch]);
+
   // Build 12-week activity matrix from real trend buckets (leading cells stay 0 rather than repeating data)
+  const heatmapPoints = useMemo(() => {
+    const targetSeriesId =
+      profile.overview.heatmapMetric === 'events' ? 'kpi_pageviews' : 'kpi_visitors';
+    return (
+      trends?.series.find((s) => s.id === targetSeriesId)?.points ??
+      trends?.series[0]?.points ??
+      []
+    );
+  }, [trends, profile.overview.heatmapMetric]);
+
   const heatValues = useMemo(() => {
-    const pts = trends?.series[0]?.points ?? [];
+    const pts = heatmapPoints;
     const totalCells = 12 * 7;
     const recent = pts.slice(-totalCells);
     const max = Math.max(...recent.map((p) => p.value), 1);
@@ -893,7 +1066,7 @@ export function OverviewPage({
         return pt ? Math.min(1, pt.value / max) : 0;
       }),
     );
-  }, [trends]);
+  }, [heatmapPoints]);
 
   const handleQuickShare = async () => {
     if (!clientId || !canWrite) return;
@@ -911,24 +1084,13 @@ export function OverviewPage({
       ? formatAmount(prev.revenue_by_currency[singleUnit], singleUnit)
       : null;
 
-  const metricTiles: SaasKpiTile[] = [
-    ...(projectType === 'backend'
+  const metricTiles: SaasKpiTile[] =
+    normalizedType === 'backend'
       ? [
           {
-            key: 'visitors',
-            label: t('common.visitors'),
-            icon: <Users className="size-3.5 text-muted-foreground" />,
-            display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
-            previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
-            delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
-            color: '#3b82f6',
-            bars: kpiSeriesMap.visitors,
-            chartable: true,
-          },
-          {
-            key: 'pageviews',
-            label: t('common.events'),
-            icon: <Eye className="size-3.5 text-muted-foreground" />,
+            key: 'events',
+            label: t('common.totalEvents'),
+            icon: <Zap className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.total_events ?? 0} />,
             previousDisplay: prev ? prev.total_events.toLocaleString() : null,
             delta: computeDeltaPct(metrics?.total_events ?? 0, prev?.total_events),
@@ -937,21 +1099,8 @@ export function OverviewPage({
             chartable: true,
           },
           {
-            key: 'revenue',
-            label: t('common.revenue'),
-            icon: <DollarSign className="size-3.5 text-muted-foreground" />,
-            display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
-            previousDisplay: prevRevDisplay,
-            delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
-            color: '#10b981',
-            bars: kpiSeriesMap.revenue,
-            chartable: units.length <= 1,
-          },
-        ]
-      : [
-          {
             key: 'visitors',
-            label: t('common.visitors'),
+            label: t('common.activeProfiles'),
             icon: <Users className="size-3.5 text-muted-foreground" />,
             display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
             previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
@@ -961,60 +1110,16 @@ export function OverviewPage({
             chartable: true,
           },
           {
-            key: 'sessions',
-            label: t('common.sessions'),
-            icon: <Activity className="size-3.5 text-muted-foreground" />,
-            display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
-            previousDisplay: prev ? prev.total_sessions.toLocaleString() : null,
-            delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
-            color: '#14b8a6',
-            bars: kpiSeriesMap.sessions,
-            chartable: true,
-          },
-          {
-            key: 'pageviews',
-            label: projectType === 'app' ? t('overview.screens') : t('common.pageviews'),
-            icon: <Eye className="size-3.5 text-muted-foreground" />,
-            display: <NumberTicker value={metrics?.pageviews ?? 0} />,
-            previousDisplay: prev ? prev.pageviews.toLocaleString() : null,
-            delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
-            color: '#06b6d4',
-            bars: kpiSeriesMap.pageviews,
-            chartable: true,
-          },
-          {
-            key: 'pages_per_session',
-            label: t('common.pagesPerSession'),
+            key: 'events_per_profile',
+            label: t('common.eventsPerProfile'),
             icon: <Layers className="size-3.5 text-muted-foreground" />,
-            display: <NumberTicker value={pagesPerSession} decimals={2} />,
-            previousDisplay: prevPagesPerSession !== undefined ? prevPagesPerSession.toFixed(2) : null,
-            delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
+            display: <NumberTicker value={eventsPerProfile} decimals={2} />,
+            previousDisplay:
+              prevEventsPerProfile !== undefined ? prevEventsPerProfile.toFixed(2) : null,
+            delta: computeDeltaPct(eventsPerProfile, prevEventsPerProfile),
             color: '#8b5cf6',
-            bars: kpiSeriesMap.pages_per_session,
-            chartable: true,
-          },
-          {
-            key: 'bounce_rate',
-            label: t('common.bounceRate'),
-            icon: <TrendingDown className="size-3.5 text-muted-foreground" />,
-            display: <NumberTicker value={Number((metrics?.bounce_rate ?? 0).toFixed(1))} decimals={1} suffix="%" />,
-            previousDisplay: prev ? `${prev.bounce_rate.toFixed(1)}%` : null,
-            delta: computeDeltaPct(metrics?.bounce_rate ?? 0, prev?.bounce_rate),
-            inverted: true,
-            color: '#f43f5e',
-            customVisual: <MiniSplitGauge bounceRate={metrics?.bounce_rate ?? 0} />,
-            chartable: false,
-          },
-          {
-            key: 'duration',
-            label: t('common.avgDuration'),
-            icon: <Clock className="size-3.5 text-muted-foreground" />,
-            display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
-            previousDisplay: prev ? formatDuration(prev.avg_session_duration_ms) : null,
-            delta: computeDeltaPct(metrics?.avg_session_duration_ms ?? 0, prev?.avg_session_duration_ms),
-            color: '#f59e0b',
             bars: kpiSeriesMap.depth_per_visitor,
-            chartable: false,
+            chartable: true,
           },
           {
             key: 'revenue',
@@ -1022,23 +1127,194 @@ export function OverviewPage({
             icon: <DollarSign className="size-3.5 text-muted-foreground" />,
             display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
             previousDisplay: prevRevDisplay,
-            delta: singleUnit ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit]) : null,
+            delta: singleUnit
+              ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit])
+              : null,
             color: '#10b981',
             bars: kpiSeriesMap.revenue,
             chartable: units.length <= 1,
           },
-        ]),
-    {
-      key: 'ai_geo',
-      label: `${t('overview.aiShare')} (GEO)`,
-      icon: <Sparkles className="size-3.5 text-blue-400" />,
-      trailing: <ArrowRight className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />,
-      display: <span>{aiSharePct}%</span>,
-      color: '#818cf8',
-      bars: kpiSeriesMap.ai_search,
-      onClick: () => onNavigate('geo'),
-    },
-  ];
+        ]
+      : normalizedType === 'app'
+        ? [
+            {
+              key: 'visitors',
+              label: t('common.activeUsers'),
+              icon: <Users className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
+              previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
+              delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
+              color: '#3b82f6',
+              bars: kpiSeriesMap.visitors,
+              chartable: true,
+            },
+            {
+              key: 'sessions',
+              label: t('common.sessions'),
+              icon: <Activity className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
+              previousDisplay: prev ? prev.total_sessions.toLocaleString() : null,
+              delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
+              color: '#14b8a6',
+              bars: kpiSeriesMap.sessions,
+              chartable: true,
+            },
+            {
+              key: 'pageviews',
+              label: t('common.screenViews'),
+              icon: <Eye className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={metrics?.pageviews ?? 0} />,
+              previousDisplay: prev ? prev.pageviews.toLocaleString() : null,
+              delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
+              color: '#06b6d4',
+              bars: kpiSeriesMap.pageviews,
+              chartable: true,
+            },
+            {
+              key: 'pages_per_session',
+              label: t('common.screensPerSession'),
+              icon: <Layers className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={pagesPerSession} decimals={2} />,
+              previousDisplay:
+                prevPagesPerSession !== undefined ? prevPagesPerSession.toFixed(2) : null,
+              delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
+              color: '#8b5cf6',
+              bars: kpiSeriesMap.pages_per_session,
+              chartable: true,
+            },
+            {
+              key: 'duration',
+              label: t('common.avgDuration'),
+              icon: <Clock className="size-3.5 text-muted-foreground" />,
+              display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
+              previousDisplay: prev ? formatDuration(prev.avg_session_duration_ms) : null,
+              delta: computeDeltaPct(
+                metrics?.avg_session_duration_ms ?? 0,
+                prev?.avg_session_duration_ms,
+              ),
+              color: '#f59e0b',
+              bars: kpiSeriesMap.depth_per_visitor,
+              chartable: false,
+            },
+            {
+              key: 'revenue',
+              label: t('common.revenue'),
+              icon: <DollarSign className="size-3.5 text-muted-foreground" />,
+              display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
+              previousDisplay: prevRevDisplay,
+              delta: singleUnit
+                ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit])
+                : null,
+              color: '#10b981',
+              bars: kpiSeriesMap.revenue,
+              chartable: units.length <= 1,
+            },
+          ]
+        : [
+            {
+              key: 'visitors',
+              label: t('common.visitors'),
+              icon: <Users className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={metrics?.unique_visitors ?? 0} />,
+              previousDisplay: prev ? prev.unique_visitors.toLocaleString() : null,
+              delta: computeDeltaPct(metrics?.unique_visitors ?? 0, prev?.unique_visitors),
+              color: '#3b82f6',
+              bars: kpiSeriesMap.visitors,
+              chartable: true,
+            },
+            {
+              key: 'sessions',
+              label: t('common.sessions'),
+              icon: <Activity className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={metrics?.total_sessions ?? 0} />,
+              previousDisplay: prev ? prev.total_sessions.toLocaleString() : null,
+              delta: computeDeltaPct(metrics?.total_sessions ?? 0, prev?.total_sessions),
+              color: '#14b8a6',
+              bars: kpiSeriesMap.sessions,
+              chartable: true,
+            },
+            {
+              key: 'pageviews',
+              label: t('common.pageviews'),
+              icon: <Eye className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={metrics?.pageviews ?? 0} />,
+              previousDisplay: prev ? prev.pageviews.toLocaleString() : null,
+              delta: computeDeltaPct(metrics?.pageviews ?? 0, prev?.pageviews),
+              color: '#06b6d4',
+              bars: kpiSeriesMap.pageviews,
+              chartable: true,
+            },
+            {
+              key: 'pages_per_session',
+              label: t('common.pagesPerSession'),
+              icon: <Layers className="size-3.5 text-muted-foreground" />,
+              display: <NumberTicker value={pagesPerSession} decimals={2} />,
+              previousDisplay:
+                prevPagesPerSession !== undefined ? prevPagesPerSession.toFixed(2) : null,
+              delta: computeDeltaPct(pagesPerSession, prevPagesPerSession),
+              color: '#8b5cf6',
+              bars: kpiSeriesMap.pages_per_session,
+              chartable: true,
+            },
+            {
+              key: 'bounce_rate',
+              label: t('common.bounceRate'),
+              icon: <TrendingDown className="size-3.5 text-muted-foreground" />,
+              display: (
+                <NumberTicker
+                  value={Number((metrics?.bounce_rate ?? 0).toFixed(1))}
+                  decimals={1}
+                  suffix="%"
+                />
+              ),
+              previousDisplay: prev ? `${prev.bounce_rate.toFixed(1)}%` : null,
+              delta: computeDeltaPct(metrics?.bounce_rate ?? 0, prev?.bounce_rate),
+              inverted: true,
+              color: '#f43f5e',
+              customVisual: <MiniSplitGauge bounceRate={metrics?.bounce_rate ?? 0} />,
+              chartable: false,
+            },
+            {
+              key: 'duration',
+              label: t('common.avgDuration'),
+              icon: <Clock className="size-3.5 text-muted-foreground" />,
+              display: <span>{formatDuration(metrics?.avg_session_duration_ms ?? 0)}</span>,
+              previousDisplay: prev ? formatDuration(prev.avg_session_duration_ms) : null,
+              delta: computeDeltaPct(
+                metrics?.avg_session_duration_ms ?? 0,
+                prev?.avg_session_duration_ms,
+              ),
+              color: '#f59e0b',
+              bars: kpiSeriesMap.depth_per_visitor,
+              chartable: false,
+            },
+            {
+              key: 'revenue',
+              label: t('common.revenue'),
+              icon: <DollarSign className="size-3.5 text-muted-foreground" />,
+              display: <span className="break-words">{formatRevenue(metrics?.revenue_by_currency)}</span>,
+              previousDisplay: prevRevDisplay,
+              delta: singleUnit
+                ? computeDeltaPct(metrics?.total_revenue ?? 0, prev?.revenue_by_currency[singleUnit])
+                : null,
+              color: '#10b981',
+              bars: kpiSeriesMap.revenue,
+              chartable: units.length <= 1,
+            },
+            {
+              key: 'ai_geo',
+              label: `${t('overview.aiShare')} (GEO)`,
+              icon: <Sparkles className="size-3.5 text-blue-400" />,
+              trailing: (
+                <ArrowRight className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+              ),
+              display: <span>{aiSharePct}%</span>,
+              color: '#818cf8',
+              bars: kpiSeriesMap.ai_search,
+              onClick: () => onNavigate('geo'),
+            },
+          ];
+  const liveEvents30m = live.per_minute.reduce((a, b) => a + b, 0);
   const activeTile = metricTiles.find((m) => m.key === activeMetric) ?? metricTiles[0];
   const effectiveChartMode: 'bars' | 'line' =
     comparePeriod || showRevenueOverlay ? 'line' : detailChartMode;
@@ -1105,7 +1381,11 @@ export function OverviewPage({
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
                 <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
               </span>
-              <span className="font-mono tabular-nums">{t('overview.onlineNow', { count: live.online_visitors })}</span>
+              <span className="font-mono tabular-nums">
+                {normalizedType === 'backend'
+                  ? `${t('realtime.totalEvents', { count: liveEvents30m })} / 30m`
+                  : t('overview.onlineNow', { count: live.online_visitors })}
+              </span>
             </button>
 
             {shareUrl ? (
@@ -1135,6 +1415,7 @@ export function OverviewPage({
         {showAddFilter && (
           <OverviewFilterPanel
             clientId={clientId}
+            projectType={normalizedType}
             range={range}
             filters={filters}
             editingRule={editingFilter}
@@ -1148,6 +1429,7 @@ export function OverviewPage({
 
         <OverviewActiveFilterChips
           filters={filters}
+          projectType={normalizedType}
           onEdit={(rule) => {
             setEditingFilter(rule);
             setShowAddFilter(true);
@@ -1211,7 +1493,7 @@ export function OverviewPage({
             activeKey={activeMetric}
             onSelect={(key) => setActiveMetric(key as MetricTabKey)}
             layoutId="overview-kpi-active-ring"
-            columnsClassName="grid-cols-2 lg:grid-cols-4"
+            columnsClassName={profile.overview.kpiColumnsClass}
             fromPrefix="vs"
           />
 
@@ -1316,7 +1598,7 @@ export function OverviewPage({
                 formatValue={(v) =>
                   activeMetric === 'revenue'
                     ? formatAmount(v, singleUnit)
-                    : activeMetric === 'pages_per_session'
+                    : activeMetric === 'pages_per_session' || activeMetric === 'events_per_profile'
                       ? v.toFixed(2)
                       : Math.round(v).toLocaleString()
                 }
@@ -1337,7 +1619,7 @@ export function OverviewPage({
                 formatValue={(v) =>
                   activeMetric === 'revenue'
                     ? formatAmount(v, singleUnit)
-                    : activeMetric === 'pages_per_session'
+                    : activeMetric === 'pages_per_session' || activeMetric === 'events_per_profile'
                       ? v.toFixed(2)
                       : Math.round(v).toLocaleString()
                 }
@@ -1346,339 +1628,790 @@ export function OverviewPage({
           </div>
         </div>
 
-        {/* Row 1: OpenPanel-style Sources (9 underline tabs + flush search + VIEWS/SESS. + favicons) + Pages */}
-        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-          <div className="shrink-0 border-b border-border/80 px-3 pt-1.5">
-            <Tabs
-              value={sourceTab}
-              onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
-              variant="underline"
-            >
-              <TabsList className="w-full gap-0.5 overflow-x-auto border-b-0">
-                <TabsTrigger value="refs" className="px-2 py-2 text-xs">{t('overview.refs')}</TabsTrigger>
-                <TabsTrigger value="urls" className="px-2 py-2 text-xs">{t('overview.urls')}</TabsTrigger>
-                <TabsTrigger value="ai_engines" className="px-2 py-2 text-xs">{t('overview.aiEngines')}</TabsTrigger>
-                <TabsTrigger value="types" className="px-2 py-2 text-xs">{t('overview.types')}</TabsTrigger>
-                <TabsTrigger value="utm_source" className="px-2 py-2 text-xs">{t('overview.utmSource')}</TabsTrigger>
-                <TabsTrigger value="utm_medium" className="px-2 py-2 text-xs">{t('overview.utmMedium')}</TabsTrigger>
-                <TabsTrigger value="utm_campaign" className="px-2 py-2 text-xs">{t('overview.utmCampaign')}</TabsTrigger>
-                <TabsTrigger value="utm_term" className="px-2 py-2 text-xs">{t('overview.utmTerm')}</TabsTrigger>
-                <TabsTrigger value="utm_content" className="px-2 py-2 text-xs">{t('overview.utmContent')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          </div>
-          <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
-            <Input
-              size="xs"
-              value={sourceSearch}
-              onChange={setSourceSearch}
-              placeholder={t('overview.searchSources')}
-              leftIcon={<Search className="size-3.5 text-muted-foreground" />}
-              classNames={{ field: 'border-0 bg-transparent ring-0' }}
-            />
-          </div>
-          <OpDualRankTable
-            rows={filteredSources}
-            nameHeader={t('overview.col.referrer')}
-            primaryHeader={t('overview.col.views')}
-            secondaryHeader={t('overview.col.sess')}
-            sortBy={sourceSort}
-            onChangeSort={setSourceSort}
-            renderIcon={(r) => (
-              <SourceRowIcon tab={sourceTab} value={r.filterKey} domainHint={r.domainHint} />
-            )}
-            isSelected={(r) => isFiltered(sourceFilterDim, r.filterKey)}
-            onPick={(r) =>
-              toggleFilter(
-                sourceFilterDim,
-                r.filterKey,
-                sourceTab === 'refs' && r.domainHint ? 'contains' : 'eq',
-              )
-            }
-          />
-        </OpWidget>
+        {/* Project-Type Specific Breakdown Matrix */}
+        {normalizedType === 'web' && (
+          <>
+            {/* Web Row 1: Sources (9 tabs) + Pages */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="shrink-0 border-b border-border/80 px-3 pt-1.5">
+                <Tabs
+                  value={sourceTab}
+                  onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
+                  variant="underline"
+                >
+                  <TabsList className="w-full gap-0.5 overflow-x-auto border-b-0">
+                    <TabsTrigger value="refs" className="px-2 py-2 text-xs">{t('overview.refs')}</TabsTrigger>
+                    <TabsTrigger value="urls" className="px-2 py-2 text-xs">{t('overview.urls')}</TabsTrigger>
+                    <TabsTrigger value="ai_engines" className="px-2 py-2 text-xs">{t('overview.aiEngines')}</TabsTrigger>
+                    <TabsTrigger value="types" className="px-2 py-2 text-xs">{t('overview.types')}</TabsTrigger>
+                    <TabsTrigger value="utm_source" className="px-2 py-2 text-xs">{t('overview.utmSource')}</TabsTrigger>
+                    <TabsTrigger value="utm_medium" className="px-2 py-2 text-xs">{t('overview.utmMedium')}</TabsTrigger>
+                    <TabsTrigger value="utm_campaign" className="px-2 py-2 text-xs">{t('overview.utmCampaign')}</TabsTrigger>
+                    <TabsTrigger value="utm_term" className="px-2 py-2 text-xs">{t('overview.utmTerm')}</TabsTrigger>
+                    <TabsTrigger value="utm_content" className="px-2 py-2 text-xs">{t('overview.utmContent')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={sourceSearch}
+                  onChange={setSourceSearch}
+                  placeholder={t('overview.searchSources')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredSources}
+                nameHeader={t('overview.col.referrer')}
+                primaryHeader={t('overview.col.views')}
+                secondaryHeader={t('overview.col.sess')}
+                sortBy={sourceSort}
+                onChangeSort={setSourceSort}
+                renderIcon={(r) => (
+                  <SourceRowIcon tab={sourceTab} value={r.filterKey} domainHint={r.domainHint} />
+                )}
+                isSelected={(r) => isFiltered(sourceFilterDim, r.filterKey)}
+                onPick={(r) =>
+                  toggleFilter(
+                    sourceFilterDim,
+                    r.filterKey,
+                    sourceTab === 'refs' && r.domainHint ? 'contains' : 'eq',
+                  )
+                }
+              />
+            </OpWidget>
 
-        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
-            <Tabs
-              value={pageTab}
-              onValueChange={(v) => setPageTab(v as typeof pageTab)}
-              variant="underline"
-            >
-              <TabsList className="gap-1 border-b-0">
-                <TabsTrigger value="top" className="px-2 py-2 text-xs">
-                  {projectType === 'app'
-                    ? t('overview.screens')
-                    : projectType === 'backend'
-                      ? t('overview.endpoints')
-                      : t('overview.pages')}
-                </TabsTrigger>
-                {projectType !== 'backend' && (
-                  <>
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
+                <Tabs
+                  value={pageTab}
+                  onValueChange={(v) => setPageTab(v as typeof pageTab)}
+                  variant="underline"
+                >
+                  <TabsList className="gap-1 border-b-0">
+                    <TabsTrigger value="top" className="px-2 py-2 text-xs">{t('overview.pages')}</TabsTrigger>
                     <TabsTrigger value="entry" className="px-2 py-2 text-xs">{t('overview.entryPages')}</TabsTrigger>
                     <TabsTrigger value="exit" className="px-2 py-2 text-xs">{t('overview.exitPages')}</TabsTrigger>
-                  </>
-                )}
-              </TabsList>
-            </Tabs>
-            <button
-              type="button"
-              onClick={() => onNavigate(projectType === 'backend' ? 'events' : 'pages')}
-              className="inline-flex cursor-pointer items-center gap-1 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
-            >
-              {t('overview.viewAll')} <ArrowRight className="size-3" />
-            </button>
-          </div>
-          <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
-            <Input
-              size="xs"
-              value={pageSearch}
-              onChange={setPageSearch}
-              placeholder={t('overview.searchPages')}
-              leftIcon={<Search className="size-3.5 text-muted-foreground" />}
-              classNames={{ field: 'border-0 bg-transparent ring-0' }}
-            />
-          </div>
-          <OpDualRankTable
-            rows={filteredPages}
-            mono
-            nameHeader={t('overview.col.path')}
-            primaryHeader={t('overview.col.views')}
-            secondaryHeader={t('overview.col.sess')}
-            sortBy={pageSort}
-            onChangeSort={setPageSort}
-            renderIcon={() => <PageRowIcon projectDomain={projectDomain} />}
-            isSelected={(r) => isFiltered('path', r.filterKey)}
-            onPick={(r) => toggleFilter('path', r.filterKey)}
-          />
-        </OpWidget>
-
-        {/* Row 2: Top Devices (OpenPanel 7-tab breakdown + Search + Views/Sessions) + Top Events */}
-        {projectType !== 'backend' && (
-          <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-            <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
-              <Tabs
-                value={techTab}
-                onValueChange={(v) => setTechTab(v as TechDimensionTab)}
-                variant="underline"
-              >
-                <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                  <TabsTrigger value="devices" className="px-2 py-2 text-xs">
-                    {t('overview.devices')}
-                  </TabsTrigger>
-                  <TabsTrigger value="browsers" className="px-2 py-2 text-xs">
-                    {projectType === 'app' ? t('overview.filter.field.appVersion') : t('overview.browsers')}
-                  </TabsTrigger>
-                  {projectType !== 'app' && (
-                    <TabsTrigger value="browser_version" className="px-2 py-2 text-xs">
-                      {t('overview.browserVersion')}
-                    </TabsTrigger>
-                  )}
-                  <TabsTrigger value="os" className="px-2 py-2 text-xs">
-                    {t('overview.os')}
-                  </TabsTrigger>
-                  <TabsTrigger value="os_version" className="px-2 py-2 text-xs">
-                    {t('overview.osVersion')}
-                  </TabsTrigger>
-                  <TabsTrigger value="brands" className="px-2 py-2 text-xs">
-                    {t('overview.brands')}
-                  </TabsTrigger>
-                  <TabsTrigger value="models" className="px-2 py-2 text-xs">
-                    {t('overview.models')}
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
-            </div>
-            <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
-              <Input
-                size="xs"
-                value={techSearch}
-                onChange={setTechSearch}
-                placeholder={t('overview.searchDevices')}
-                leftIcon={<Search className="size-3.5 text-muted-foreground" />}
-                classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                  </TabsList>
+                </Tabs>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pages')}
+                  className="inline-flex cursor-pointer items-center gap-1 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {t('overview.viewAll')} <ArrowRight className="size-3" />
+                </button>
+              </div>
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={pageSearch}
+                  onChange={setPageSearch}
+                  placeholder={t('overview.searchPages')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredPages}
+                mono
+                nameHeader={t('overview.col.path')}
+                primaryHeader={t('overview.col.views')}
+                secondaryHeader={t('overview.col.sess')}
+                sortBy={pageSort}
+                onChangeSort={setPageSort}
+                renderIcon={() => <PageRowIcon projectDomain={projectDomain} />}
+                isSelected={(r) => isFiltered('path', r.filterKey)}
+                onPick={(r) => toggleFilter('path', r.filterKey)}
               />
-            </div>
-            <OpDualRankTable
-              rows={filteredTech}
-              mono={techTab === 'browser_version' || techTab === 'os_version' || techTab === 'models'}
-              nameHeader={t('overview.col.device')}
-              primaryHeader={t('overview.col.views')}
-              secondaryHeader={t('overview.col.sess')}
-              sortBy={techSort}
-              onChangeSort={setTechSort}
-              renderIcon={(r) => <TechRowIcon kind={techTab} value={r.label} />}
-              isSelected={(r) => isFiltered(techFilterDimension, r.filterKey)}
-              onPick={(r) => toggleFilter(techFilterDimension, r.filterKey)}
-            />
-          </OpWidget>
+            </OpWidget>
+
+            {/* Web Row 2: Top Devices (7 tabs) + Top Events */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+                <Tabs
+                  value={techTab}
+                  onValueChange={(v) => setTechTab(v as TechDimensionTab)}
+                  variant="underline"
+                >
+                  <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                    <TabsTrigger value="devices" className="px-2 py-2 text-xs">{t('overview.devices')}</TabsTrigger>
+                    <TabsTrigger value="browsers" className="px-2 py-2 text-xs">{t('overview.browsers')}</TabsTrigger>
+                    <TabsTrigger value="browser_version" className="px-2 py-2 text-xs">{t('overview.browserVersion')}</TabsTrigger>
+                    <TabsTrigger value="os" className="px-2 py-2 text-xs">{t('overview.os')}</TabsTrigger>
+                    <TabsTrigger value="os_version" className="px-2 py-2 text-xs">{t('overview.osVersion')}</TabsTrigger>
+                    <TabsTrigger value="brands" className="px-2 py-2 text-xs">{t('overview.brands')}</TabsTrigger>
+                    <TabsTrigger value="models" className="px-2 py-2 text-xs">{t('overview.models')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={techSearch}
+                  onChange={setTechSearch}
+                  placeholder={t('overview.searchDevices')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredTech}
+                mono={techTab === 'browser_version' || techTab === 'os_version' || techTab === 'models'}
+                nameHeader={t('overview.col.device')}
+                primaryHeader={t('overview.col.views')}
+                secondaryHeader={t('overview.col.sess')}
+                sortBy={techSort}
+                onChangeSort={setTechSort}
+                renderIcon={(r) => <TechRowIcon kind={techTab} value={r.label} />}
+                isSelected={(r) => isFiltered(techFilterDimension, r.filterKey)}
+                onPick={(r) => toggleFilter(techFilterDimension, r.filterKey)}
+              />
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.topEvents')}
+                icon={<Zap className="size-3.5" />}
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('events')}
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {t('overview.viewAll')} <ArrowRight className="size-3" />
+                  </button>
+                }
+              />
+              <OpWidgetBody className="min-h-0 overflow-y-auto">
+                <OpRankList
+                  rows={businessEvents}
+                  mono
+                  renderIcon={(k) => <EventRowIcon name={k} />}
+                  isSelected={(k) => isFiltered('name', k)}
+                  onPick={(k) => toggleFilter('name', k)}
+                />
+              </OpWidgetBody>
+            </OpWidget>
+
+            {/* Web Row 3: Geography & Networks + Channel Mix Donut */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+                <div className="flex items-center gap-2">
+                  <span className="pb-1 text-muted-foreground">
+                    {geoTab === 'network_provider' || geoTab === 'asn' ? (
+                      <Network className="size-3.5" />
+                    ) : (
+                      <Globe className="size-3.5" />
+                    )}
+                  </span>
+                  <Tabs
+                    value={geoTab}
+                    onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                    variant="underline"
+                  >
+                    <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                      <TabsTrigger value="countries" className="px-2 py-2 text-xs">{t('overview.countries')}</TabsTrigger>
+                      <TabsTrigger value="regions" className="px-2 py-2 text-xs">{t('overview.regions')}</TabsTrigger>
+                      <TabsTrigger value="cities" className="px-2 py-2 text-xs">{t('overview.cities')}</TabsTrigger>
+                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">{t('network.provider')}</TabsTrigger>
+                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">{t('network.asn')}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </div>
+              </div>
+              <OpWidgetBody className="min-h-0 overflow-y-auto">
+                <OpRankList
+                  rows={geos}
+                  totalVisitors={
+                    geoTab === 'network_provider' || geoTab === 'asn'
+                      ? metrics?.unique_visitors
+                      : undefined
+                  }
+                  mono={geoTab === 'asn'}
+                  renderIcon={(k) =>
+                    geoTab === 'network_provider' || geoTab === 'asn' ? (
+                      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                        <Network className="size-3.5" />
+                      </span>
+                    ) : (
+                      <GeoRowIcon kind={geoTab} value={k} />
+                    )
+                  }
+                  isSelected={(k) =>
+                    isFiltered(
+                      geoTab === 'countries'
+                        ? 'country'
+                        : geoTab === 'regions'
+                          ? 'region'
+                          : geoTab === 'cities'
+                            ? 'city'
+                            : geoTab,
+                      k,
+                    )
+                  }
+                  onPick={(k) =>
+                    toggleFilter(
+                      geoTab === 'countries'
+                        ? 'country'
+                        : geoTab === 'regions'
+                          ? 'region'
+                          : geoTab === 'cities'
+                            ? 'city'
+                            : geoTab,
+                      k,
+                    )
+                  }
+                />
+              </OpWidgetBody>
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead className="shrink-0" title={t('overview.channelMix')} />
+              <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
+                {channels.length > 0 ? (
+                  <DonutChart
+                    className="w-full"
+                    segments={channels.map((c, i) => ({
+                      id: c.key,
+                      name: c.key,
+                      color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#cbd5e1'][i % 5],
+                      value: Math.max(1, Math.round(c.value)),
+                    }))}
+                    onSelect={(id) => toggleFilter('channel', id)}
+                    formatValue={(v) => v.toLocaleString()}
+                    label={t('overview.channelMix')}
+                  >
+                    <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
+                      <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
+                        <DonutChartCenter totalLabel={t('common.visitors')} />
+                      </DonutChartPlot>
+                      <DonutChartLegend />
+                    </div>
+                  </DonutChart>
+                ) : (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    {t('common.noData')}
+                  </div>
+                )}
+              </OpWidgetBody>
+            </OpWidget>
+          </>
         )}
 
-        <OpWidget
-          className={cn(
-            'h-[380px] overflow-hidden',
-            projectType === 'backend' ? 'col-span-6' : 'col-span-6 md:col-span-3',
-          )}
-        >
-          <OpWidgetHead
-            className="shrink-0"
-            title={t('overview.topEvents')}
-            icon={<Zap className="size-3.5" />}
-            actions={
-              <button
-                type="button"
-                onClick={() => onNavigate('events')}
-                className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
-              >
-                {t('overview.viewAll')} <ArrowRight className="size-3" />
-              </button>
-            }
-          />
-          <OpWidgetBody className="min-h-0 overflow-y-auto">
-            <OpRankList
-              rows={businessEvents}
-              mono
-              renderIcon={(k) => <EventRowIcon name={k} />}
-              isSelected={(k) => isFiltered('name', k)}
-              onPick={(k) => toggleFilter('name', k)}
-            />
-          </OpWidgetBody>
-        </OpWidget>
-
-        {/* Row 3: Geography & Networks (col-span-3) + Acquisition Mix Donut (col-span-3) */}
-        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-          <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
-            <div className="flex items-center gap-2">
-              <span className="pb-1 text-muted-foreground">
-                {geoTab === 'network_provider' || geoTab === 'asn' ? (
-                  <Network className="size-3.5" />
-                ) : (
-                  <Globe className="size-3.5" />
-                )}
-              </span>
-              <Tabs
-                value={geoTab}
-                onValueChange={(v) => setGeoTab(v as typeof geoTab)}
-                variant="underline"
-              >
-                <TabsList className="gap-1 border-b-0 whitespace-nowrap">
-                  <TabsTrigger value="countries" className="px-2 py-2 text-xs">
-                    {t('overview.countries')}
-                  </TabsTrigger>
-                  <TabsTrigger value="regions" className="px-2 py-2 text-xs">
-                    {t('overview.regions')}
-                  </TabsTrigger>
-                  <TabsTrigger value="cities" className="px-2 py-2 text-xs">
-                    {t('overview.cities')}
-                  </TabsTrigger>
-                  {projectType !== 'backend' && (
-                    <>
-                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">
-                        {t('network.provider')}
-                      </TabsTrigger>
-                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">
-                        {t('network.asn')}
-                      </TabsTrigger>
-                    </>
-                  )}
-                </TabsList>
-              </Tabs>
-            </div>
-          </div>
-          <OpWidgetBody className="min-h-0 overflow-y-auto">
-            <OpRankList
-              rows={geos}
-              totalVisitors={
-                geoTab === 'network_provider' || geoTab === 'asn'
-                  ? metrics?.unique_visitors
-                  : undefined
-              }
-              mono={geoTab === 'asn'}
-              renderIcon={(k) =>
-                geoTab === 'network_provider' || geoTab === 'asn' ? (
-                  <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-                    <Network className="size-3.5" />
-                  </span>
-                ) : (
-                  <GeoRowIcon kind={geoTab} value={k} />
-                )
-              }
-              isSelected={(k) =>
-                isFiltered(
-                  geoTab === 'countries'
-                    ? 'country'
-                    : geoTab === 'regions'
-                      ? 'region'
-                      : geoTab === 'cities'
-                        ? 'city'
-                        : geoTab,
-                  k,
-                )
-              }
-              onPick={(k) =>
-                toggleFilter(
-                  geoTab === 'countries'
-                    ? 'country'
-                    : geoTab === 'regions'
-                      ? 'region'
-                      : geoTab === 'cities'
-                        ? 'city'
-                        : geoTab,
-                  k,
-                )
-              }
-            />
-          </OpWidgetBody>
-        </OpWidget>
-
-        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-          <OpWidgetHead
-            className="shrink-0"
-            title={t('overview.channelMix')}
-          />
-          <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
-            {channels.length > 0 ? (
-              <DonutChart
-                className="w-full"
-                segments={channels.map((c, i) => ({
-                  id: c.key,
-                  name: c.key,
-                  color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#cbd5e1'][i % 5],
-                  value: Math.max(1, Math.round(c.value)),
-                }))}
-                onSelect={(id) => toggleFilter('channel', id)}
-                formatValue={(v) => v.toLocaleString()}
-                label={t('overview.channelMix')}
-              >
-                <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
-                  <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
-                    <DonutChartCenter totalLabel={t('common.visitors')} />
-                  </DonutChartPlot>
-                  <DonutChartLegend />
-                </div>
-              </DonutChart>
-            ) : (
-              <div className="py-10 text-center text-xs text-muted-foreground">
-                {t('common.noData')}
+        {normalizedType === 'app' && (
+          <>
+            {/* App Row 1: Screens (Top/Entry/Exit) + Top Events */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
+                <Tabs
+                  value={pageTab}
+                  onValueChange={(v) => setPageTab(v as typeof pageTab)}
+                  variant="underline"
+                >
+                  <TabsList className="gap-1 border-b-0">
+                    <TabsTrigger value="top" className="px-2 py-2 text-xs">{t('overview.screens')}</TabsTrigger>
+                    <TabsTrigger value="entry" className="px-2 py-2 text-xs">{t('overview.entryPages')}</TabsTrigger>
+                    <TabsTrigger value="exit" className="px-2 py-2 text-xs">{t('overview.exitPages')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pages')}
+                  className="inline-flex cursor-pointer items-center gap-1 pb-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                >
+                  {t('overview.viewAll')} <ArrowRight className="size-3" />
+                </button>
               </div>
-            )}
-          </OpWidgetBody>
-        </OpWidget>
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={pageSearch}
+                  onChange={setPageSearch}
+                  placeholder={t('overview.searchScreens')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredPages}
+                mono
+                nameHeader={t('overview.col.screen')}
+                primaryHeader={t('overview.col.views')}
+                secondaryHeader={t('overview.col.sess')}
+                sortBy={pageSort}
+                onChangeSort={setPageSort}
+                renderIcon={() => <PageRowIcon projectDomain={projectDomain} />}
+                isSelected={(r) => isFiltered('path', r.filterKey)}
+                onPick={(r) => toggleFilter('path', r.filterKey)}
+              />
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.topEvents')}
+                icon={<Zap className="size-3.5" />}
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('events')}
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {t('overview.viewAll')} <ArrowRight className="size-3" />
+                  </button>
+                }
+              />
+              <OpWidgetBody className="min-h-0 overflow-y-auto">
+                <OpRankList
+                  rows={businessEvents}
+                  mono
+                  renderIcon={(k) => <EventRowIcon name={k} />}
+                  isSelected={(k) => isFiltered('name', k)}
+                  onPick={(k) => toggleFilter('name', k)}
+                />
+              </OpWidgetBody>
+            </OpWidget>
+
+            {/* App Row 2: App Versions & Devices (App Version first) + OS / Platform Mix Donut */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+                <Tabs
+                  value={techTab}
+                  onValueChange={(v) => setTechTab(v as TechDimensionTab)}
+                  variant="underline"
+                >
+                  <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                    <TabsTrigger value="app_version" className="px-2 py-2 text-xs">{t('overview.filter.field.appVersion')}</TabsTrigger>
+                    <TabsTrigger value="build_number" className="px-2 py-2 text-xs">{t('overview.buildNumber')}</TabsTrigger>
+                    <TabsTrigger value="os" className="px-2 py-2 text-xs">{t('overview.os')}</TabsTrigger>
+                    <TabsTrigger value="os_version" className="px-2 py-2 text-xs">{t('overview.osVersion')}</TabsTrigger>
+                    <TabsTrigger value="models" className="px-2 py-2 text-xs">{t('overview.models')}</TabsTrigger>
+                    <TabsTrigger value="brands" className="px-2 py-2 text-xs">{t('overview.brands')}</TabsTrigger>
+                    <TabsTrigger value="devices" className="px-2 py-2 text-xs">{t('overview.devices')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={techSearch}
+                  onChange={setTechSearch}
+                  placeholder={t('overview.searchDevices')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredTech}
+                mono={
+                  techTab === 'app_version' ||
+                  techTab === 'build_number' ||
+                  techTab === 'os_version' ||
+                  techTab === 'models'
+                }
+                nameHeader={t('overview.col.device')}
+                primaryHeader={t('overview.col.events')}
+                secondaryHeader={t('overview.col.sess')}
+                sortBy={techSort}
+                onChangeSort={setTechSort}
+                renderIcon={(r) => <TechRowIcon kind={techTab} value={r.label} />}
+                isSelected={(r) => isFiltered(techFilterDimension, r.filterKey)}
+                onPick={(r) => toggleFilter(techFilterDimension, r.filterKey)}
+              />
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead className="shrink-0" title={t('overview.osMix')} />
+              <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
+                {osMix.length > 0 ? (
+                  <DonutChart
+                    className="w-full"
+                    segments={osMix.map((c, i) => ({
+                      id: c.key,
+                      name: c.key,
+                      color: ['#3b82f6', '#10b981', '#8b5cf6', '#f59e0b', '#64748b'][i % 5],
+                      value: Math.max(1, Math.round(c.value)),
+                    }))}
+                    onSelect={(id) => toggleFilter('os', id)}
+                    formatValue={(v) => v.toLocaleString()}
+                    label={t('overview.osMix')}
+                  >
+                    <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
+                      <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
+                        <DonutChartCenter totalLabel={t('common.activeUsers')} />
+                      </DonutChartPlot>
+                      <DonutChartLegend />
+                    </div>
+                  </DonutChart>
+                ) : (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    {t('common.noData')}
+                  </div>
+                )}
+              </OpWidgetBody>
+            </OpWidget>
+
+            {/* App Row 3: Geography & Networks + Campaigns & Locale */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+                <div className="flex items-center gap-2">
+                  <span className="pb-1 text-muted-foreground">
+                    {geoTab === 'network_provider' || geoTab === 'asn' ? (
+                      <Network className="size-3.5" />
+                    ) : (
+                      <Globe className="size-3.5" />
+                    )}
+                  </span>
+                  <Tabs
+                    value={geoTab}
+                    onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                    variant="underline"
+                  >
+                    <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                      <TabsTrigger value="countries" className="px-2 py-2 text-xs">{t('overview.countries')}</TabsTrigger>
+                      <TabsTrigger value="regions" className="px-2 py-2 text-xs">{t('overview.regions')}</TabsTrigger>
+                      <TabsTrigger value="cities" className="px-2 py-2 text-xs">{t('overview.cities')}</TabsTrigger>
+                      <TabsTrigger value="network_provider" className="px-2 py-2 text-xs">{t('network.provider')}</TabsTrigger>
+                      <TabsTrigger value="asn" className="px-2 py-2 text-xs">{t('network.asn')}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </div>
+              </div>
+              <OpWidgetBody className="min-h-0 overflow-y-auto">
+                <OpRankList
+                  rows={geos}
+                  totalVisitors={
+                    geoTab === 'network_provider' || geoTab === 'asn'
+                      ? metrics?.unique_visitors
+                      : undefined
+                  }
+                  mono={geoTab === 'asn'}
+                  renderIcon={(k) =>
+                    geoTab === 'network_provider' || geoTab === 'asn' ? (
+                      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                        <Network className="size-3.5" />
+                      </span>
+                    ) : (
+                      <GeoRowIcon kind={geoTab} value={k} />
+                    )
+                  }
+                  isSelected={(k) =>
+                    isFiltered(
+                      geoTab === 'countries'
+                        ? 'country'
+                        : geoTab === 'regions'
+                          ? 'region'
+                          : geoTab === 'cities'
+                            ? 'city'
+                            : geoTab,
+                      k,
+                    )
+                  }
+                  onPick={(k) =>
+                    toggleFilter(
+                      geoTab === 'countries'
+                        ? 'country'
+                        : geoTab === 'regions'
+                          ? 'region'
+                          : geoTab === 'cities'
+                            ? 'city'
+                            : geoTab,
+                      k,
+                    )
+                  }
+                />
+              </OpWidgetBody>
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="shrink-0 border-b border-border/80 px-3 pt-1.5">
+                <Tabs
+                  value={sourceTab}
+                  onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
+                  variant="underline"
+                >
+                  <TabsList className="w-full gap-1 overflow-x-auto border-b-0">
+                    <TabsTrigger value="utm_campaign" className="px-2 py-2 text-xs">{t('overview.utmCampaign')}</TabsTrigger>
+                    <TabsTrigger value="utm_source" className="px-2 py-2 text-xs">{t('overview.utmSource')}</TabsTrigger>
+                    <TabsTrigger value="utm_medium" className="px-2 py-2 text-xs">{t('overview.utmMedium')}</TabsTrigger>
+                    <TabsTrigger value="locale" className="px-2 py-2 text-xs">{t('overview.locale')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={sourceSearch}
+                  onChange={setSourceSearch}
+                  placeholder={t('overview.searchSources')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredSources}
+                mono={sourceTab === 'locale'}
+                nameHeader={t('overview.col.campaign')}
+                primaryHeader={t('overview.col.events')}
+                secondaryHeader={t('overview.col.sess')}
+                sortBy={sourceSort}
+                onChangeSort={setSourceSort}
+                renderIcon={(r) => (
+                  <SourceRowIcon tab={sourceTab} value={r.filterKey} domainHint={r.domainHint} />
+                )}
+                isSelected={(r) => isFiltered(sourceFilterDim, r.filterKey)}
+                onPick={(r) => toggleFilter(sourceFilterDim, r.filterKey)}
+              />
+            </OpWidget>
+          </>
+        )}
+
+        {normalizedType === 'backend' && (
+          <>
+            {/* Backend Row 1: Top Events (dual-col Events / Profiles) + Endpoints (Events / Profiles) */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.topEvents')}
+                icon={<Zap className="size-3.5" />}
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('events')}
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {t('overview.viewAll')} <ArrowRight className="size-3" />
+                  </button>
+                }
+              />
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={eventsSearch}
+                  onChange={setEventsSearch}
+                  placeholder={t('overview.searchEvents')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredBackendEvents}
+                mono
+                nameHeader={t('overview.col.event')}
+                primaryHeader={t('overview.col.events')}
+                secondaryHeader={t('overview.col.profiles')}
+                sortBy={eventsSort}
+                onChangeSort={setEventsSort}
+                renderIcon={(r) => <EventRowIcon name={r.key} />}
+                isSelected={(r) => isFiltered('name', r.filterKey)}
+                onPick={(r) => toggleFilter('name', r.filterKey)}
+              />
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.endpoints')}
+                icon={<Server className="size-3.5" />}
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('events')}
+                    className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                  >
+                    {t('overview.viewAll')} <ArrowRight className="size-3" />
+                  </button>
+                }
+              />
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={pageSearch}
+                  onChange={setPageSearch}
+                  placeholder={t('overview.searchEndpoints')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpDualRankTable
+                rows={filteredPages}
+                mono
+                nameHeader={t('overview.col.endpoint')}
+                primaryHeader={t('overview.col.events')}
+                secondaryHeader={t('overview.col.profiles')}
+                sortBy={pageSort}
+                onChangeSort={setPageSort}
+                renderIcon={() => <Server className="size-3.5 shrink-0 text-muted-foreground" />}
+                isSelected={(r) => isFiltered('path', r.filterKey)}
+                onPick={(r) => toggleFilter('path', r.filterKey)}
+              />
+            </OpWidget>
+
+            {/* Backend Row 2: Top Active Profiles + Event Mix Donut */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.topProfiles')}
+                icon={<UserCircle className="size-3.5" />}
+              />
+              <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
+                <Input
+                  size="xs"
+                  value={profilesSearch}
+                  onChange={setProfilesSearch}
+                  placeholder={t('overview.searchProfiles')}
+                  leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                  classNames={{ field: 'border-0 bg-transparent ring-0' }}
+                />
+              </div>
+              <OpWidgetBody className="min-h-0 overflow-y-auto">
+                <OpRankList
+                  rows={filteredTopProfiles}
+                  mono
+                  renderIcon={() => (
+                    <UserCircle className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  isSelected={(k) => isFiltered('profile_id', k)}
+                  onPick={(k) => toggleFilter('profile_id', k)}
+                />
+              </OpWidgetBody>
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead className="shrink-0" title={t('overview.eventMix')} />
+              <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
+                {businessEvents.length > 0 ? (
+                  <DonutChart
+                    className="w-full"
+                    segments={businessEvents.slice(0, 6).map((c, i) => ({
+                      id: c.key,
+                      name: c.key,
+                      color: ['#06b6d4', '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#64748b'][i % 6],
+                      value: Math.max(1, Math.round(c.value)),
+                    }))}
+                    onSelect={(id) => toggleFilter('name', id)}
+                    formatValue={(v) => v.toLocaleString()}
+                    label={t('overview.eventMix')}
+                  >
+                    <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
+                      <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
+                        <DonutChartCenter totalLabel={t('common.events')} />
+                      </DonutChartPlot>
+                      <DonutChartLegend />
+                    </div>
+                  </DonutChart>
+                ) : (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    {t('common.noData')}
+                  </div>
+                )}
+              </OpWidgetBody>
+            </OpWidget>
+
+            {/* Backend Row 3: Geography (Countries/Regions/Cities) + Event Sources Donut */}
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+                <div className="flex items-center gap-2">
+                  <span className="pb-1 text-muted-foreground">
+                    <Globe className="size-3.5" />
+                  </span>
+                  <Tabs
+                    value={geoTab}
+                    onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                    variant="underline"
+                  >
+                    <TabsList className="gap-1 border-b-0 whitespace-nowrap">
+                      <TabsTrigger value="countries" className="px-2 py-2 text-xs">{t('overview.countries')}</TabsTrigger>
+                      <TabsTrigger value="regions" className="px-2 py-2 text-xs">{t('overview.regions')}</TabsTrigger>
+                      <TabsTrigger value="cities" className="px-2 py-2 text-xs">{t('overview.cities')}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </div>
+              </div>
+              <OpWidgetBody className="min-h-0 overflow-y-auto">
+                <OpRankList
+                  rows={geos}
+                  renderIcon={(k) => (
+                    <GeoRowIcon
+                      kind={geoTab === 'regions' || geoTab === 'cities' ? geoTab : 'countries'}
+                      value={k}
+                    />
+                  )}
+                  isSelected={(k) =>
+                    isFiltered(
+                      geoTab === 'regions' ? 'region' : geoTab === 'cities' ? 'city' : 'country',
+                      k,
+                    )
+                  }
+                  onPick={(k) =>
+                    toggleFilter(
+                      geoTab === 'regions' ? 'region' : geoTab === 'cities' ? 'city' : 'country',
+                      k,
+                    )
+                  }
+                />
+              </OpWidgetBody>
+            </OpWidget>
+
+            <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+              <OpWidgetHead className="shrink-0" title={t('overview.eventSources')} />
+              <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
+                {eventSources.length > 0 ? (
+                  <DonutChart
+                    className="w-full"
+                    segments={eventSources.map((c, i) => ({
+                      id: c.key,
+                      name: c.key,
+                      color: ['#3b82f6', '#10b981', '#8b5cf6', '#f59e0b', '#64748b'][i % 5],
+                      value: Math.max(1, Math.round(c.value)),
+                    }))}
+                    onSelect={(id) => toggleFilter('source', id)}
+                    formatValue={(v) => v.toLocaleString()}
+                    label={t('overview.eventSources')}
+                  >
+                    <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
+                      <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
+                        <DonutChartCenter totalLabel={t('common.activeProfiles')} />
+                      </DonutChartPlot>
+                      <DonutChartLegend />
+                    </div>
+                  </DonutChart>
+                ) : (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    {t('common.noData')}
+                  </div>
+                )}
+              </OpWidgetBody>
+            </OpWidget>
+          </>
+        )}
 
         {/* Row 4: Full-Width Weekly Activity & Live 30m Pulse (`col-span-6`) */}
         <OpWidget className="col-span-6">
           <OpWidgetHead
-            title={t('overview.activityHeatmap')}
+            title={
+              normalizedType === 'backend'
+                ? t('overview.eventActivity')
+                : t('overview.activityHeatmap')
+            }
             icon={<Radio className="size-3.5" />}
             actions={
               <div className="flex items-center gap-3">
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  {t('realtime.totalEvents', { count: live.per_minute.reduce((a, b) => a + b, 0) })} / 30m
+                  {t('realtime.totalEvents', { count: liveEvents30m })} / 30m
                 </span>
                 <div className="w-36">
                   <Sparkline
                     data={live.per_minute.length >= 2 ? live.per_minute : [0, 0]}
-                    label={t('overview.activityHeatmap')}
+                    label={
+                      normalizedType === 'backend'
+                        ? t('overview.eventActivity')
+                        : t('overview.activityHeatmap')
+                    }
                     variant="area"
                     curve="step"
                     color="#3b82f6"
@@ -1692,8 +2425,14 @@ export function OverviewPage({
             <HeatCalendar
               weeks={12}
               values={heatValues}
-              maxCount={Math.max(...(trends?.series[0]?.points ?? []).map((p) => Math.round(p.value)), 1)}
-              unit={t('common.visitors')}
+              maxCount={Math.max(...heatmapPoints.map((p) => Math.round(p.value)), 1)}
+              unit={
+                normalizedType === 'backend'
+                  ? t('common.events')
+                  : normalizedType === 'app'
+                    ? t('common.activeUsers')
+                    : t('common.visitors')
+              }
               color="#3b82f6"
             />
           </OpWidgetBody>

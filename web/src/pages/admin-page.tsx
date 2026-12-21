@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  ArrowLeft,
   Building2,
   FolderKanban,
-  LogOut,
   Search,
   Server,
   Settings2,
@@ -12,7 +10,6 @@ import {
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
-import { LanguageSwitcher } from '@/components/language-switcher';
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { toast } from '@/components/motion/animated-toast-stack';
 import { Button } from '@/components/motion/button/base';
@@ -35,9 +32,7 @@ import { Switch } from '@/components/motion/switch';
 import { Table } from '@/components/motion/table';
 import type { TableColumn } from '@/components/motion/table/types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
-import { ThemeToggle } from '@/components/motion/theme-toggle';
-import { BeSelect } from '@/components/openpanel-layout';
-import { TrackdockLogo } from '@/components/trackdock-logo';
+import { BeSelect, PageStickyHeader, SidebarToggle } from '@/components/openpanel-layout';
 import {
   trackdockApi,
   type AdminOrgSummaryDto,
@@ -48,7 +43,7 @@ import {
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 
-type AdminTab = 'overview' | 'orgs' | 'users' | 'settings';
+export type AdminTab = 'overview' | 'orgs' | 'users' | 'settings';
 
 const PLAN_OPTIONS = [
   { value: 'self_hosted', label: 'Self-hosted' },
@@ -85,19 +80,24 @@ function resolveTopologyTier(topology?: AdminOverviewDto['topology']): string {
 
 interface AdminPageProps {
   currentUser: AuthUserDto;
-  onBackToWorkspace: () => void;
-  onSignOut: () => void;
+  activeTab?: AdminTab;
+  onTabChange?: (tab: AdminTab) => void;
   onAuthChanged: () => Promise<void>;
 }
 
 export function AdminPage({
   currentUser,
-  onBackToWorkspace,
-  onSignOut,
+  activeTab = 'overview',
+  onTabChange,
   onAuthChanged,
 }: AdminPageProps) {
   const t = useT();
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [internalTab, setInternalTab] = useState<AdminTab>(activeTab);
+  const tab = onTabChange ? activeTab : internalTab;
+  const setTab = (next: AdminTab) => {
+    if (onTabChange) onTabChange(next);
+    else setInternalTab(next);
+  };
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<AdminOverviewDto | null>(null);
   const [orgs, setOrgs] = useState<AdminOrgSummaryDto[]>([]);
@@ -491,44 +491,26 @@ export function AdminPage({
   ];
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-20 border-b border-border/70 bg-background/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-3">
-          <div className="flex items-center gap-3">
-            <TrackdockLogo className="size-7 shrink-0" />
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold tracking-tight">
-                {t('admin.title')}
-              </h1>
-              <AnimatedBadge status="success" size="sm" showIcon={false}>
-                <ShieldCheck className="mr-1 size-3" />
-                {t('admin.superAdminBadge')}
-              </AnimatedBadge>
-            </div>
+    <div className="min-h-full">
+      <PageStickyHeader>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <SidebarToggle />
+            <h1 className="text-sm font-semibold tracking-tight">
+              {t('admin.title')}
+            </h1>
+            <AnimatedBadge status="success" size="sm" showIcon={false}>
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck className="size-3 shrink-0" />
+                <span>{t('admin.superAdminBadge')}</span>
+              </span>
+            </AnimatedBadge>
           </div>
-
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" onClick={onBackToWorkspace}>
-              <ArrowLeft className="size-3.5" />
-              {t('admin.backToWorkspace')}
-            </Button>
-            <RefreshButton onRefresh={() => loadAll()} />
-            <LanguageSwitcher compact align="end" />
-            <ThemeToggle variant="circle-blur" />
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-8 w-8 p-0 text-muted-foreground"
-              onClick={onSignOut}
-              title={t('common.signOut')}
-            >
-              <LogOut className="size-3.5" />
-            </Button>
-          </div>
+          <RefreshButton onRefresh={() => loadAll()} />
         </div>
-      </header>
+      </PageStickyHeader>
 
-      <main className="mx-auto max-w-6xl space-y-6 px-5 py-6">
+      <div className="max-w-6xl space-y-6 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">{t('admin.subtitle')}</p>
           <Tabs
@@ -839,7 +821,7 @@ export function AdminPage({
             )}
           </>
         )}
-      </main>
+      </div>
 
       <CenterMorphModal
         open={editingOrg !== null}

@@ -512,6 +512,30 @@ pub struct UserRecord {
     pub created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserOAuthAccountRecord {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub provider: String,
+    pub provider_user_id: String,
+    #[serde(default)]
+    pub provider_email: Option<String>,
+    #[serde(default)]
+    pub provider_username: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkOAuthResult {
+    /// Successfully linked (or refreshed metadata for an existing identical link).
+    Linked(UserOAuthAccountRecord),
+    /// The external `(provider, provider_user_id)` is already linked to another user.
+    AlreadyLinkedToOtherUser,
+    /// The user already has a different external account linked for this `provider`.
+    ProviderAlreadyLinked,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrgRole {

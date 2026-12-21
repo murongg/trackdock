@@ -86,6 +86,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/auth/oauth/{provider}/start", get(oauth::start))
         .route("/v1/auth/oauth/{provider}/callback", get(oauth::callback))
         .route("/v1/auth/oauth/exchange", post(oauth::exchange))
+        // Personal Account Settings & Mutual OAuth Binding
+        .route(
+            "/v1/account",
+            get(routes_platform::get_account).patch(routes_platform::update_account),
+        )
+        .route(
+            "/v1/account/password",
+            post(routes_platform::update_account_password),
+        )
+        .route("/v1/account/oauth/{provider}/link", post(oauth::start_link))
+        .route("/v1/account/oauth/{provider}", delete(oauth::unlink))
         .route(
             "/v1/orgs",
             get(routes_platform::list_orgs).post(routes_platform::create_org),

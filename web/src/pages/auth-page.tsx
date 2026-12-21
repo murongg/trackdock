@@ -107,7 +107,9 @@ export function AuthPage({
               ? 'auth.oauth.error.registration_disabled'
               : oauthError === 'invite_email_mismatch'
                 ? 'auth.oauth.error.invite_email_mismatch'
-                : 'auth.oauth.error.generic';
+                : oauthError === 'provider_already_linked'
+                  ? 'account.oauth.error.providerAlreadyLinked'
+                  : 'auth.oauth.error.generic';
       setError(t(errorKey));
       return;
     }

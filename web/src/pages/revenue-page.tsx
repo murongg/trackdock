@@ -1,3 +1,4 @@
+import { useProjectTimezone, bucketLabels, projectDate, projectTime } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BarChart3, CreditCard, DollarSign, Receipt, TrendingUp, Users } from 'lucide-react';
 import { BarChart } from '@/components/charts/bar-chart';
@@ -31,7 +32,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
-import { formatBucketLabel, getDefaultBucket } from '@/lib/date-range';
+import { getDefaultBucket } from '@/lib/date-range';
 
 interface RevenuePageProps {
   clientId: string;
@@ -47,6 +48,7 @@ export function RevenuePage({
   onOpenProfile,
 }: RevenuePageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const [activeMetric, setActiveMetric] = useState<'revenue' | 'paying_users' | 'arpu' | 'aov'>('revenue');
   const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('line');
   const [dimTab, setDimTab] = useState<'props.plan' | 'country' | 'ai_engine'>('props.plan');
@@ -63,7 +65,7 @@ export function RevenuePage({
   const loadRevenue = useCallback(async (signal: AbortSignal) => {
     if (!clientId) return;
     try {
-      const dateRange = buildDateRange(range);
+      const dateRange = buildDateRange(range, Date.now(), timezone);
       const revFilter = [
         { field: { kind: 'column' as const, name: 'name' }, op: 'eq', value: '$revenue' },
       ];
@@ -77,7 +79,7 @@ export function RevenuePage({
         units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], true, signal) : all,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
-          bucket: getDefaultBucket(range),
+          bucket: getDefaultBucket(range, Date.now(), timezone),
           series: [
             {
               id: 'revenue',
@@ -139,7 +141,7 @@ export function RevenuePage({
       if (signal.aborted) return;
       toast.error(err instanceof Error ? err.message : 'Failed to load revenue analytics');
     }
-  }, [clientId, range, dimTab, selected]);
+  }, [timezone, clientId, range, dimTab, selected]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -153,17 +155,17 @@ export function RevenuePage({
     const uVals = (byId.get('paying_users')?.points ?? []).map((p) => p.value);
     const oVals = (byId.get('orders')?.points ?? []).map((p) => p.value);
     const rVals = revPts.map((p) => p.value);
-    const revBucket = getDefaultBucket(range);
-    const revDateRange = buildDateRange(range);
+    const revBucket = getDefaultBucket(range, Date.now(), timezone);
+    const revDateRange = buildDateRange(range, Date.now(), timezone);
     const spanMs = revDateRange.end_ms - revDateRange.start_ms;
     return {
-      categories: revPts.map((p) => formatBucketLabel(p.bucket_ms, revBucket, spanMs)),
+      categories: bucketLabels(revPts, revBucket, timezone, spanMs),
       revVals: rVals,
       userVals: uVals,
       arpuVals: rVals.map((r, i) => ((uVals[i] ?? 0) > 0 ? Number((r / uVals[i]).toFixed(2)) : 0)),
       aovVals: rVals.map((r, i) => ((oVals[i] ?? 0) > 0 ? Number((r / oVals[i]).toFixed(2)) : 0)),
     };
-  }, [revTrend, range]);
+  }, [revTrend, range, timezone]);
 
   const prev = metrics?.previous;
   const deltaPct = (cur: number, prevVal?: number): number | null => {
@@ -332,7 +334,7 @@ export function RevenuePage({
       align: 'right',
       cell: (r) => (
         <span className="font-mono text-xs text-muted-foreground">
-          {new Date(r.created_at_ms).toISOString().slice(0, 16).replace('T', ' ')}
+          {projectDate(r.created_at_ms, timezone)} {projectTime(r.created_at_ms, timezone).slice(0, 5)}
         </span>
       ),
     },

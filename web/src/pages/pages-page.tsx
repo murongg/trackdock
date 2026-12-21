@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -173,11 +174,12 @@ export function PagesPage({
   onRefresh,
 }: PagesPageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const isApp = normalizedType === 'app';
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [search, setSearch] = useState('');
-  const [bucket, setBucket] = useState<TimeBucketKey>(() => getDefaultBucket(range));
+  const [bucket, setBucket] = useState<TimeBucketKey>(() => getDefaultBucket(range, Date.now(), timezone));
   const [sortBy, setSortBy] = useState<SortKey>('sessions');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>({
@@ -195,25 +197,28 @@ export function PagesPage({
   }, [clientId, profile.pages.defaultShowBounce]);
 
   useEffect(() => {
-    setBucket(getDefaultBucket(range));
-  }, [range]);
+    setBucket(getDefaultBucket(range, Date.now(), timezone));
+  }, [range, timezone]);
 
-  const dateRange = useMemo(() => buildDateRange(range), [range, refreshTick]);
+  const dateRange = useMemo(() => buildDateRange(range, Date.now(), timezone), [range, refreshTick, timezone]);
 
   const keepSameProjectData = <T,>(
     prev: T | undefined,
     prevQuery: { queryKey: readonly unknown[] } | undefined,
-  ): T | undefined => (prevQuery?.queryKey[1] === clientId ? prev : undefined);
+  ): T | undefined => {
+    const key = prevQuery?.queryKey;
+    return key?.[1] === clientId && key[2] === timezone ? prev : undefined;
+  };
 
   const pagesQuery = useQuery({
-    queryKey: ['pages-stats', clientId, range, refreshTick] as const,
+    queryKey: ['pages-stats', clientId, timezone, range, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) => trackdockApi.queryPages(clientId, dateRange, 100, signal),
   });
 
   const trendsQuery = useQuery({
-    queryKey: ['pages-trends', clientId, range, bucket, refreshTick] as const,
+    queryKey: ['pages-trends', clientId, timezone, range, bucket, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) =>

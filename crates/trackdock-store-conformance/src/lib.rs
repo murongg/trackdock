@@ -74,6 +74,7 @@ pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
     test_visitor_networks(store).await;
     test_funnel_loose_strict_and_window(store).await;
     test_retention_cohorts(store).await;
+    test_project_timezone(store).await;
     test_crawler_summary_and_gdpr_delete(store).await;
     test_live_sessions_profiles_replay_and_ai_observability(store).await;
 }
@@ -1143,4 +1144,78 @@ async fn test_shared_device_erasure<S: EventStore>(store: &S) {
         store.delete_profile_data(pid, "synth_one").await.unwrap(),
         1
     );
+}
+
+async fn test_project_timezone<S: EventStore>(store: &S) {
+    let hour = 3_600_000;
+    for (zone, start, length) in [
+        // Spring forward, fall back, and midnight inside a UTC hourly rollup.
+        ("America/New_York", 1_741_496_400_000, 23),
+        ("America/New_York", 1_762_056_000_000, 25),
+        (
+            "Asia/Kolkata",
+            20_000 * 86_400_000 - 5 * hour - hour / 2,
+            24,
+        ),
+    ] {
+        let project_id = Uuid::now_v7();
+        let next = start + length * hour;
+        let range = DateRange {
+            start_ms: start,
+            end_ms: next + 86_400_000,
+            timezone: zone.into(),
+        };
+        store
+            .insert_events(
+                &[
+                    synthetic_event(project_id, "signup", "synth", "a", next - 1, None),
+                    synthetic_event(project_id, "active", "synth", "b", next, None),
+                ],
+                true,
+            )
+            .await
+            .unwrap();
+        let trends = store
+            .query_trends(&TrendQuery {
+                project_id,
+                range: range.clone(),
+                bucket: TimeBucket::Day,
+                series: vec![SeriesSpec {
+                    id: "events".into(),
+                    event_name: None,
+                    agg: MetricAgg::Count,
+                    agg_field: None,
+                    filters: vec![],
+                }],
+                breakdown: None,
+                breakdown_limit: 10,
+            })
+            .await
+            .unwrap();
+        let points = &trends.series[0].points;
+        assert_eq!(
+            points
+                .iter()
+                .map(|p| (p.bucket_ms, p.value))
+                .collect::<Vec<_>>(),
+            vec![(start, 1.0), (next, 1.0)]
+        );
+        let result = store
+            .query_retention(&RetentionQuery {
+                project_id,
+                range,
+                start_event: FunnelStep {
+                    label: "Signup".into(),
+                    event_name: "signup".into(),
+                    filters: vec![],
+                },
+                return_event: None,
+                period: TimeBucket::Day,
+                periods: 2,
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.cohorts[0].cohort_ms, start);
+        assert_eq!(result.cohorts[0].retained, vec![1, 1]);
+    }
 }

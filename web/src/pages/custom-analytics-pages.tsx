@@ -1,3 +1,4 @@
+import { useProjectTimezone, bucketLabels, projectDate } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
@@ -108,7 +109,6 @@ import {
 import { useAppI18n, useT } from '@/lib/app-i18n';
 import {
   coerceBucketForRange,
-  formatBucketLabel,
   getAllowedBuckets,
 } from '@/lib/date-range';
 import type { MessageKey } from '@/locales';
@@ -242,6 +242,7 @@ function LiveChartRenderer({
   lazy?: boolean;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [activated, setActivated] = useState(!lazy);
   const [trend, setTrend] = useState<TrendResultDto | null>(null);
@@ -285,7 +286,7 @@ function LiveChartRenderer({
       setLoading(true);
       setError(null);
       try {
-        const dateRange = buildDateRange(effectiveRange);
+        const dateRange = buildDateRange(effectiveRange, Date.now(), timezone);
         const filters = toApiFilters(spec.filters);
 
         if (spec.chartType === 'funnel') {
@@ -428,7 +429,7 @@ function LiveChartRenderer({
           if (!cancelled) setBreakdown(res.rows);
         } else {
           // line / area / stacked
-          const bucket = coerceBucketForRange(spec.bucket, effectiveRange);
+          const bucket = coerceBucketForRange(spec.bucket, effectiveRange, Date.now(), timezone);
           const res = await trackdockApi.queryTrends(
             clientId,
             {
@@ -472,7 +473,7 @@ function LiveChartRenderer({
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientId, specKey, effectiveRange, refreshTick, activated, debounceMs]);
+  }, [timezone, clientId, specKey, effectiveRange, refreshTick, activated, debounceMs]);
 
   if (!activated) {
     return (
@@ -552,7 +553,7 @@ function LiveChartRenderer({
           </thead>
           <tbody>
             {cohorts.slice(-8).map((c) => {
-              const label = new Date(c.cohort_ms).toISOString().slice(0, 10);
+              const label = projectDate(c.cohort_ms, timezone);
               return (
                 <tr key={c.cohort_ms} className="border-b border-border/50">
                   <td className="py-1.5 pr-3 font-mono text-[11px]">{label}</td>
@@ -734,11 +735,9 @@ function LiveChartRenderer({
   // Line / Area / Stacked trend
   const sList = trend?.series ?? [];
   const basePts = sList[0]?.points ?? [];
-  const bucket = coerceBucketForRange(spec.bucket, effectiveRange);
-  const resolvedRange = buildDateRange(effectiveRange);
-  const cats = basePts.map((p) =>
-    formatBucketLabel(p.bucket_ms, bucket, resolvedRange.end_ms - resolvedRange.start_ms),
-  );
+  const bucket = coerceBucketForRange(spec.bucket, effectiveRange, Date.now(), timezone);
+  const resolvedRange = buildDateRange(effectiveRange, Date.now(), timezone);
+  const cats = bucketLabels(basePts, bucket, timezone, resolvedRange.end_ms - resolvedRange.start_ms);
   const series = sList.map((s, i) => {
     let running = 0;
     const values = s.points.map((p) => {
@@ -1580,6 +1579,7 @@ export function ChartStudioPage({
   onSaveChart,
   onUpdateChart,
 }: ChartStudioPageProps) {
+  const timezone = useProjectTimezone();
   const { t, locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
@@ -1862,7 +1862,7 @@ export function ChartStudioPage({
 
   // Human-readable plain-language summary of the active query so users immediately verify intent.
   const naturalSummary = useMemo(() => {
-    const rLabel = formatTimeRangeLabel(range, t, locale);
+    const rLabel = formatTimeRangeLabel(range, t, locale, timezone);
     if (chartType === 'funnel') {
       return t('studio.summary.funnel', {
         range: rLabel,
@@ -1912,6 +1912,7 @@ export function ChartStudioPage({
     filters.length,
     t,
     locale,
+    timezone,
     aggLabel,
     dimLabel,
   ]);
@@ -1968,7 +1969,7 @@ export function ChartStudioPage({
               value={range}
               onChange={(next) => {
                 setRange(next);
-                setBucket((prev) => coerceBucketForRange(prev, next));
+                setBucket((prev) => coerceBucketForRange(prev, next, Date.now(), timezone));
               }}
               align="end"
               className="shrink-0"
@@ -2543,12 +2544,12 @@ export function ChartStudioPage({
                     {t('studio.timeBucket')}
                   </span>
                   <Tabs
-                    value={coerceBucketForRange(bucket, range)}
+                    value={coerceBucketForRange(bucket, range, Date.now(), timezone)}
                     onValueChange={(v) => setBucket(v as StudioBucketKey)}
                     variant="segment"
                   >
                     <TabsList>
-                      {getAllowedBuckets(range).map((b) => (
+                      {getAllowedBuckets(range, Date.now(), timezone).map((b) => (
                         <TabsTrigger key={b} value={b} className="px-2 text-[11px]">
                           {formatBucketOptionLabel(b, t)}
                         </TabsTrigger>

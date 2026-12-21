@@ -29,6 +29,8 @@ export interface DateRangePickerProps {
   onValueChange?: (range: DateRange | null) => void;
   /** Month shown first, as YYYY-MM-DD. Defaults to the range start or today. */
   defaultMonth?: string;
+  /** Current calendar day in YYYY-MM-DD, when different from the browser. */
+  today?: string;
   /** Earliest selectable date, as YYYY-MM-DD. */
   min?: string;
   /** Latest selectable date, as YYYY-MM-DD. */

@@ -576,6 +576,7 @@ export const esApp: AppDictionary = {
   'settings.projectConfig': 'Configuración del proyecto',
   'settings.projectName': 'Nombre del proyecto',
   'settings.primaryDomain': 'Dominio principal',
+  'settings.timezone': 'Zona horaria del proyecto',
   'settings.retentionDays': 'Retención de datos (días)',
   'security.title': 'Seguridad y privacidad',
   'security.hint': 'Separa con comas. Se comprueba el dominio exacto de la página o, si falta, el Origin. Si faltan ambos, se permite el envío. Se ignoran las IP excluidas y se eliminan las propiedades indicadas de eventos y perfiles antes de guardar.',

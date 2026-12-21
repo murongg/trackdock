@@ -38,12 +38,15 @@ import {
   makeCustomRangeKey,
   makeRollingRangeKey,
   parseTimeRangeKey,
+  projectDate,
+  projectDayStart,
   stepTimeRange,
   type RollingUnit,
   type TimeBucketKey,
   type TimeRangeKey,
   type TimeRangePreset,
 } from '@/lib/date-range';
+import { useProjectTimezone } from '@/lib/timezone';
 import { cn } from '@/lib/utils';
 import type { MessageKey } from '@/locales';
 
@@ -103,7 +106,8 @@ const PRESET_GROUPS: ReadonlyArray<{
 export function formatTimeRangeLabel(
   range: TimeRangeKey,
   t: TranslateFn,
-  locale: string = 'en',
+  locale: string,
+  timezone: string,
 ): string {
   const parsed = parseTimeRangeKey(range);
   if (parsed.kind === 'preset') {
@@ -118,41 +122,16 @@ export function formatTimeRangeLabel(
           : 'range.rolling.display.d';
     return t(key, { n: parsed.amount });
   }
-  return formatResolvedWindow(range, locale);
+  return formatResolvedWindow(range, locale, Date.now(), timezone);
 }
 
 export function formatBucketOptionLabel(bucket: TimeBucketKey, t: TranslateFn): string {
   return t(BUCKET_LABEL_KEYS[bucket]);
 }
 
-function toLocalIsoDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function localStartMsFromIso(isoDate: string): number {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
-}
-
-function localEndExclusiveMsFromIso(isoDate: string): number {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  return new Date(y, m - 1, d + 1, 0, 0, 0, 0).getTime();
-}
-
-function resolveCalendarRange(range: TimeRangeKey): Required<BeDateRange> {
-  const { start_ms, end_ms } = buildDateRange(range);
-  const startDate = new Date(start_ms);
-  const endDate = new Date(end_ms);
-  const isEndMidnight =
-    endDate.getHours() === 0 &&
-    endDate.getMinutes() === 0 &&
-    endDate.getSeconds() === 0 &&
-    endDate.getMilliseconds() === 0 &&
-    end_ms > start_ms;
-  const inclusiveEnd = isEndMidnight ? new Date(end_ms - 1) : endDate;
-  const from = toLocalIsoDate(startDate);
-  const to = toLocalIsoDate(inclusiveEnd);
-  return from <= to ? { from, to } : { from: to, to: from };
+function resolveCalendarRange(range: TimeRangeKey, timezone: string): Required<BeDateRange> {
+  const { start_ms, end_ms } = buildDateRange(range, Date.now(), timezone);
+  return { from: projectDate(start_ms, timezone), to: projectDate(end_ms - 1, timezone) };
 }
 
 /**
@@ -208,19 +187,20 @@ export function DateRangePicker({
   className,
 }: DateRangePickerProps) {
   const { t, locale } = useAppI18n();
+  const timezone = useProjectTimezone();
   const [open, setOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'presets' | 'calendar'>('presets');
 
   const parsed = useMemo(() => parseTimeRangeKey(value), [value]);
   const live = isLiveRollingRange(value);
-  const canStepForward = canStepTimeRangeForward(value);
+  const canStepForward = canStepTimeRangeForward(value, Date.now(), timezone);
   const triggerLabel = useMemo(
-    () => formatTimeRangeLabel(value, t, locale),
-    [value, t, locale],
+    () => formatTimeRangeLabel(value, t, locale, timezone),
+    [value, t, locale, timezone],
   );
 
-  const todayIso = useMemo(() => toLocalIsoDate(new Date()), [open]);
-  const resolvedCalendar = useMemo(() => resolveCalendarRange(value), [value, open]);
+  const todayIso = useMemo(() => projectDate(Date.now(), timezone), [open, timezone]);
+  const resolvedCalendar = useMemo(() => resolveCalendarRange(value, timezone), [value, open, timezone]);
   const [draftRange, setDraftRange] = useState<BeDateRange | null>(resolvedCalendar);
   const [calendarDirty, setCalendarDirty] = useState(false);
 
@@ -242,10 +222,10 @@ export function DateRangePicker({
   // Enforce the backend 366-day max span while selecting the second endpoint in the beUI grid.
   const isDateDisabled = useMemo(() => {
     if (!draftRange || draftRange.to) return undefined;
-    const anchorMs = localStartMsFromIso(draftRange.from);
+    const anchorMs = Date.parse(draftRange.from);
     const maxOffsetMs = 365 * 86_400_000;
     return (isoDate: string) =>
-      Math.abs(localStartMsFromIso(isoDate) - anchorMs) > maxOffsetMs;
+      Math.abs(Date.parse(isoDate) - anchorMs) > maxOffsetMs;
   }, [draftRange]);
 
   const beuiLabels = useMemo(
@@ -267,8 +247,8 @@ export function DateRangePicker({
     if (!draftRange) return;
     const fromIso = draftRange.from;
     const toIso = draftRange.to ?? draftRange.from;
-    const startMs = localStartMsFromIso(fromIso);
-    const endMs = localEndExclusiveMsFromIso(toIso);
+    const startMs = projectDayStart(fromIso, timezone);
+    const endMs = projectDayStart(toIso, timezone, 1);
     onChange(makeCustomRangeKey(startMs, endMs));
     setOpen(false);
   };
@@ -296,21 +276,21 @@ export function DateRangePicker({
 
   const headerPreview = useMemo(() => {
     if (calendarDirty && draftRange) {
-      const startMs = localStartMsFromIso(draftRange.from);
-      const endMs = localEndExclusiveMsFromIso(draftRange.to ?? draftRange.from);
+      const startMs = projectDayStart(draftRange.from, timezone);
+      const endMs = projectDayStart(draftRange.to ?? draftRange.from, timezone, 1);
       return {
-        text: formatResolvedWindow(makeCustomRangeKey(startMs, endMs), locale),
+        text: formatResolvedWindow(makeCustomRangeKey(startMs, endMs), locale, Date.now(), timezone),
         span: formatSpanBadge(startMs, endMs),
         isLive: false,
       };
     }
-    const resolved = buildDateRange(value);
+    const resolved = buildDateRange(value, Date.now(), timezone);
     return {
-      text: formatResolvedWindow(value, locale),
+      text: formatResolvedWindow(value, locale, Date.now(), timezone),
       span: formatSpanBadge(resolved.start_ms, resolved.end_ms),
       isLive: live,
     };
-  }, [calendarDirty, draftRange, value, locale, live]);
+  }, [calendarDirty, draftRange, value, locale, live, timezone]);
 
   const calendarSection = (
     <DateRangePickerCalendar className="w-full rounded-none border-0 bg-transparent p-3.5">
@@ -451,7 +431,7 @@ export function DateRangePicker({
       {showSteppers && (
         <button
           type="button"
-          onClick={() => onChange(stepTimeRange(value, -1))}
+          onClick={() => onChange(stepTimeRange(value, -1, Date.now(), timezone))}
           title={t('range.step.prev')}
           aria-label={t('range.step.prev')}
           className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus:outline-none focus-visible:bg-muted/70 focus-visible:text-foreground"
@@ -465,6 +445,7 @@ export function DateRangePicker({
         onOpenChange={setOpen}
         value={draftRange}
         onValueChange={handleCalendarChange}
+        today={todayIso}
         max={todayIso}
         isDateDisabled={isDateDisabled}
         locale={locale}
@@ -517,6 +498,7 @@ export function DateRangePicker({
                 {headerPreview.span}
               </span>
             </div>
+            <span className="truncate text-[11px] text-muted-foreground">{timezone}</span>
 
             {/* Mobile tab switch */}
             <div className="sm:hidden">
@@ -560,7 +542,7 @@ export function DateRangePicker({
         <button
           type="button"
           disabled={!canStepForward}
-          onClick={() => onChange(stepTimeRange(value, 1))}
+          onClick={() => onChange(stepTimeRange(value, 1, Date.now(), timezone))}
           title={t('range.step.next')}
           aria-label={t('range.step.next')}
           className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground focus:outline-none focus-visible:bg-muted/70 focus-visible:text-foreground disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent"
@@ -590,7 +572,8 @@ export function GranularitySelect({
   className,
 }: GranularitySelectProps) {
   const { t } = useAppI18n();
-  const allowed = useMemo(() => getAllowedBuckets(range), [range]);
+  const timezone = useProjectTimezone();
+  const allowed = useMemo(() => getAllowedBuckets(range, Date.now(), timezone), [range, timezone]);
   const options = useMemo(
     () =>
       allowed.map((bucket) => ({
@@ -620,7 +603,8 @@ export function GranularityControl({
   className,
 }: GranularitySelectProps) {
   const { t } = useAppI18n();
-  const allowed = useMemo(() => getAllowedBuckets(range), [range]);
+  const timezone = useProjectTimezone();
+  const allowed = useMemo(() => getAllowedBuckets(range, Date.now(), timezone), [range, timezone]);
   const options = useMemo(
     () =>
       allowed.map((bucket) => ({

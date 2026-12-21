@@ -936,12 +936,28 @@ async fn query_metrics(
     Ok(Json(res))
 }
 
+async fn resolve_bucket_range(
+    state: &AppState,
+    headers: &HeaderMap,
+    range: &mut DateRange,
+) -> Result<Uuid, ApiError> {
+    let id = resolve_read_project(state, headers).await?;
+    // Resolve before forming the cache key so a timezone edit cannot reuse old buckets.
+    range.timezone = state
+        .meta
+        .get_project(id)
+        .await?
+        .ok_or_else(|| TrackdockError::NotFound("project not found".into()))?
+        .timezone;
+    Ok(id)
+}
+
 async fn query_trends(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(mut q): Json<TrendQuery>,
 ) -> Result<Json<trackdock_core::TrendResult>, ApiError> {
-    q.project_id = resolve_read_project(&state, &headers).await?;
+    q.project_id = resolve_bucket_range(&state, &headers, &mut q.range).await?;
     q.bucket = q.range.effective_bucket(q.bucket);
     let range = q.range.clone();
     let res = cache::cached_query(
@@ -1038,7 +1054,7 @@ async fn query_retention(
     headers: HeaderMap,
     Json(mut q): Json<RetentionQuery>,
 ) -> Result<Json<RetentionResult>, ApiError> {
-    q.project_id = resolve_read_project(&state, &headers).await?;
+    q.project_id = resolve_bucket_range(&state, &headers, &mut q.range).await?;
     let range = q.range.clone();
     let res = cache::cached_query(
         &state.cache,

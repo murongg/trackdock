@@ -17,7 +17,7 @@ use trackdock_core::{
     ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary, RetentionCohortRow, RetentionQuery,
     RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, SessionListPage,
     SessionListQuery, SessionListRow, StandardColumn,
-    TimeBucket, TimelinePage, TrackdockError, TrackdockResult, TrendPoint, TrendQuery, TrendResult,
+    TimelinePage, TrackdockError, TrackdockResult, TrendQuery, TrendResult,
     TrendSeriesResult,
 };
 use url::Url;
@@ -960,13 +960,10 @@ impl EventStore for ClickHouseStore {
         let events_src = self.events_from();
         let use_approx = q.range.end_ms.saturating_sub(q.range.start_ms) > APPROX_UNIQ_SPAN_THRESHOLD_MS;
         let effective_bucket = q.range.effective_bucket(q.bucket);
-        let bucket_ms = match effective_bucket {
-            TimeBucket::Minute => 60_000_i64,
-            TimeBucket::Hour => 3_600_000_i64,
-            TimeBucket::Day => 86_400_000_i64,
-            TimeBucket::Week => 7 * 86_400_000_i64,
-            TimeBucket::Month => 30 * 86_400_000_i64,
-        };
+        let bucket_ms = effective_bucket.duration_ms();
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, effective_bucket, q.range.end_ms)?;
+        let hour = buckets.local_expr("hour_ts");
+        let event = buckets.local_expr("events.created_at");
         let breakdown_expr = match &q.breakdown {
             Some(field) => Some(field_text_expr_mode(field, self.native_json)?),
             None => None,
@@ -979,8 +976,6 @@ impl EventStore for ClickHouseStore {
             val: Value,
         }
 
-        let first_bucket = (q.range.start_ms / bucket_ms) * bucket_ms;
-        let last_bucket = ((q.range.end_ms - 1).max(q.range.start_ms) / bucket_ms) * bucket_ms;
         let (first_full_hour, last_full_hour) = full_hour_bounds(q.range.start_ms, q.range.end_ms);
         let im_join = format!(
             "LEFT JOIN (SELECT device_id, argMax(profile_id, updated_at) AS mapped_profile \
@@ -993,7 +988,7 @@ impl EventStore for ClickHouseStore {
         for s in &q.series {
             let rollup_merge = if !self.select_final && breakdown_expr.is_none()
                 && s.filters.is_empty()
-                && !matches!(effective_bucket, TimeBucket::Minute)
+                && buckets.supports_hourly_rollup()
             {
                 match (s.agg, &s.agg_field) {
                     (MetricAgg::Count, _) => Some("toFloat64(countMerge(count_state))"),
@@ -1019,7 +1014,7 @@ impl EventStore for ClickHouseStore {
                 };
                 // 1. Complete hours served directly from AggregatingMergeTree `events_hourly_rollup`.
                 let r_sql = format!(
-                    "SELECT (intDiv(hour_ts, {bucket_ms}) * {bucket_ms}) AS bucket_ms, '' AS bval, {merge_expr} AS val \
+                    "SELECT (intDiv({hour}, {bucket_ms}) * {bucket_ms}) AS bucket_ms, '' AS bval, {merge_expr} AS val \
                      FROM events_hourly_rollup \
                      WHERE project_id = toUUID({pid}) AND hour_ts >= {first_full_hour} AND hour_ts < {last_full_hour}{r_name} \
                      GROUP BY bucket_ms ORDER BY bucket_ms ASC"
@@ -1051,7 +1046,7 @@ impl EventStore for ClickHouseStore {
                         _ => String::new(),
                     };
                     let e_sql = format!(
-                        "SELECT (intDiv(events.created_at, {bucket_ms}) * {bucket_ms}) AS bucket_ms, '' AS bval, {agg_expr} AS val \
+                        "SELECT (intDiv({event}, {bucket_ms}) * {bucket_ms}) AS bucket_ms, '' AS bval, {agg_expr} AS val \
                          FROM {events_src} \
                          WHERE events.project_id = toUUID({pid}) AND events.created_at >= {edge_start} AND events.created_at < {edge_end}{e_name} \
                          GROUP BY bucket_ms"
@@ -1088,7 +1083,7 @@ impl EventStore for ClickHouseStore {
                     None => "'' AS bval".to_string(),
                 };
                 let sql = format!(
-                    "SELECT (intDiv(events.created_at, {bucket_ms}) * {bucket_ms}) AS bucket_ms, {b_select}, {agg_expr} AS val \
+                    "SELECT (intDiv({event}, {bucket_ms}) * {bucket_ms}) AS bucket_ms, {b_select}, {agg_expr} AS val \
                      FROM {events_src} {join_sql} \
                      WHERE events.project_id = toUUID({pid}) AND events.created_at >= {} AND events.created_at < {}{name_clause}{filter_sql} \
                      GROUP BY bucket_ms, bval ORDER BY bucket_ms ASC",
@@ -1107,7 +1102,7 @@ impl EventStore for ClickHouseStore {
                 series_results.push(TrendSeriesResult {
                     id: s.id.clone(),
                     breakdown_value: None,
-                    points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                    points: buckets.points(&q.range, &map)?,
                 });
             } else {
                 let mut dims: Vec<(String, f64, HashMap<i64, f64>)> = grouped
@@ -1122,7 +1117,7 @@ impl EventStore for ClickHouseStore {
                     series_results.push(TrendSeriesResult {
                         id: s.id.clone(),
                         breakdown_value: Some(bval),
-                        points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                        points: buckets.points(&q.range, &map)?,
                     });
                 }
             }
@@ -1273,17 +1268,14 @@ impl EventStore for ClickHouseStore {
     async fn query_retention(&self, q: &RetentionQuery) -> TrackdockResult<RetentionResult> {
         q.range.validate()?;
         let pid = escape_ch_str(&q.project_id.to_string());
-        let period_ms = match q.period {
-            TimeBucket::Minute => 60_000_i64,
-            TimeBucket::Hour => 3_600_000_i64,
-            TimeBucket::Day => 86_400_000_i64,
-            TimeBucket::Week => 7 * 86_400_000_i64,
-            TimeBucket::Month => 30 * 86_400_000_i64,
-        };
+        let period_ms = q.period.duration_ms();
         let periods = q.periods.clamp(1, 30) as usize;
-        let scan_end = q.range.end_ms + (periods as i64) * period_ms;
-        let as_of_ms =
-            trackdock_core::retention_observation_cutoff_ms(q.range.end_ms, scan_end, Utc::now().timestamp_millis());
+        let scan_end = q.range.end_ms.saturating_add(periods as i64 * period_ms);
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, q.period, scan_end)?;
+        let event = buckets.local_expr("events.created_at");
+        let as_of_ms = buckets.local_ms(trackdock_core::retention_observation_cutoff_ms(
+            q.range.end_ms, scan_end, Utc::now().timestamp_millis(),
+        ));
 
         let mut params = ChParams::new();
         let start_name = if !q.start_event.event_name.is_empty() && q.start_event.event_name != "$all" {
@@ -1312,20 +1304,21 @@ impl EventStore for ClickHouseStore {
         );
         let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
         let events_src = self.events_from();
+        let first = buckets.local_expr("min(events.created_at)");
 
         // Compute cohort assignment and retention counts entirely inside ClickHouse so long-range
         // retention queries transfer only O(cohorts * periods) summary rows instead of raw user events.
         let sql = format!(
             "WITH cohorts AS ( \
                 SELECT {resolved_prof} AS uid, \
-                       intDiv(min(events.created_at), {period_ms}) * {period_ms} AS cohort_ms \
+                       intDiv({first}, {period_ms}) * {period_ms} AS cohort_ms \
                 FROM {events_src} {im_join} \
                 WHERE events.project_id = toUUID({pid}) \
                   AND events.created_at >= {} AND events.created_at < {}{start_name}{start_filters} \
                 GROUP BY uid \
              ), active AS ( \
                 SELECT DISTINCT {resolved_prof} AS uid, \
-                       intDiv(events.created_at, {period_ms}) * {period_ms} AS bucket_ms \
+                       intDiv({event}, {period_ms}) * {period_ms} AS bucket_ms \
                 FROM {events_src} {im_join} \
                 WHERE events.project_id = toUUID({pid}) \
                   AND events.created_at >= {} AND events.created_at < {scan_end}{ret_name}{ret_filters} \
@@ -1371,13 +1364,13 @@ impl EventStore for ClickHouseStore {
                     let mature =
                         trackdock_core::mature_retention_periods(cohort_ms, period_ms, periods, as_of_ms);
                     retained.truncate(mature);
-                    RetentionCohortRow {
-                        cohort_ms,
+                    Ok(RetentionCohortRow {
+                        cohort_ms: buckets.utc_ms(cohort_ms)?,
                         cohort_size: retained.first().copied().unwrap_or(0),
                         retained,
-                    }
+                    })
                 })
-                .collect(),
+                .collect::<TrackdockResult<_>>()?,
         })
     }
 
@@ -2888,24 +2881,6 @@ fn percent_decode_str(input: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
-fn zero_fill_buckets(
-    by_bucket: &HashMap<i64, f64>,
-    first_bucket: i64,
-    last_bucket: i64,
-    bucket_ms: i64,
-) -> Vec<TrendPoint> {
-    let mut points = Vec::new();
-    let mut cursor = first_bucket;
-    while cursor <= last_bucket && points.len() < 2_000 {
-        points.push(TrendPoint {
-            bucket_ms: cursor,
-            value: *by_bucket.get(&cursor).unwrap_or(&0.0),
-        });
-        cursor += bucket_ms;
-    }
-    points
-}
-
 fn evaluate_user_funnel(
     events: &[(i64, i64)],
     step_count: usize,
@@ -3019,6 +2994,7 @@ fn needs_identity_join(
 
 #[cfg(test)]
 mod tests {
+    use trackdock_core::TimeBucket;
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

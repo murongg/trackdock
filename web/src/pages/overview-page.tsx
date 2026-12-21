@@ -1,3 +1,4 @@
+import { useProjectTimezone, bucketLabels, projectDate } from '@/lib/timezone';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -81,7 +82,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
-import { formatBucketLabel, getDefaultBucket } from '@/lib/date-range';
+import { getDefaultBucket } from '@/lib/date-range';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -177,10 +178,11 @@ export function OverviewPage({
   onRefresh,
   onNavigate,
 }: OverviewPageProps) {
+  const timezone = useProjectTimezone();
   const { t, locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
-  const [interval, setIntervalMode] = useState<TimeBucketKey>(() => getDefaultBucket(range));
+  const [interval, setIntervalMode] = useState<TimeBucketKey>(() => getDefaultBucket(range, Date.now(), timezone));
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>(
     profile.overview.defaultMetric as MetricTabKey,
   );
@@ -210,8 +212,8 @@ export function OverviewPage({
   const [clearingSample, setClearingSample] = useState(false);
 
   useEffect(() => {
-    setIntervalMode(getDefaultBucket(range));
-  }, [range]);
+    setIntervalMode(getDefaultBucket(range, Date.now(), timezone));
+  }, [range, timezone]);
 
   // Clear project-scoped transient UI state and align default tabs when switching projects or types.
   useEffect(() => {
@@ -238,7 +240,7 @@ export function OverviewPage({
   const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
   // Pin a single date window per (range, refreshTick) so all independent widgets query the
   // exact same time span and reuse backend query cache entries across tab switches.
-  const dateRange = useMemo(() => buildDateRange(range), [range, refreshTick]);
+  const dateRange = useMemo(() => buildDateRange(range, Date.now(), timezone), [range, refreshTick, timezone]);
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -262,10 +264,13 @@ export function OverviewPage({
   const keepSameProjectData = <T,>(
     prev: T | undefined,
     prevQuery: { queryKey: readonly unknown[] } | undefined,
-  ): T | undefined => (prevQuery?.queryKey[1] === clientId ? prev : undefined);
+  ): T | undefined => {
+    const key = prevQuery?.queryKey;
+    return key?.[1] === clientId && key[2] === timezone ? prev : undefined;
+  };
 
   const liveQuery = useQuery({
-    queryKey: ['overview-live', clientId, refreshTick] as const,
+    queryKey: ['overview-live', clientId, timezone, refreshTick] as const,
     enabled: Boolean(clientId),
     refetchInterval: 15_000,
     placeholderData: keepSameProjectData,
@@ -273,7 +278,7 @@ export function OverviewPage({
   });
 
   const metricsQuery = useQuery({
-    queryKey: ['overview-metrics', clientId, range, filterKey, refreshTick] as const,
+    queryKey: ['overview-metrics', clientId, timezone, range, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) =>
@@ -300,6 +305,7 @@ export function OverviewPage({
     queryKey: [
       'overview-trends',
       clientId,
+      timezone,
       range,
       interval,
       comparePeriod,
@@ -406,7 +412,7 @@ export function OverviewPage({
   // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
   // card (1-2 requests) instead of all overview endpoints.
   const sourcesQuery = useQuery({
-    queryKey: ['overview-sources', clientId, range, sourceTab, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-sources', clientId, timezone, range, sourceTab, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.attributionTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -448,7 +454,7 @@ export function OverviewPage({
   });
 
   const pagesQuery = useQuery({
-    queryKey: ['overview-pages', clientId, range, pageTab, projectType, filterKey, refreshTick] as const,
+    queryKey: ['overview-pages', clientId, timezone, range, pageTab, projectType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -493,7 +499,7 @@ export function OverviewPage({
   });
 
   const geoQuery = useQuery({
-    queryKey: ['overview-geo', clientId, range, geoTab, projectType, filterKey, refreshTick] as const,
+    queryKey: ['overview-geo', clientId, timezone, range, geoTab, projectType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -528,7 +534,7 @@ export function OverviewPage({
   });
 
   const techQuery = useQuery({
-    queryKey: ['overview-tech', clientId, range, techTab, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-tech', clientId, timezone, range, techTab, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.techTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -568,7 +574,7 @@ export function OverviewPage({
   });
 
   const channelsEventsQuery = useQuery({
-    queryKey: ['overview-channels-events', clientId, range, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-channels-events', clientId, timezone, range, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -671,7 +677,7 @@ export function OverviewPage({
   });
 
   const syntheticProfilesQuery = useQuery({
-    queryKey: ['overview-synthetic-profiles', clientId, refreshTick] as const,
+    queryKey: ['overview-synthetic-profiles', clientId, timezone, refreshTick] as const,
     enabled: Boolean(clientId) && canWrite,
     queryFn: async () => {
       const res = await trackdockApi.queryProfiles(clientId, 'demo_', 5);
@@ -722,7 +728,7 @@ export function OverviewPage({
       sList[0]?.points ??
       [];
     const spanMs = dateRange.end_ms - dateRange.start_ms;
-    const cats = basePoints.map((p) => formatBucketLabel(p.bucket_ms, interval, spanMs));
+    const cats = bucketLabels(basePoints, interval, timezone, spanMs);
 
     const visitorsVals = (byId.get('kpi_visitors')?.points ?? []).map((p) => p.value);
     const sessionsVals = (byId.get('kpi_sessions')?.points ?? []).map((p) => p.value);
@@ -869,6 +875,9 @@ export function OverviewPage({
   }, [
     trends,
     prevTrends,
+    dateRange,
+    timezone,
+    range,
     comparePeriod,
     interval,
     activeMetric,
@@ -1498,7 +1507,7 @@ export function OverviewPage({
                   />
                   <span>{activeTile?.label}</span>
                   <span className="font-mono text-[11px] opacity-75">
-                    · {formatTimeRangeLabel(range, t, locale)} / {formatBucketOptionLabel(interval, t)}
+                    · {formatTimeRangeLabel(range, t, locale, timezone)} / {formatBucketOptionLabel(interval, t)}
                   </span>
                   {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
                 </div>
@@ -2414,6 +2423,7 @@ export function OverviewPage({
           <OpWidgetBody className="flex items-center justify-between overflow-x-auto">
             <HeatCalendar
               weeks={12}
+              endDate={new Date(projectDate(dateRange.end_ms - 1, timezone))}
               values={heatValues}
               maxCount={Math.max(...heatmapPoints.map((p) => Math.round(p.value)), 1)}
               unit={

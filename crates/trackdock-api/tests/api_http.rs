@@ -1328,6 +1328,7 @@ async fn multi_tenancy_org_isolation_invitations_and_rbac() {
         Some(json!({
             "org_id": org_a_id,
             "name": "Admin Created App",
+            "timezone": "Asia/Shanghai",
             "project_type": "app",
             "domain": "com.example.mobile"
         })),
@@ -1337,6 +1338,40 @@ async fn multi_tenancy_org_isolation_invitations_and_rbac() {
     assert_eq!(created_proj["project"]["org_id"], org_a_id);
     assert_eq!(created_proj["project"]["project_type"], "app");
 
+    assert_eq!(created_proj["project"]["timezone"], "Asia/Shanghai");
+    let path = format!(
+        "/v1/projects/{}",
+        created_proj["project"]["id"].as_str().unwrap()
+    );
+    let cid = created_proj["client"]["client_id"].as_str();
+    for (zone, expected) in [
+        ("Invalid/Zone", StatusCode::BAD_REQUEST),
+        ("America/New_York", StatusCode::OK),
+    ] {
+        let (status, body) = send_authed_json(
+            &app,
+            Method::PATCH,
+            &path,
+            Some(&token_c),
+            cid,
+            Some(json!({"name":"Synthetic App","timezone":zone})),
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+        if status == StatusCode::OK {
+            assert_eq!(body["timezone"], zone);
+        }
+    }
+    let (_, saved) = send_authed_json(
+        &app,
+        Method::PATCH,
+        &path,
+        Some(&token_c),
+        cid,
+        Some(json!({"name":"Synthetic App"})),
+    )
+    .await;
+    assert_eq!(saved["timezone"], "America/New_York");
     // Backend / API project type round-trip
     let (status, backend_proj) = send_authed_json(
         &app,
@@ -1354,6 +1389,7 @@ async fn multi_tenancy_org_isolation_invitations_and_rbac() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "backend_proj={backend_proj}");
     assert_eq!(backend_proj["project"]["project_type"], "backend");
+    assert_eq!(backend_proj["project"]["timezone"], "UTC");
     assert_eq!(backend_proj["project"]["slug"], "billing-api");
 
     // 6. Alice creates a second organization cleanly
@@ -1883,6 +1919,7 @@ async fn public_share_returns_project_type_for_web_app_and_backend() {
             Some(json!({
                 "name": format!("Synthetic {proj_type}"),
                 "project_type": proj_type,
+                "timezone": "Asia/Shanghai",
                 "domain": domain,
             })),
         )
@@ -1904,6 +1941,23 @@ async fn public_share_returns_project_type_for_web_app_and_backend() {
         let (status, view) = send_json(&app, Method::GET, &path, "", "", None).await;
         assert_eq!(status, StatusCode::OK, "view={view}");
         assert_eq!(view["project_type"], proj_type);
+        assert_eq!(view["timezone"], "Asia/Shanghai");
+        let midnight = 20_000_i64 * 86_400_000 - 8 * 3_600_000;
+        let (status, data) = send_json(
+            &app,
+            Method::POST,
+            "/v1/query/trends",
+            &proj_cid,
+            "application/json",
+            Some(json!({
+                "range": {"start_ms": midnight, "end_ms": midnight + 86_400_000},
+                "bucket": "day",
+                "series": [{"id":"events", "agg":"count"}]
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        assert_eq!(data["series"][0]["points"][0]["bucket_ms"], midnight);
         assert!(view.get("metrics").is_some());
     }
 }

@@ -12,7 +12,7 @@ pub struct DateRange {
     pub timezone: String,
 }
 
-fn default_utc() -> String {
+pub fn default_utc() -> String {
     "UTC".to_string()
 }
 
@@ -24,7 +24,7 @@ impl DateRange {
             ));
         }
         const MAX_SPAN_MS: i64 = 366 * 24 * 60 * 60 * 1000;
-        if self.end_ms - self.start_ms > MAX_SPAN_MS {
+        if self.end_ms.saturating_sub(self.start_ms) > MAX_SPAN_MS {
             return Err(TrackdockError::InvalidInput(
                 "date range exceeds maximum 366-day span".into(),
             ));

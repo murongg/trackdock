@@ -127,43 +127,24 @@ export function parseTimeRangeKey(raw: string | null | undefined): ParsedTimeRan
   return { kind: 'preset', preset: '7d' };
 }
 
-function resolveTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
+export function projectDate(ms: number, timeZone: string) {
+  return new Date(ms).toLocaleDateString('sv-SE', { timeZone });
+}
+
+// Find the first instant of the civil date, even when a clock change skips midnight.
+export function projectDayStart(isoDate: string, timeZone: string, days = 0): number {
+  const day = Date.parse(isoDate) + days * DAY_MS;
+  if (timeZone === 'UTC') return day;
+  const target = new Date(day).toISOString().slice(0, 10);
+  const dates = new Intl.DateTimeFormat('sv-SE', { timeZone });
+  let lo = day - DAY_MS;
+  let hi = day + DAY_MS;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (dates.format(mid) < target) lo = mid + 1;
+    else hi = mid;
   }
-}
-
-function startOfLocalDay(ms: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
-}
-
-function startOfLocalWeekMonday(ms: number): number {
-  const d = new Date(ms);
-  const dow = (d.getDay() + 6) % 7; // Monday = 0, Sunday = 6
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow, 0, 0, 0, 0).getTime();
-}
-
-function startOfLocalMonth(ms: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0).getTime();
-}
-
-function startOfPrevLocalMonth(ms: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth() - 1, 1, 0, 0, 0, 0).getTime();
-}
-
-function startOfLocalYear(ms: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), 0, 1, 0, 0, 0, 0).getTime();
-}
-
-function startOfPrevLocalYear(ms: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear() - 1, 0, 1, 0, 0, 0, 0).getTime();
+  return lo;
 }
 
 function clampSpan(startMs: number, endMs: number): { start_ms: number; end_ms: number } {
@@ -185,9 +166,9 @@ function clampSpan(startMs: number, endMs: number): { start_ms: number; end_ms: 
 export function buildDateRange(
   range: TimeRangeKey,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): DateRangeDto {
   const parsed = parseTimeRangeKey(range);
-  const tz = resolveTimezone();
 
   if (parsed.kind === 'custom') {
     const clamped = clampSpan(parsed.startMs, parsed.endMs);
@@ -226,17 +207,6 @@ export function buildDateRange(
       const end_ms = Math.ceil(nowMs / MINUTE_MS) * MINUTE_MS;
       return { start_ms: end_ms - 24 * HOUR_MS, end_ms, timezone: tz };
     }
-    case 'today': {
-      const start_ms = startOfLocalDay(nowMs);
-      const end_ms = Math.max(start_ms + MINUTE_MS, Math.ceil(nowMs / MINUTE_MS) * MINUTE_MS);
-      return { start_ms, end_ms, timezone: tz };
-    }
-    case 'yesterday': {
-      const end_ms = startOfLocalDay(nowMs);
-      const d = new Date(end_ms);
-      const start_ms = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, 0, 0, 0, 0).getTime();
-      return { start_ms, end_ms, timezone: tz };
-    }
     case '7d': {
       const end_ms = Math.ceil(nowMs / (5 * MINUTE_MS)) * (5 * MINUTE_MS);
       return { start_ms: end_ms - 7 * DAY_MS, end_ms, timezone: tz };
@@ -261,31 +231,34 @@ export function buildDateRange(
       const end_ms = Math.ceil(nowMs / HOUR_MS) * HOUR_MS;
       return { start_ms: end_ms - 365 * DAY_MS, end_ms, timezone: tz };
     }
-    case 'wtd': {
-      const start_ms = startOfLocalWeekMonday(nowMs);
-      const end_ms = Math.max(start_ms + MINUTE_MS, Math.ceil(nowMs / (5 * MINUTE_MS)) * (5 * MINUTE_MS));
-      return { start_ms, end_ms, timezone: tz };
-    }
-    case 'mtd': {
-      const start_ms = startOfLocalMonth(nowMs);
-      const end_ms = Math.max(start_ms + MINUTE_MS, Math.ceil(nowMs / (5 * MINUTE_MS)) * (5 * MINUTE_MS));
-      return { start_ms, end_ms, timezone: tz };
-    }
-    case 'last_month': {
-      const start_ms = startOfPrevLocalMonth(nowMs);
-      const end_ms = startOfLocalMonth(nowMs);
-      return { start_ms, end_ms, timezone: tz };
-    }
-    case 'ytd': {
-      const start_ms = startOfLocalYear(nowMs);
-      const end_ms = Math.max(start_ms + MINUTE_MS, Math.ceil(nowMs / HOUR_MS) * HOUR_MS);
-      return { ...clampSpan(start_ms, end_ms), timezone: tz };
-    }
-    case 'last_year': {
-      const start_ms = startOfPrevLocalYear(nowMs);
-      const end_ms = startOfLocalYear(nowMs);
-      return { ...clampSpan(start_ms, end_ms), timezone: tz };
-    }
+  }
+
+  // Do calendar arithmetic on date-only values. Only the resulting boundaries are instants.
+  const today = projectDate(nowMs, tz);
+  const date = new Date(today);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const monthStart = (m: number) =>
+    projectDayStart(new Date(Date.UTC(year, m, 1)).toISOString().slice(0, 10), tz);
+  const untilNow = (start: number, step: number) => ({
+    ...clampSpan(start, Math.ceil(nowMs / step) * step),
+    timezone: tz,
+  });
+  switch (preset) {
+    case 'today':
+      return untilNow(projectDayStart(today, tz), MINUTE_MS);
+    case 'yesterday':
+      return { start_ms: projectDayStart(today, tz, -1), end_ms: projectDayStart(today, tz), timezone: tz };
+    case 'wtd':
+      return untilNow(projectDayStart(today, tz, -((date.getUTCDay() + 6) % 7)), 5 * MINUTE_MS);
+    case 'mtd':
+      return untilNow(monthStart(month), 5 * MINUTE_MS);
+    case 'last_month':
+      return { start_ms: monthStart(month - 1), end_ms: monthStart(month), timezone: tz };
+    case 'ytd':
+      return untilNow(monthStart(0), HOUR_MS);
+    case 'last_year':
+      return { ...clampSpan(monthStart(-12), monthStart(0)), timezone: tz };
   }
 }
 
@@ -303,9 +276,10 @@ export function isLiveRollingRange(range: TimeRangeKey): boolean {
 export function canStepTimeRangeForward(
   range: TimeRangeKey,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): boolean {
   if (isLiveRollingRange(range)) return false;
-  const { end_ms } = buildDateRange(range, nowMs);
+  const { end_ms } = buildDateRange(range, nowMs, tz);
   return end_ms < nowMs - MINUTE_MS;
 }
 
@@ -318,6 +292,7 @@ export function stepTimeRange(
   range: TimeRangeKey,
   direction: -1 | 1,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): TimeRangeKey {
   const parsed = parseTimeRangeKey(range);
 
@@ -334,27 +309,25 @@ export function stepTimeRange(
     }
   }
 
-  const current = buildDateRange(range, nowMs);
-  const spanMs = Math.max(MINUTE_MS, current.end_ms - current.start_ms);
+  const current = buildDateRange(range, nowMs, tz);
+  if (direction === 1 && current.end_ms >= nowMs - MINUTE_MS) return range;
+  const start = projectDate(current.start_ms, tz);
+  const end = projectDate(current.end_ms, tz);
+  const tomorrow = projectDayStart(projectDate(nowMs, tz), tz, 1);
 
-  if (direction === -1) {
-    const nextEnd = current.start_ms;
-    const nextStart = nextEnd - spanMs;
-    return makeCustomRangeKey(nextStart, nextEnd);
+  // A period of whole calendar days can change duration when stepping across DST.
+  if (start !== end && current.start_ms === projectDayStart(start, tz)
+      && current.end_ms === projectDayStart(end, tz)) {
+    const days = (Date.parse(end) - Date.parse(start)) / DAY_MS;
+    return direction === -1
+      ? makeCustomRangeKey(projectDayStart(start, tz, -days), current.start_ms)
+      : makeCustomRangeKey(current.end_ms, Math.min(projectDayStart(end, tz, days), tomorrow));
   }
 
-  // Forward step: cap cleanly at `nowMs` so users never drift into empty future dates.
-  const endOfToday = startOfLocalDay(nowMs) + DAY_MS;
-  const maxEnd = Math.max(nowMs, endOfToday);
-  if (current.end_ms >= nowMs - MINUTE_MS) return range;
-
-  const candidateEnd = current.end_ms + spanMs;
-  if (candidateEnd >= nowMs) {
-    const cappedEnd = Math.min(candidateEnd, maxEnd);
-    const cappedStart = Math.max(current.start_ms + spanMs, cappedEnd - spanMs);
-    return makeCustomRangeKey(cappedStart, cappedEnd);
-  }
-  return makeCustomRangeKey(current.start_ms + spanMs, candidateEnd);
+  const spanMs = current.end_ms - current.start_ms;
+  return direction === -1
+    ? makeCustomRangeKey(current.start_ms - spanMs, current.start_ms)
+    : makeCustomRangeKey(current.end_ms, Math.min(current.end_ms + spanMs, tomorrow));
 }
 
 /**
@@ -364,8 +337,9 @@ export function stepTimeRange(
 export function getAllowedBuckets(
   range: TimeRangeKey,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): TimeBucketKey[] {
-  const { start_ms, end_ms } = buildDateRange(range, nowMs);
+  const { start_ms, end_ms } = buildDateRange(range, nowMs, tz);
   const span = Math.max(MINUTE_MS, end_ms - start_ms);
 
   if (span <= 2 * HOUR_MS) {
@@ -383,8 +357,9 @@ export function getAllowedBuckets(
 export function getDefaultBucket(
   range: TimeRangeKey,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): TimeBucketKey {
-  const { start_ms, end_ms } = buildDateRange(range, nowMs);
+  const { start_ms, end_ms } = buildDateRange(range, nowMs, tz);
   const span = Math.max(MINUTE_MS, end_ms - start_ms);
 
   if (span <= 2 * HOUR_MS) return 'minute';
@@ -397,9 +372,10 @@ export function coerceBucketForRange(
   bucket: TimeBucketKey,
   range: TimeRangeKey,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): TimeBucketKey {
-  const allowed = getAllowedBuckets(range, nowMs);
-  return allowed.includes(bucket) ? bucket : getDefaultBucket(range, nowMs);
+  const allowed = getAllowedBuckets(range, nowMs, tz);
+  return allowed.includes(bucket) ? bucket : getDefaultBucket(range, nowMs, tz);
 }
 
 /**
@@ -408,54 +384,55 @@ export function coerceBucketForRange(
 export function resolveRetentionRange(
   range: TimeRangeKey,
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): TimeRangeKey {
-  const { start_ms, end_ms } = buildDateRange(range, nowMs);
+  const { start_ms, end_ms } = buildDateRange(range, nowMs, tz);
   return end_ms - start_ms < 48 * HOUR_MS ? '7d' : range;
 }
 
-/**
- * Formats an epoch bucket timestamp for chart X-axis ticks.
- *
- * Why mixed local/UTC: sub-day buckets (`minute`, `hour`) use local wall-clock time so live
- * inspection matches the viewer's clock; day/week/month buckets are anchored at UTC midnight
- * on the backend (`ts / 86_400_000 * 86_400_000`), so reading UTC date fields prevents
- * off-by-one-day shifts for users in negative UTC offsets.
- */
+export function bucketLabels(
+  points: { bucket_ms: number }[],
+  bucket: TimeBucketKey,
+  timeZone: string,
+  spanMs = DAY_MS,
+): string[] {
+  const day = new Intl.DateTimeFormat('en-US', { timeZone, month: 'numeric', day: 'numeric' });
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit' });
+  return points.map(({ bucket_ms: ms }) => {
+    if (bucket === 'minute') return time.format(ms);
+    if (bucket === 'hour') {
+      const hour = `${time.format(ms).slice(0, 2)}:00`;
+      return spanMs > 36 * HOUR_MS ? `${day.format(ms)} ${hour}` : hour;
+    }
+    if (bucket === 'month') return projectDate(ms, timeZone).slice(0, 7).replace('-', '/');
+    return day.format(ms);
+  });
+}
+
 export function formatBucketLabel(
   bucketMs: number,
   bucket: TimeBucketKey,
   spanMs: number = 7 * DAY_MS,
+  timeZone = 'UTC',
 ): string {
-  const d = new Date(bucketMs);
-  if (bucket === 'minute') {
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  }
-  if (bucket === 'hour') {
-    const hh = `${String(d.getHours()).padStart(2, '0')}:00`;
-    if (spanMs > 36 * HOUR_MS) {
-      return `${d.getMonth() + 1}/${d.getDate()} ${hh}`;
-    }
-    return hh;
-  }
-  if (bucket === 'month') {
-    return `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-  }
-  return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+  return bucketLabels([{ bucket_ms: bucketMs }], bucket, timeZone, spanMs)[0];
 }
 
 export function formatResolvedWindow(
   range: TimeRangeKey,
   locale: string = 'en',
   nowMs: number = Date.now(),
+  tz = 'UTC',
 ): string {
-  const { start_ms, end_ms } = buildDateRange(range, nowMs);
+  const { start_ms, end_ms } = buildDateRange(range, nowMs, tz);
   const span = end_ms - start_ms;
   const start = new Date(start_ms);
   const end = new Date(end_ms);
-  const sameYear = start.getFullYear() === end.getFullYear();
+
 
   if (span <= 24 * HOUR_MS) {
     const fmt = new Intl.DateTimeFormat(locale, {
+      timeZone: tz,
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
@@ -465,22 +442,17 @@ export function formatResolvedWindow(
     return `${fmt.format(start)} – ${fmt.format(end)}`;
   }
 
-  // For full-day calendar ranges whose exclusive `end_ms` sits on local midnight,
-  // display the inclusive final date (e.g. Nov 1 – Nov 30 instead of Nov 1 – Dec 1).
-  const isEndLocalMidnight =
-    end.getHours() === 0 &&
-    end.getMinutes() === 0 &&
-    end.getSeconds() === 0 &&
-    end.getMilliseconds() === 0 &&
-    end_ms - start_ms >= DAY_MS;
-  const displayEnd = isEndLocalMidnight ? new Date(end_ms - 1) : end;
-
+  // The API end is exclusive, so midnight belongs to the following day.
+  const displayEnd = new Date(end_ms - 1);
+  const sameYear = projectDate(start_ms, tz).slice(0, 4) === projectDate(end_ms - 1, tz).slice(0, 4);
   const startFmt = new Intl.DateTimeFormat(locale, {
+    timeZone: tz,
     month: 'short',
     day: 'numeric',
     ...(sameYear ? {} : { year: 'numeric' }),
   });
   const endFmt = new Intl.DateTimeFormat(locale, {
+    timeZone: tz,
     month: 'short',
     day: 'numeric',
     year: 'numeric',

@@ -644,6 +644,7 @@ export const enApp = {
   'settings.projectConfig': 'Project Configuration',
   'settings.projectName': 'Project Name',
   'settings.primaryDomain': 'Primary Domain',
+  'settings.timezone': 'Project time zone',
   'settings.retentionDays': 'Data Retention (days)',
   'security.title': 'Security & privacy',
   'security.hint': 'Separate entries with commas. Check the exact page host, falling back to Origin. Allow reports with neither. Excluded IPs are ignored. Matching event and profile properties are removed before storage.',

@@ -28,6 +28,7 @@ export function useDateRangePickerController({
   defaultValue = null,
   onValueChange,
   defaultMonth,
+  today: todayProp,
   min,
   max,
   isDateDisabled,
@@ -49,10 +50,11 @@ export function useDateRangePickerController({
   const locale = localeProp ?? contextLocale ?? "en-US";
   const single = mode === "single";
   const label = labelProp ?? t(single ? "singleLabel" : "label");
-  const [today] = useState(() => {
+  const [localToday] = useState(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   });
+  const today = todayProp ?? localToday;
   const [internalValue, setInternalValue] = useState(defaultValue);
   const selectedValue =
     controlledValue === undefined ? internalValue : controlledValue;

@@ -545,6 +545,7 @@ pub(crate) async fn execute_tool(
                 }
             };
             q.project_id = project.id;
+            q.range.timezone = project.timezone;
             let res = events.query_trends(&q).await?;
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
@@ -737,6 +738,7 @@ pub(crate) async fn execute_tool(
                 }
             };
             q.project_id = project.id;
+            q.range.timezone = project.timezone;
             let res = events.query_retention(&q).await?;
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
@@ -1141,7 +1143,7 @@ pub(crate) async fn execute_tool(
             let chart_id = require_uuid(&args, "chart_id")?;
             let chart = find_project_chart(meta, project.id, chart_id).await?;
             let hours_override = args.get("hours").and_then(Value::as_i64);
-            execute_saved_report(events, &chart, hours_override).await
+            execute_saved_report(events, &chart, hours_override, project.timezone).await
         }
 
         // =====================================================================
@@ -1563,6 +1565,7 @@ async fn execute_saved_report(
     events: &Arc<dyn EventStore>,
     chart: &ChartReportRecord,
     hours_override: Option<i64>,
+    timezone: String,
 ) -> Result<Value, TrackdockError> {
     let q = &chart.query_spec;
     let chart_type = q
@@ -1577,7 +1580,7 @@ async fn execute_saved_report(
     let range = DateRange {
         start_ms: now - hours * 3_600_000,
         end_ms: now,
-        timezone: "UTC".into(),
+        timezone,
     };
 
     // Parse studio filters (`{field, op, value}`) into core FilterRule

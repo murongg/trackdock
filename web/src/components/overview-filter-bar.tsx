@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Check,
@@ -196,6 +197,7 @@ export function OverviewFilterPanel({
   onClose,
 }: OverviewFilterPanelProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const profile = useMemo(() => getProjectProfile(projectType), [projectType]);
 
   const initialIsCustom = Boolean(
@@ -292,7 +294,7 @@ export function OverviewFilterPanel({
         const res = await trackdockApi.queryBreakdown(
           clientId,
           {
-            range: buildDateRange(range),
+            range: buildDateRange(range, Date.now(), timezone),
             dimension: toFieldRef(effectiveDimension),
             agg: 'count',
             limit: 24,
@@ -315,7 +317,7 @@ export function OverviewFilterPanel({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [clientId, range, effectiveDimension, activeFieldMeta.suggestable, op, selectedFieldKey]);
+  }, [timezone, clientId, range, effectiveDimension, activeFieldMeta.suggestable, op, selectedFieldKey]);
 
   const visiblePresets = useMemo(
     () =>

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 futures-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

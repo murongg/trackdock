@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -69,6 +70,7 @@ export function EventsPage({
   onOpenProfile: (profileId: string) => void;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const [filterTab, setFilterTab] = useState<'all' | 'ai_search' | 'revenue' | 'ai_llm'>('all');
   const [query, setQuery] = useState('');
   const [events, setEvents] = useState<EnrichedEventDto[]>([]);
@@ -82,7 +84,7 @@ export function EventsPage({
     const current = ++request.current;
     if (!clientId) return;
     try {
-      const dateRange = buildDateRange(range);
+      const dateRange = buildDateRange(range, Date.now(), timezone);
       const filters =
         filterTab === 'ai_search'
           ? [{ field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' }]
@@ -103,7 +105,7 @@ export function EventsPage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to query events');
     }
-  }, [clientId, range, filterTab]);
+  }, [timezone, clientId, range, filterTab]);
 
   useEffect(() => {
     setEvents([]);
@@ -350,7 +352,11 @@ export function EventsPage({
           <CardHeader>
             <CardTitle className="font-mono text-sm">{selectedEvent.name}</CardTitle>
             <CardDescription className="font-mono text-[11px]">
-              {new Date(selectedEvent.created_at_ms).toISOString()}
+              {new Date(selectedEvent.created_at_ms).toLocaleString(undefined, {
+                timeZone: timezone, timeZoneName: 'short',
+                year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3,
+              })}
             </CardDescription>
             <CardAction>
               <Button size="sm" variant="ghost" onClick={() => setSelectedEvent(null)}>

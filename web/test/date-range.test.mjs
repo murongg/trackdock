@@ -11,6 +11,7 @@ import {
   makeCustomRangeKey,
   makeRollingRangeKey,
   parseTimeRangeKey,
+  projectDayStart,
   resolveRetentionRange,
   stepTimeRange,
 } from '../src/lib/date-range.ts';
@@ -183,4 +184,34 @@ test('isLiveRollingRange and formatBucketLabel handle all bucket granularities',
   assert.equal(formatBucketLabel(sampleMs, 'day', 7 * 86_400_000), '12/21');
   assert.equal(formatBucketLabel(sampleMs, 'week', 90 * 86_400_000), '12/21');
   assert.equal(formatBucketLabel(sampleMs, 'month', 365 * 86_400_000), '2026/12');
+});
+
+test('calendar presets and chart labels use the project date across year boundaries', () => {
+  const now = Date.parse('2025-12-31T17:00Z');
+  const tz = 'Asia/Shanghai';
+  const midnight = Date.parse('2025-12-31T16:00Z');
+  for (const range of ['today', 'mtd', 'ytd']) {
+    assert.equal(buildDateRange(range, now, tz).start_ms, midnight);
+  }
+  assert.equal(buildDateRange('wtd', now, tz).start_ms, Date.parse('2025-12-28T16:00Z'));
+  assert.equal(buildDateRange('last_month', now, tz).end_ms, midnight);
+  assert.equal(buildDateRange('last_year', now, tz).end_ms, midnight);
+  assert.equal(getDefaultBucket('today', now, tz), 'minute');
+  assert.equal(formatBucketLabel(midnight, 'month', 365 * 86400000, tz), '2026/01');
+  assert.equal(formatBucketLabel(midnight, 'hour', 48 * 3600000, tz), '1/1 00:00');
+});
+
+test('custom dates and previous days stay on project midnights across DST', () => {
+  const tz = 'America/New_York';
+  for (const [date, hours] of [['2025-03-09', 23], ['2025-11-02', 25]]) {
+    const now = Date.parse(date) + 36 * 3600000;
+    const prev = buildDateRange('yesterday', now, tz);
+    assert.equal(prev.end_ms - prev.start_ms, hours * 3600000);
+    assert.equal(projectDayStart(date, tz), prev.start_ms);
+    assert.equal(projectDayStart(date, tz, 1), prev.end_ms);
+    const before = stepTimeRange('yesterday', -1, now, tz);
+    assert.equal(buildDateRange(before, now, tz).start_ms, prev.start_ms - 24 * 3600000);
+    const after = stepTimeRange(before, 1, now, tz);
+    assert.deepEqual(buildDateRange(after, now, tz), prev);
+  }
 });

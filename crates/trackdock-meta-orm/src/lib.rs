@@ -19,7 +19,7 @@ use trackdock_core::{
     AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
     ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings,
     LinkOAuthResult, MetadataStore, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary,
-    OrgRole, OrganizationRecord, ProjectRecord, ProjectType, ShareLinkRecord, TrackdockError,
+    OrgRole, OrganizationRecord, ProjectRecord, ProjectSettings, ProjectType, ShareLinkRecord, TrackdockError,
     TrackdockResult, UserOAuthAccountRecord, UserRecord,
 };
 use trackdock_ingest::hash_secret;
@@ -325,6 +325,7 @@ fn to_project_record(m: projects::Model) -> ProjectRecord {
         slug: m.slug,
         name: m.name,
         project_type: ProjectType::parse(&m.project_type),
+        timezone: m.timezone,
         domain: m.domain,
         cors_origins: json_to_string_vec(&m.cors_origins),
         security: m.settings.get("security").cloned(),
@@ -584,11 +585,7 @@ impl MetadataStore for SeaOrmMetadataStore {
 
     async fn create_project(
         &self,
-        name: &str,
-        project_type: ProjectType,
-        domain: &str,
-        cors_origins: &[String],
-        retention_days: u32,
+        settings: ProjectSettings<'_>,
     ) -> TrackdockResult<(ProjectRecord, CreatedClient)> {
         let _ = self.ensure_default_project().await?;
         let first_org = organizations::Entity::find()
@@ -597,26 +594,22 @@ impl MetadataStore for SeaOrmMetadataStore {
             .await
             .map_err(map_db)?
             .ok_or_else(|| TrackdockError::Storage("default organization missing".into()))?;
-        self.create_project_in_org(
-            first_org.id,
-            name,
-            project_type,
-            domain,
-            cors_origins,
-            retention_days,
-        )
-        .await
+        self.create_project_in_org(first_org.id, settings).await
     }
 
     async fn create_project_in_org(
         &self,
         org_id: Uuid,
-        name: &str,
-        project_type: ProjectType,
-        domain: &str,
-        cors_origins: &[String],
-        retention_days: u32,
+        settings: ProjectSettings<'_>,
     ) -> TrackdockResult<(ProjectRecord, CreatedClient)> {
+        let ProjectSettings {
+            name,
+            project_type,
+            timezone,
+            domain,
+            cors_origins,
+            retention_days,
+        } = settings;
         let now = Utc::now().timestamp_millis();
         let project_id = Uuid::now_v7();
         let slug = self.allocate_project_slug(org_id, name).await?;
@@ -638,6 +631,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             slug: Set(slug.clone()),
             name: Set(name.to_string()),
             project_type: Set(project_type.as_str().to_string()),
+            timezone: Set(timezone.unwrap_or("UTC").to_string()),
             domain: Set(domain.to_string()),
             cors_origins: Set(cors_val.clone()),
             retention_days: Set(retention as i32),
@@ -673,6 +667,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             slug,
             name: name.to_string(),
             project_type,
+            timezone: timezone.unwrap_or("UTC").to_string(),
             domain: domain.to_string(),
             cors_origins: cors_vec.clone(),
             security: None,
@@ -698,12 +693,16 @@ impl MetadataStore for SeaOrmMetadataStore {
     async fn update_project(
         &self,
         project_id: Uuid,
-        name: &str,
-        project_type: ProjectType,
-        domain: &str,
-        cors_origins: &[String],
-        retention_days: u32,
+        settings: ProjectSettings<'_>,
     ) -> TrackdockResult<Option<ProjectRecord>> {
+        let ProjectSettings {
+            name,
+            project_type,
+            timezone,
+            domain,
+            cors_origins,
+            retention_days,
+        } = settings;
         let Some(existing) = projects::Entity::find_by_id(project_id)
             .one(&self.write_db)
             .await
@@ -722,6 +721,9 @@ impl MetadataStore for SeaOrmMetadataStore {
         let mut active: projects::ActiveModel = existing.into();
         active.name = Set(name.to_string());
         active.project_type = Set(project_type.as_str().to_string());
+        if let Some(timezone) = timezone {
+            active.timezone = Set(timezone.to_string());
+        }
         active.domain = Set(domain.to_string());
         active.cors_origins = Set(cors_val);
         active.retention_days = Set(retention_days.clamp(7, 3650) as i32);
@@ -1067,6 +1069,7 @@ impl MetadataStore for SeaOrmMetadataStore {
                     slug: Set("default".to_string()),
                     name: Set("Default Project".to_string()),
                     project_type: Set(ProjectType::Web.as_str().to_string()),
+                    timezone: Set(trackdock_core::default_utc()),
                     domain: Set("app.example.test".to_string()),
                     cors_origins: Set(json!(["*"])),
                     retention_days: Set(365),
@@ -1894,11 +1897,14 @@ impl MetadataStore for SeaOrmMetadataStore {
         let (project, client) = self
             .create_project_in_org(
                 org_id,
-                "Default Project",
-                ProjectType::Web,
-                "",
-                &["*".into()],
-                365,
+                ProjectSettings {
+                    name: "Default Project",
+                    project_type: ProjectType::Web,
+                    timezone: None,
+                    domain: "",
+                    cors_origins: &["*".into()],
+                    retention_days: 365,
+                },
             )
             .await?;
 
@@ -2490,6 +2496,9 @@ impl MetadataStore for SeaOrmMetadataStore {
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot org_invitations: {e}")))?;
         let projs: Vec<projects::Model> = serde_json::from_value(parse_vec("projects"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot projects: {e}")))?;
+        for project in &projs {
+            trackdock_core::validate_timezone(&project.timezone)?;
+        }
         let clis: Vec<clients::Model> = serde_json::from_value(parse_vec("clients"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot clients: {e}")))?;
         let dashes: Vec<dashboards::Model> = serde_json::from_value(parse_vec("dashboards"))
@@ -2695,61 +2704,29 @@ macro_rules! delegate_metadata_store {
             }
             async fn create_project(
                 &self,
-                name: &str,
-                project_type: trackdock_core::ProjectType,
-                domain: &str,
-                cors_origins: &[String],
-                retention_days: u32,
+                settings: trackdock_core::ProjectSettings<'_>,
             ) -> trackdock_core::TrackdockResult<(
                 trackdock_core::ProjectRecord,
                 trackdock_core::CreatedClient,
             )> {
-                self.$field
-                    .create_project(name, project_type, domain, cors_origins, retention_days)
-                    .await
+                self.$field.create_project(settings).await
             }
             async fn create_project_in_org(
                 &self,
                 org_id: uuid::Uuid,
-                name: &str,
-                project_type: trackdock_core::ProjectType,
-                domain: &str,
-                cors_origins: &[String],
-                retention_days: u32,
+                settings: trackdock_core::ProjectSettings<'_>,
             ) -> trackdock_core::TrackdockResult<(
                 trackdock_core::ProjectRecord,
                 trackdock_core::CreatedClient,
             )> {
-                self.$field
-                    .create_project_in_org(
-                        org_id,
-                        name,
-                        project_type,
-                        domain,
-                        cors_origins,
-                        retention_days,
-                    )
-                    .await
+                self.$field.create_project_in_org(org_id, settings).await
             }
             async fn update_project(
                 &self,
                 project_id: uuid::Uuid,
-                name: &str,
-                project_type: trackdock_core::ProjectType,
-                domain: &str,
-                cors_origins: &[String],
-                retention_days: u32,
+                settings: trackdock_core::ProjectSettings<'_>,
             ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectRecord>> {
-                self.$field
-                    .update_project(
-                        project_id,
-                        name,
-                        project_type,
-                        domain,
-                        cors_origins,
-                        retention_days,
-                    )
-                    .await
+                self.$field.update_project(project_id, settings).await
             }
             async fn transfer_project(
                 &self,

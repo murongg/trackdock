@@ -254,6 +254,7 @@ export interface ProjectDto {
   slug: string;
   name: string;
   project_type: ProjectType;
+  timezone: string;
   domain: string;
   cors_origins: string[];
   retention_days: number;
@@ -591,10 +592,11 @@ export const trackdockApi = {
     domain: string,
     orgId?: string,
     projectType: ProjectType = 'web',
+    timezone = 'UTC',
   ) =>
     apiFetch<{ project: ProjectDto; client: ClientDto; client_secret: string }>('/v1/projects', '', {
       method: 'POST',
-      body: JSON.stringify({ name, domain, org_id: orgId ?? null, project_type: projectType }),
+      body: JSON.stringify({ name, domain, org_id: orgId ?? null, project_type: projectType, timezone }),
     }),
 
   updateProject: (
@@ -603,6 +605,7 @@ export const trackdockApi = {
     body: {
       name: string;
       project_type?: ProjectType;
+      timezone: string;
       domain: string;
       cors_origins: string[];
       retention_days: number;
@@ -976,6 +979,7 @@ export const trackdockApi = {
       share: ShareLinkDto;
       project_name: string;
       project_type?: ProjectType;
+      timezone: string;
       dashboard_view: { dashboard: Pick<DashboardDto, 'name' | 'description'>; charts: Pick<ChartReportDto, 'id' | 'name' | 'chart_type'>[] } | null;
       metrics?: MetricsResultDto;
       trends?: TrendResultDto;

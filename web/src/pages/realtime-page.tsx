@@ -1,3 +1,4 @@
+import { useProjectTimezone } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
@@ -87,6 +88,7 @@ export function RealtimePage({
   onOpenProfile: (profileId: string) => void;
 }) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [live, setLive] = useState<LiveStatsDto>({
@@ -114,7 +116,7 @@ export function RealtimePage({
   const loadSnapshot = useCallback(async () => {
     if (!clientId) return;
     const now = Date.now();
-    const range = { start_ms: now - 30 * 60_000, end_ms: now, timezone: 'UTC' };
+    const range = { start_ms: now - 30 * 60_000, end_ms: now, timezone };
     try {
       const [liveRes, pagesRes, secondRes, geoRes, recentRes] = await Promise.all([
         trackdockApi.liveStats(clientId),
@@ -160,7 +162,7 @@ export function RealtimePage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load realtime snapshot');
     }
-  }, [clientId, normalizedType]);
+  }, [timezone, clientId, normalizedType]);
 
   useEffect(() => {
     void loadSnapshot();

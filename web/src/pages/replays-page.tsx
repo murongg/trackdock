@@ -1,3 +1,4 @@
+import { useProjectTimezone, projectTime } from '@/lib/timezone';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
@@ -60,6 +61,7 @@ export function ReplaysPage({
   onOpenProfile,
 }: ReplaysPageProps) {
   const t = useT();
+  const timezone = useProjectTimezone();
   const [search, setSearch] = useState('');
   const [sessions, setSessions] = useState<ReplaySessionDto[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -73,13 +75,13 @@ export function ReplaysPage({
   const loadSessions = useCallback(async () => {
     if (!clientId) return;
     try {
-      const list = await trackdockApi.listReplays(clientId, buildDateRange(range), 40);
+      const list = await trackdockApi.listReplays(clientId, buildDateRange(range, Date.now(), timezone), 40);
       setSessions(list);
       setActiveId((prev) => (prev && list.some((s) => s.session_id === prev) ? prev : list[0]?.session_id ?? null));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load session replays');
     }
-  }, [clientId, range]);
+  }, [timezone, clientId, range]);
 
   const handleSendTestReplay = async () => {
     if (!clientId) return;
@@ -308,7 +310,7 @@ export function ReplaysPage({
                     <div className="font-mono text-[11px] text-muted-foreground">
                       Frame {frameIdx + 1} / {frames.length} ·{' '}
                       {Number.isFinite(currentFrame.timestamp)
-                        ? `${new Date(currentFrame.timestamp).toISOString().slice(11, 19)} UTC`
+                        ? `${projectTime(currentFrame.timestamp, timezone)} ${timezone}`
                         : '—'}
                     </div>
                   </>

@@ -21,7 +21,7 @@ use trackdock_core::{
     ProfileTimelineQuery, ReplaySegment, ReplaySessionSummary, RetentionCohortRow, RetentionQuery,
     RetentionResult, SessionBreakdownQuery, SessionDelta, SessionDimension, SessionListPage,
     SessionListQuery, SessionListRow, StandardColumn,
-    TimeBucket, TimelinePage, TrackdockError, TrackdockResult, TrendPoint, TrendQuery, TrendResult,
+    TimelinePage, TrackdockError, TrackdockResult, TrendQuery, TrendResult,
     TrendSeriesResult,
 };
 use trackdock_meta_orm::SeaOrmMetadataStore;
@@ -796,10 +796,11 @@ impl EventStore for SqliteStore {
         }
 
         let effective_bucket = q.range.effective_bucket(q.bucket);
-        let bucket_ms = bucket_duration_ms(effective_bucket);
+        let bucket_ms = effective_bucket.duration_ms();
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, effective_bucket, q.range.end_ms)?;
+        let hour = buckets.local_expr("hour_ts");
+        let event = buckets.local_expr("created_at");
         let pid = q.project_id.to_string();
-        let first_bucket = (q.range.start_ms / bucket_ms) * bucket_ms;
-        let last_bucket = ((q.range.end_ms - 1) / bucket_ms) * bucket_ms;
 
         let breakdown_expr = match &q.breakdown {
             Some(f) => Some(field_text_expr(f)?),
@@ -811,7 +812,7 @@ impl EventStore for SqliteStore {
             let mut grouped: HashMap<String, HashMap<i64, f64>> = HashMap::new();
             let rollup_col = if breakdown_expr.is_none()
                 && s.filters.is_empty()
-                && !matches!(effective_bucket, TimeBucket::Minute)
+                && buckets.supports_hourly_rollup()
             {
                 match (s.agg, &s.agg_field) {
                     (MetricAgg::Count, _) => Some("event_count"),
@@ -834,10 +835,7 @@ impl EventStore for SqliteStore {
                     .filter(|n| !n.is_empty() && *n != "$all");
 
                 // 1. Middle complete hours served from O(hours) `events_hourly_rollup`.
-                let mut rqb = QueryBuilder::<Sqlite>::new("SELECT (hour_ts / ");
-                rqb.push_bind(bucket_ms);
-                rqb.push(") * ");
-                rqb.push_bind(bucket_ms);
+                let mut rqb = QueryBuilder::<Sqlite>::new(format!("SELECT ({hour} / {bucket_ms}) * {bucket_ms}"));
                 rqb.push(format!(
                     " AS bucket_ts, CAST(COALESCE(SUM({col}), 0.0) AS REAL) AS metric_val \
                      FROM events_hourly_rollup WHERE project_id = "
@@ -867,10 +865,7 @@ impl EventStore for SqliteStore {
                     if edge_start >= edge_end {
                         continue;
                     }
-                    let mut eqb = QueryBuilder::<Sqlite>::new("SELECT (created_at / ");
-                    eqb.push_bind(bucket_ms);
-                    eqb.push(") * ");
-                    eqb.push_bind(bucket_ms);
+                    let mut eqb = QueryBuilder::<Sqlite>::new(format!("SELECT ({event} / {bucket_ms}) * {bucket_ms}"));
                     eqb.push(" AS bucket_ts, ");
                     eqb.push(agg_expr.clone());
                     eqb.push(" AS metric_val FROM events WHERE project_id = ");
@@ -896,10 +891,7 @@ impl EventStore for SqliteStore {
                     Some(f) => field_num_expr(f)?,
                     None => "revenue".to_string(),
                 };
-                let mut qb = QueryBuilder::<Sqlite>::new("SELECT (created_at / ");
-                qb.push_bind(bucket_ms);
-                qb.push(") * ");
-                qb.push_bind(bucket_ms);
+                let mut qb = QueryBuilder::<Sqlite>::new(format!("SELECT ({event} / {bucket_ms}) * {bucket_ms}"));
                 qb.push(" AS bucket_ts, ");
                 if let Some(dim) = &breakdown_expr {
                     qb.push("COALESCE(");
@@ -949,10 +941,7 @@ impl EventStore for SqliteStore {
             } else {
                 let agg_expr = agg_sql_expr(s.agg, s.agg_field.as_ref())?;
 
-                let mut qb = QueryBuilder::<Sqlite>::new("SELECT (created_at / ");
-                qb.push_bind(bucket_ms);
-                qb.push(") * ");
-                qb.push_bind(bucket_ms);
+                let mut qb = QueryBuilder::<Sqlite>::new(format!("SELECT ({event} / {bucket_ms}) * {bucket_ms}"));
                 qb.push(" AS bucket_ts, ");
                 if let Some(dim) = &breakdown_expr {
                     qb.push("COALESCE(");
@@ -1001,7 +990,7 @@ impl EventStore for SqliteStore {
                 results.push(TrendSeriesResult {
                     id: s.id.clone(),
                     breakdown_value: None,
-                    points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                    points: buckets.points(&q.range, &map)?,
                 });
             } else {
                 let mut dims: Vec<(String, f64, HashMap<i64, f64>)> = grouped
@@ -1016,7 +1005,7 @@ impl EventStore for SqliteStore {
                     results.push(TrendSeriesResult {
                         id: s.id.clone(),
                         breakdown_value: Some(dim_val),
-                        points: zero_fill_buckets(&map, first_bucket, last_bucket, bucket_ms),
+                        points: buckets.points(&q.range, &map)?,
                     });
                 }
             }
@@ -1151,18 +1140,20 @@ impl EventStore for SqliteStore {
     async fn query_retention(&self, q: &RetentionQuery) -> TrackdockResult<RetentionResult> {
         q.range.validate()?;
         let periods = q.periods.clamp(1, 30) as usize;
-        let period_ms = bucket_duration_ms(q.period);
+        let period_ms = q.period.duration_ms();
         let pid = q.project_id.to_string();
+        let scan_end = q.range.end_ms.saturating_add(periods as i64 * period_ms);
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, q.period, scan_end)?;
+        let event = buckets.local_expr("created_at");
+        let as_of_ms = buckets.local_ms(trackdock_core::retention_observation_cutoff_ms(
+            q.range.end_ms, scan_end, Utc::now().timestamp_millis(),
+        ));
 
         // 1. Identify each user's first start_event bucket (cohort), stitching anonymous
         // device_ids to their canonical identified profile_id via identity_map.
         let mut qb_start = QueryBuilder::<Sqlite>::new(format!(
-            "SELECT {RESOLVED_PROFILE_EXPR} AS resolved_profile_id, (MIN(created_at) / "
+            "SELECT {RESOLVED_PROFILE_EXPR} AS resolved_profile_id, MIN(created_at) AS cohort_ts FROM events WHERE project_id = "
         ));
-        qb_start.push_bind(period_ms);
-        qb_start.push(") * ");
-        qb_start.push_bind(period_ms);
-        qb_start.push(" AS cohort_ts FROM events WHERE project_id = ");
         qb_start.push_bind(&pid);
         qb_start.push(" AND created_at >= ");
         qb_start.push_bind(q.range.start_ms);
@@ -1185,7 +1176,7 @@ impl EventStore for SqliteStore {
         let mut cohort_sizes: BTreeMap<i64, u64> = BTreeMap::new();
         for row in start_rows {
             let profile: String = row.get("resolved_profile_id");
-            let cohort_ts: i64 = row.get("cohort_ts");
+            let cohort_ts = buckets.local_ms(row.get("cohort_ts")) / period_ms * period_ms;
             user_cohort.insert(profile, cohort_ts);
             *cohort_sizes.entry(cohort_ts).or_insert(0) += 1;
         }
@@ -1195,21 +1186,9 @@ impl EventStore for SqliteStore {
         }
 
         // 2. Collect distinct active buckets for return_event (or any event if omitted).
-        // Extend scan window past range.end_ms by `periods * period_ms` so cohorts created near
-        // the end of the selected range still observe return activity in subsequent periods.
-        let scan_end = q
-            .range
-            .end_ms
-            .saturating_add((periods as i64).saturating_mul(period_ms));
-        let as_of_ms =
-            trackdock_core::retention_observation_cutoff_ms(q.range.end_ms, scan_end, Utc::now().timestamp_millis());
         let mut qb_ret = QueryBuilder::<Sqlite>::new(format!(
-            "SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS resolved_profile_id, (created_at / "
+            "SELECT DISTINCT {RESOLVED_PROFILE_EXPR} AS resolved_profile_id, ({event} / {period_ms}) * {period_ms} AS active_ts FROM events WHERE project_id = "
         ));
-        qb_ret.push_bind(period_ms);
-        qb_ret.push(") * ");
-        qb_ret.push_bind(period_ms);
-        qb_ret.push(" AS active_ts FROM events WHERE project_id = ");
         qb_ret.push_bind(&pid);
         qb_ret.push(" AND created_at >= ");
         qb_ret.push_bind(q.range.start_ms);
@@ -1260,13 +1239,13 @@ impl EventStore for SqliteStore {
                 for set in sets.into_iter().skip(1).take(mature.saturating_sub(1)) {
                     retained.push(set.len() as u64);
                 }
-                RetentionCohortRow {
-                    cohort_ms,
+                Ok(RetentionCohortRow {
+                    cohort_ms: buckets.utc_ms(cohort_ms)?,
                     cohort_size,
                     retained,
-                }
+                })
             })
-            .collect();
+            .collect::<TrackdockResult<_>>()?;
 
         Ok(RetentionResult { cohorts })
     }
@@ -2757,16 +2736,6 @@ fn evaluate_user_funnel(
     best_level
 }
 
-fn bucket_duration_ms(bucket: TimeBucket) -> i64 {
-    match bucket {
-        TimeBucket::Minute => 60_000,
-        TimeBucket::Hour => 3_600_000,
-        TimeBucket::Day => 86_400_000,
-        TimeBucket::Week => 7 * 86_400_000,
-        TimeBucket::Month => 30 * 86_400_000,
-    }
-}
-
 fn compute_p95(values: &mut [f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
@@ -2776,25 +2745,6 @@ fn compute_p95(values: &mut [f64]) -> f64 {
         .saturating_sub(1)
         .min(values.len() - 1);
     values[idx]
-}
-
-fn zero_fill_buckets(
-    by_bucket: &HashMap<i64, f64>,
-    first_bucket: i64,
-    last_bucket: i64,
-    bucket_ms: i64,
-) -> Vec<TrendPoint> {
-    let mut points = Vec::new();
-    let mut cursor = first_bucket;
-    // Allow up to 2,000 points (covers 30d hourly = 720 and 24h minute = 1440 without truncating recent data).
-    while cursor <= last_bucket && points.len() < 2_000 {
-        points.push(TrendPoint {
-            bucket_ms: cursor,
-            value: *by_bucket.get(&cursor).unwrap_or(&0.0),
-        });
-        cursor += bucket_ms;
-    }
-    points
 }
 
 fn parse_event_row(row: sqlx::sqlite::SqliteRow) -> TrackdockResult<EnrichedEvent> {
@@ -2953,6 +2903,7 @@ fn map_migrate(err: sqlx::migrate::MigrateError) -> TrackdockError {
 
 #[cfg(test)]
 mod tests {
+    use trackdock_core::TimeBucket;
     use super::*;
     use serde_json::json;
     use trackdock_core::SeriesSpec;

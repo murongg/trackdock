@@ -495,7 +495,7 @@ export function OverviewPage({
           dimension: { kind: 'column', name: geoDim },
           agg: 'unique_users',
           filters: geoFilters,
-          limit: 10,
+          limit: 25,
         },
         signal,
       );
@@ -568,7 +568,7 @@ export function OverviewPage({
               ...filterRules,
               { field: { kind: 'column', name: 'name' }, op: 'neq', value: 'screen_view' },
             ],
-            limit: 10,
+            limit: 25,
           },
           signal,
         ),
@@ -1303,8 +1303,8 @@ export function OverviewPage({
         </div>
 
         {/* Row 1: OpenPanel-style Sources (9 underline tabs + flush search + VIEWS/SESS. + favicons) + Pages */}
-        <OpWidget className="col-span-6 md:col-span-3">
-          <div className="border-b border-border/80 px-3 pt-1.5">
+        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+          <div className="shrink-0 border-b border-border/80 px-3 pt-1.5">
             <Tabs
               value={sourceTab}
               onValueChange={(v) => setSourceTab(v as SourceDimensionTab)}
@@ -1323,7 +1323,7 @@ export function OverviewPage({
               </TabsList>
             </Tabs>
           </div>
-          <div className="border-b border-border/70 bg-muted/15 px-2.5 py-1">
+          <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
             <Input
               size="xs"
               value={sourceSearch}
@@ -1354,8 +1354,8 @@ export function OverviewPage({
           />
         </OpWidget>
 
-        <OpWidget className="col-span-6 md:col-span-3">
-          <div className="flex items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
+        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3 pt-1.5">
             <Tabs
               value={pageTab}
               onValueChange={(v) => setPageTab(v as typeof pageTab)}
@@ -1385,7 +1385,7 @@ export function OverviewPage({
               {t('overview.viewAll')} <ArrowRight className="size-3" />
             </button>
           </div>
-          <div className="border-b border-border/70 bg-muted/15 px-2.5 py-1">
+          <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
             <Input
               size="xs"
               value={pageSearch}
@@ -1411,8 +1411,8 @@ export function OverviewPage({
 
         {/* Row 2: Top Devices (OpenPanel 7-tab breakdown + Search + Views/Sessions) + Top Events */}
         {projectType !== 'backend' && (
-          <OpWidget className="col-span-6 md:col-span-3">
-            <div className="overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+          <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+            <div className="shrink-0 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
               <Tabs
                 value={techTab}
                 onValueChange={(v) => setTechTab(v as TechDimensionTab)}
@@ -1445,7 +1445,7 @@ export function OverviewPage({
                 </TabsList>
               </Tabs>
             </div>
-            <div className="border-b border-border/70 bg-muted/15 px-2.5 py-1">
+            <div className="shrink-0 border-b border-border/70 bg-muted/15 px-2.5 py-1">
               <Input
                 size="xs"
                 value={techSearch}
@@ -1470,8 +1470,14 @@ export function OverviewPage({
           </OpWidget>
         )}
 
-        <OpWidget className={projectType === 'backend' ? 'col-span-6' : 'col-span-6 md:col-span-3'}>
+        <OpWidget
+          className={cn(
+            'h-[380px] overflow-hidden',
+            projectType === 'backend' ? 'col-span-6' : 'col-span-6 md:col-span-3',
+          )}
+        >
           <OpWidgetHead
+            className="shrink-0"
             title={t('overview.topEvents')}
             icon={<Zap className="size-3.5" />}
             actions={
@@ -1484,7 +1490,7 @@ export function OverviewPage({
               </button>
             }
           />
-          <OpWidgetBody>
+          <OpWidgetBody className="min-h-0 overflow-y-auto">
             <OpRankList
               rows={businessEvents}
               mono
@@ -1496,8 +1502,8 @@ export function OverviewPage({
         </OpWidget>
 
         {/* Row 3: Geography & Networks (col-span-3) + Acquisition Mix Donut (col-span-3) */}
-        <OpWidget className="col-span-6 md:col-span-3">
-          <div className="flex items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
+        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
+          <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 pt-1.5 scrollbar-hide">
             <div className="flex items-center gap-2">
               <span className="pb-1 text-muted-foreground">
                 {geoTab === 'network_provider' || geoTab === 'asn' ? (
@@ -1535,7 +1541,7 @@ export function OverviewPage({
               </Tabs>
             </div>
           </div>
-          <OpWidgetBody>
+          <OpWidgetBody className="min-h-0 overflow-y-auto">
             <OpRankList
               rows={geos}
               totalVisitors={
@@ -1581,13 +1587,15 @@ export function OverviewPage({
           </OpWidgetBody>
         </OpWidget>
 
-        <OpWidget className="col-span-6 md:col-span-3">
+        <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
           <OpWidgetHead
+            className="shrink-0"
             title={t('overview.channelMix')}
           />
-          <OpWidgetBody>
+          <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
             {channels.length > 0 ? (
               <DonutChart
+                className="w-full"
                 segments={channels.map((c, i) => ({
                   id: c.key,
                   name: c.key,
@@ -1681,9 +1689,9 @@ function OpDualRankTable({
   );
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       {/* OpenPanel-style 3-column sortable header strip */}
-      <div className="grid grid-cols-[1fr_64px_64px] items-center border-b border-border/70 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+      <div className="grid shrink-0 grid-cols-[1fr_64px_64px] items-center border-b border-border/70 px-3.5 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
         <span className="truncate">{nameHeader}</span>
         <button
           type="button"
@@ -1710,12 +1718,12 @@ function OpDualRankTable({
       </div>
 
       {rows.length === 0 ? (
-        <div className="py-10 text-center text-xs text-muted-foreground">
+        <div className="flex flex-1 items-center justify-center py-10 text-center text-xs text-muted-foreground">
           {t('overview.noMatchingRows')}
         </div>
       ) : (
-        <div className="divide-y divide-border/40">
-          {rows.slice(0, 9).map((row) => {
+        <div className="min-h-0 flex-1 divide-y divide-border/40 overflow-y-auto">
+          {rows.map((row) => {
             const active = isSelected(row);
             const metric = sortBy === 'secondary' ? row.secondary : row.views;
             const barWidth = Math.max(2, Math.round((metric / maxVal) * 100));
@@ -1785,7 +1793,7 @@ function OpRankList({
 
   return (
     <div className="space-y-1">
-      {rows.slice(0, 8).map((row) => {
+      {rows.map((row) => {
         const active = isSelected(row.key);
         const pct = Math.round((row.value / total) * 100);
         const barWidth = Math.max(3, Math.round((row.value / max) * 100));

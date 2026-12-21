@@ -58,9 +58,11 @@ export type CustomBreakdownKey =
   | 'props.seats'
   | 'props.llm_model';
 
+import type { TimeBucketKey, TimeRangeKey } from '@/lib/date-range';
+
 export type FilterOpKey = 'eq' | 'neq' | 'contains' | 'gt' | 'gte' | 'lte' | 'is_set';
-export type StudioRangeKey = '24h' | '7d' | '30d' | '90d';
-export type StudioBucketKey = 'hour' | 'day' | 'week' | 'month';
+export type StudioRangeKey = TimeRangeKey;
+export type StudioBucketKey = TimeBucketKey;
 
 export interface StudioSeriesItem {
   id: string;
@@ -310,6 +312,9 @@ export const FILTER_PRESET_VALUES: Record<Exclude<CustomBreakdownKey, 'none'>, s
 ) as Record<Exclude<CustomBreakdownKey, 'none'>, string[]>;
 
 export function getTimeCategories(range: StudioRangeKey, bucket: StudioBucketKey): string[] {
+  if (bucket === 'minute') {
+    return ['00:00', '00:10', '00:20', '00:30', '00:40', '00:50'];
+  }
   if (bucket === 'hour' || range === '24h') {
     return ['00:00', '03:00', '06:00', '09:00', '12:00', '15:00', '18:00', '21:00'];
   }

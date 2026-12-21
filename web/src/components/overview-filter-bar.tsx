@@ -294,7 +294,7 @@ export function OverviewFilterPanel({
         const res = await trackdockApi.queryBreakdown(
           clientId,
           {
-            range: buildDateRange(range, timezone),
+            range: buildDateRange(range, Date.now(), timezone),
             dimension: toFieldRef(effectiveDimension),
             agg: 'count',
             limit: 24,

@@ -161,3 +161,15 @@ The server embeds `web/dist` via `rust-embed` and `crates/trackdock-api/assets/t
 - Inspect fragile invariants after fixing a bug and add concise *why*-comments only where the invariant is non-obvious.
 - Keep `docs/plans/` and scratch notes uncommitted unless explicitly requested.
 - Never run destructive git commands or expose secrets in logs/examples.
+
+---
+
+## 10. Versioning
+
+The product and SDKs have independent release cycles. Use `MAJOR.MINOR.PATCH` in manifests and bump versions only when preparing a release.
+
+- **PATCH** for backward-compatible fixes, **MINOR** for backward-compatible features, and **MAJOR** for breaking changes. During `0.x`, bump **MINOR** for breaking changes and document the migration in the release notes. Reserve `1.0.0` for the first stable release.
+- Choose the highest required bump across all changes since the previous tag in that release cycle. Reset lower components to zero and never reuse a published version.
+- **Product** (`vX.Y.Z`) — Keep `[workspace.package].version` in `Cargo.toml`, the workspace crates in `Cargo.lock`, and `web/package.json` in sync.
+- **SDKs** (`sdk-vX.Y.Z`) — Update all `sdks/*/package.json` versions, `sdks/python/pyproject.toml`, and `sdks/kotlin/build.gradle.kts` together. Ensure the React, Vue, and Solid peer dependency ranges include the new `@trackdock/web` version. The SDK workflow creates `sdks/go/vX.Y.Z` automatically.
+- Before pushing a tag, verify its numeric version matches every manifest in that release and run the relevant checks in §3. Pushing either release tag triggers publication.

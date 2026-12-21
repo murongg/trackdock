@@ -145,7 +145,7 @@ export function FunnelsPage({
         };
       });
       const res = await trackdockApi.queryFunnel(clientId, {
-        range: buildDateRange(range, timezone),
+        range: buildDateRange(range, Date.now(), timezone),
         steps: apiSteps,
         window_seconds: WINDOW_MAP[windowKey],
         order,

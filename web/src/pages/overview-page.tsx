@@ -48,11 +48,16 @@ import { NumberTicker } from '@/components/motion/number-ticker';
 import { RefreshButton } from '@/components/motion/refresh-button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import {
+  DateRangePicker,
+  GranularityControl,
+  formatBucketOptionLabel,
+  formatTimeRangeLabel,
+} from '@/components/date-range-picker';
+import {
   DeltaChip,
   OpWidget,
   OpWidgetBody,
   OpWidgetHead,
-  OpWidgetTabs,
   PageStickyHeader,
   SidebarToggle,
 } from '@/components/openpanel-layout';
@@ -72,10 +77,12 @@ import {
   type FilterRuleDto,
   type LiveStatsDto,
   type ProjectType,
+  type TimeBucketKey,
   type TimeRangeKey,
   type TrendResultDto,
 } from '@/lib/api';
-import { useT } from '@/lib/app-i18n';
+import { useAppI18n, useT } from '@/lib/app-i18n';
+import { getDefaultBucket } from '@/lib/date-range';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -171,11 +178,11 @@ export function OverviewPage({
   onRefresh,
   onNavigate,
 }: OverviewPageProps) {
-  const t = useT();
   const timezone = useProjectTimezone();
+  const { t, locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
-  const [interval, setIntervalMode] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
+  const [interval, setIntervalMode] = useState<TimeBucketKey>(() => getDefaultBucket(range, Date.now(), timezone));
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>(
     profile.overview.defaultMetric as MetricTabKey,
   );
@@ -205,8 +212,8 @@ export function OverviewPage({
   const [clearingSample, setClearingSample] = useState(false);
 
   useEffect(() => {
-    setIntervalMode(range === '24h' ? 'hour' : 'day');
-  }, [range]);
+    setIntervalMode(getDefaultBucket(range, Date.now(), timezone));
+  }, [range, timezone]);
 
   // Clear project-scoped transient UI state and align default tabs when switching projects or types.
   useEffect(() => {
@@ -233,7 +240,7 @@ export function OverviewPage({
   const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
   // Pin a single date window per (range, refreshTick) so all independent widgets query the
   // exact same time span and reuse backend query cache entries across tab switches.
-  const dateRange = useMemo(() => buildDateRange(range, timezone), [range, refreshTick, timezone]);
+  const dateRange = useMemo(() => buildDateRange(range, Date.now(), timezone), [range, refreshTick, timezone]);
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -259,12 +266,11 @@ export function OverviewPage({
     prevQuery: { queryKey: readonly unknown[] } | undefined,
   ): T | undefined => {
     const key = prevQuery?.queryKey;
-    if (key?.[1] !== clientId) return undefined;
-    return key[0] === 'overview-trends' && key[2] !== timezone ? undefined : prev;
+    return key?.[1] === clientId && key[2] === timezone ? prev : undefined;
   };
 
   const liveQuery = useQuery({
-    queryKey: ['overview-live', clientId, refreshTick] as const,
+    queryKey: ['overview-live', clientId, timezone, refreshTick] as const,
     enabled: Boolean(clientId),
     refetchInterval: 15_000,
     placeholderData: keepSameProjectData,
@@ -272,7 +278,7 @@ export function OverviewPage({
   });
 
   const metricsQuery = useQuery({
-    queryKey: ['overview-metrics', clientId, range, filterKey, refreshTick] as const,
+    queryKey: ['overview-metrics', clientId, timezone, range, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) =>
@@ -406,7 +412,7 @@ export function OverviewPage({
   // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
   // card (1-2 requests) instead of all overview endpoints.
   const sourcesQuery = useQuery({
-    queryKey: ['overview-sources', clientId, range, sourceTab, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-sources', clientId, timezone, range, sourceTab, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.attributionTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -448,7 +454,7 @@ export function OverviewPage({
   });
 
   const pagesQuery = useQuery({
-    queryKey: ['overview-pages', clientId, range, pageTab, projectType, filterKey, refreshTick] as const,
+    queryKey: ['overview-pages', clientId, timezone, range, pageTab, projectType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -493,7 +499,7 @@ export function OverviewPage({
   });
 
   const geoQuery = useQuery({
-    queryKey: ['overview-geo', clientId, range, geoTab, projectType, filterKey, refreshTick] as const,
+    queryKey: ['overview-geo', clientId, timezone, range, geoTab, projectType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -528,7 +534,7 @@ export function OverviewPage({
   });
 
   const techQuery = useQuery({
-    queryKey: ['overview-tech', clientId, range, techTab, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-tech', clientId, timezone, range, techTab, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.techTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -568,7 +574,7 @@ export function OverviewPage({
   });
 
   const channelsEventsQuery = useQuery({
-    queryKey: ['overview-channels-events', clientId, range, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-channels-events', clientId, timezone, range, normalizedType, filterKey, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -671,7 +677,7 @@ export function OverviewPage({
   });
 
   const syntheticProfilesQuery = useQuery({
-    queryKey: ['overview-synthetic-profiles', clientId, refreshTick] as const,
+    queryKey: ['overview-synthetic-profiles', clientId, timezone, refreshTick] as const,
     enabled: Boolean(clientId) && canWrite,
     queryFn: async () => {
       const res = await trackdockApi.queryProfiles(clientId, 'demo_', 5);
@@ -721,7 +727,8 @@ export function OverviewPage({
       byId.get(normalizedType === 'backend' ? 'kpi_pageviews' : 'kpi_visitors')?.points ??
       sList[0]?.points ??
       [];
-    const cats = bucketLabels(basePoints, range === '90d' ? 'day' : interval, timezone);
+    const spanMs = dateRange.end_ms - dateRange.start_ms;
+    const cats = bucketLabels(basePoints, interval, timezone, spanMs);
 
     const visitorsVals = (byId.get('kpi_visitors')?.points ?? []).map((p) => p.value);
     const sessionsVals = (byId.get('kpi_sessions')?.points ?? []).map((p) => p.value);
@@ -868,6 +875,7 @@ export function OverviewPage({
   }, [
     trends,
     prevTrends,
+    dateRange,
     timezone,
     range,
     comparePeriod,
@@ -1331,26 +1339,12 @@ export function OverviewPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <SidebarToggle />
-            <Tabs
-              value={range}
-              onValueChange={(v) => onChangeRange(v as TimeRangeKey)}
-              variant="segment"
-            >
-              <TabsList>
-                <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
-                <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
-                <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
-                <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <DateRangePicker value={range} onChange={onChangeRange} />
 
-            <OpWidgetTabs
+            <GranularityControl
+              range={range}
               value={interval}
               onChange={setIntervalMode}
-              items={[
-                { value: 'hour', label: t('overview.hourly') },
-                { value: 'day', label: t('overview.daily') },
-              ]}
             />
 
             <Button
@@ -1513,7 +1507,7 @@ export function OverviewPage({
                   />
                   <span>{activeTile?.label}</span>
                   <span className="font-mono text-[11px] opacity-75">
-                    · {range} / {interval}
+                    · {formatTimeRangeLabel(range, t, locale, timezone)} / {formatBucketOptionLabel(interval, t)}
                   </span>
                   {loading && <span className="font-mono text-[10px]">{t('common.syncing')}</span>}
                 </div>

@@ -275,7 +275,7 @@ export function SessionsPage({
       .querySessions(
         clientId,
         {
-          range: buildDateRange(range, timezone),
+          range: buildDateRange(range, Date.now(), timezone),
           search: debouncedSearch || undefined,
           bounce: bounceFilter === 'all' ? undefined : bounceFilter === 'yes',
           channel: channelFilter || undefined,

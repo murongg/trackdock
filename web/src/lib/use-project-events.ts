@@ -18,12 +18,12 @@ export interface ProjectEventOption {
 export function useProjectEvents(clientId: string, includeAll = false) {
   const timezone = useProjectTimezone();
   const query = useQuery({
-    queryKey: ['project-events', clientId],
+    queryKey: ['project-events', clientId, timezone],
     enabled: Boolean(clientId),
     staleTime: 30_000,
     queryFn: async () => {
       const res = await trackdockApi.queryBreakdown(clientId, {
-        range: buildDateRange('90d', timezone),
+        range: buildDateRange('90d', Date.now(), timezone),
         dimension: { kind: 'column', name: 'name' },
         agg: 'count',
         limit: 100,

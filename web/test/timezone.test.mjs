@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDateRange } from '../src/lib/api.ts';
+import { buildDateRange } from '../src/lib/date-range.ts';
 
 test('dashboard ranges include the project timezone and keep the rolling window', () => {
-  const range = buildDateRange('7d', 'Asia/Shanghai');
+  const range = buildDateRange('7d', Date.UTC(2025, 0, 1), 'Asia/Shanghai');
   assert.equal(range.timezone, 'Asia/Shanghai');
   assert.equal(range.end_ms - range.start_ms, 7 * 86_400_000);
 });

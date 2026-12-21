@@ -75,7 +75,7 @@ export function ReplaysPage({
   const loadSessions = useCallback(async () => {
     if (!clientId) return;
     try {
-      const list = await trackdockApi.listReplays(clientId, buildDateRange(range, timezone), 40);
+      const list = await trackdockApi.listReplays(clientId, buildDateRange(range, Date.now(), timezone), 40);
       setSessions(list);
       setActiveId((prev) => (prev && list.some((s) => s.session_id === prev) ? prev : list[0]?.session_id ?? null));
     } catch (err) {

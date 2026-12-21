@@ -8,12 +8,12 @@ import {
   ChevronDown,
   ChevronsUpDown,
   ChevronUp,
-  Clock,
   Minus,
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
 import { PageRowIcon } from '@/components/analytics-icons';
+import { DateRangePicker, GranularityControl } from '@/components/date-range-picker';
 import { toast } from '@/components/motion/animated-toast-stack';
 import { Button } from '@/components/motion/button/base';
 import {
@@ -26,16 +26,17 @@ import {
 } from '@/components/motion/dropdown-menu';
 import { Input } from '@/components/motion/input';
 import { RefreshButton } from '@/components/motion/refresh-button';
-import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { PageStickyHeader, SidebarToggle } from '@/components/openpanel-layout';
 import {
   buildDateRange,
   trackdockApi,
   type PageStatDto,
   type ProjectType,
+  type TimeBucketKey,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getDefaultBucket } from '@/lib/date-range';
 import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { cn } from '@/lib/utils';
 
@@ -178,7 +179,7 @@ export function PagesPage({
   const isApp = normalizedType === 'app';
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [search, setSearch] = useState('');
-  const [bucket, setBucket] = useState<'hour' | 'day'>(range === '24h' ? 'hour' : 'day');
+  const [bucket, setBucket] = useState<TimeBucketKey>(() => getDefaultBucket(range, Date.now(), timezone));
   const [sortBy, setSortBy] = useState<SortKey>('sessions');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>({
@@ -196,22 +197,21 @@ export function PagesPage({
   }, [clientId, profile.pages.defaultShowBounce]);
 
   useEffect(() => {
-    setBucket(range === '24h' ? 'hour' : 'day');
-  }, [range]);
+    setBucket(getDefaultBucket(range, Date.now(), timezone));
+  }, [range, timezone]);
 
-  const dateRange = useMemo(() => buildDateRange(range, timezone), [range, refreshTick, timezone]);
+  const dateRange = useMemo(() => buildDateRange(range, Date.now(), timezone), [range, refreshTick, timezone]);
 
   const keepSameProjectData = <T,>(
     prev: T | undefined,
     prevQuery: { queryKey: readonly unknown[] } | undefined,
   ): T | undefined => {
     const key = prevQuery?.queryKey;
-    if (key?.[1] !== clientId) return undefined;
-    return key[0] === 'pages-trends' && key[2] !== timezone ? undefined : prev;
+    return key?.[1] === clientId && key[2] === timezone ? prev : undefined;
   };
 
   const pagesQuery = useQuery({
-    queryKey: ['pages-stats', clientId, range, refreshTick] as const,
+    queryKey: ['pages-stats', clientId, timezone, range, refreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) => trackdockApi.queryPages(clientId, dateRange, 100, signal),
@@ -345,28 +345,13 @@ export function PagesPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Tabs
-              value={range}
-              onValueChange={(v) => onChangeRange(v as TimeRangeKey)}
-              variant="segment"
-            >
-              <TabsList>
-                <TabsTrigger value="24h">{t('range.24h')}</TabsTrigger>
-                <TabsTrigger value="7d">{t('range.7d')}</TabsTrigger>
-                <TabsTrigger value="30d">{t('range.30d')}</TabsTrigger>
-                <TabsTrigger value="90d">{t('range.90d')}</TabsTrigger>
-              </TabsList>
-            </Tabs>
+            <DateRangePicker value={range} onChange={onChangeRange} align="end" />
 
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 gap-1.5 text-xs"
-              onClick={() => setBucket((b) => (b === 'hour' ? 'day' : 'hour'))}
-            >
-              <Clock className="size-3.5 text-muted-foreground" />
-              {bucket === 'hour' ? t('overview.hourly') : t('overview.daily')}
-            </Button>
+            <GranularityControl
+              range={range}
+              value={bucket}
+              onChange={setBucket}
+            />
 
             <DropdownMenu>
               <DropdownMenuTrigger>

@@ -32,6 +32,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getDefaultBucket } from '@/lib/date-range';
 
 interface RevenuePageProps {
   clientId: string;
@@ -64,7 +65,7 @@ export function RevenuePage({
   const loadRevenue = useCallback(async (signal: AbortSignal) => {
     if (!clientId) return;
     try {
-      const dateRange = buildDateRange(range, timezone);
+      const dateRange = buildDateRange(range, Date.now(), timezone);
       const revFilter = [
         { field: { kind: 'column' as const, name: 'name' }, op: 'eq', value: '$revenue' },
       ];
@@ -78,7 +79,7 @@ export function RevenuePage({
         units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], true, signal) : all,
         trackdockApi.queryTrends(clientId, {
           range: dateRange,
-          bucket: range === '24h' ? 'hour' : 'day',
+          bucket: getDefaultBucket(range, Date.now(), timezone),
           series: [
             {
               id: 'revenue',
@@ -154,8 +155,11 @@ export function RevenuePage({
     const uVals = (byId.get('paying_users')?.points ?? []).map((p) => p.value);
     const oVals = (byId.get('orders')?.points ?? []).map((p) => p.value);
     const rVals = revPts.map((p) => p.value);
+    const revBucket = getDefaultBucket(range, Date.now(), timezone);
+    const revDateRange = buildDateRange(range, Date.now(), timezone);
+    const spanMs = revDateRange.end_ms - revDateRange.start_ms;
     return {
-      categories: bucketLabels(revPts, range === '24h' ? 'hour' : 'day', timezone),
+      categories: bucketLabels(revPts, revBucket, timezone, spanMs),
       revVals: rVals,
       userVals: uVals,
       arpuVals: rVals.map((r, i) => ((uVals[i] ?? 0) > 0 ? Number((r / uVals[i]).toFixed(2)) : 0)),

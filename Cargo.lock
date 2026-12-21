@@ -3313,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-api"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -3348,7 +3348,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3361,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-ingest"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "chrono",
@@ -3381,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-meta-orm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3396,7 +3396,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-store-ch"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3440,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-store-conformance"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "trackdock-core",
@@ -3449,7 +3449,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-store-pg"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3465,7 +3465,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-store-sqlite"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3481,7 +3481,7 @@ dependencies = [
 
 [[package]]
 name = "trackdock-worker"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-trait",
  "chrono",

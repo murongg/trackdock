@@ -30,7 +30,7 @@
   "keywords": ["trackdock", "analytics", "nextjs", "geo", "ai-crawler"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/sdk.test.mjs"
+    "test": "tsc --noEmit --strict --target ES2020 --module NodeNext test/events.ts && node --test test/sdk.test.mjs"
   },
   "devDependencies": {
     "typescript": "^5.7.3"

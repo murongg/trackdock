@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use trackdock_core::{
     slugify, with_random_suffix, AdminOrgSummary, AdminOrgUpdate, AdminUserOrgRef,
     AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
-    ClientMode, ClientRecord, CreatedClient, DashboardRecord, InstanceSettings, MetadataStore,
+    ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings, MetadataStore,
     OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord,
     ProjectRecord, ProjectType, ShareLinkRecord, TrackdockError, TrackdockResult, UserRecord,
 };
@@ -25,7 +25,7 @@ use trackdock_ingest::hash_secret;
 use uuid::Uuid;
 
 use crate::entities::{
-    alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards, org_invitations,
+    alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards, event_receipts, org_invitations,
     org_members, organizations, projects, share_links, system_state, users,
 };
 
@@ -401,6 +401,82 @@ fn to_share_tuple(m: share_links::Model) -> (ShareLinkRecord, Option<String>) {
 
 #[async_trait]
 impl MetadataStore for SeaOrmMetadataStore {
+    async fn claim_event_id(
+        &self,
+        project_id: Uuid,
+        event_id: Uuid,
+        name_hash: &str,
+        created_at_ms: i64,
+    ) -> TrackdockResult<Option<EventClaim>> {
+        use event_receipts::Column::{EventId, LeaseUntil, NameHash, ProjectId};
+        use sea_orm::sea_query::Expr;
+
+        let now = Utc::now().timestamp_millis();
+        let lease_until = now + 30_000;
+        let claimed = event_receipts::Entity::insert(event_receipts::ActiveModel {
+            project_id: Set(project_id),
+            event_id: Set(event_id),
+            name_hash: Set(name_hash.into()),
+            created_at: Set(created_at_ms),
+            lease_until: Set(lease_until),
+        })
+        .on_conflict(
+            OnConflict::columns([ProjectId, EventId])
+                .update_column(LeaseUntil)
+                // Keep the first event's timestamp so storage retries use the same primary key.
+                .action_and_where(
+                    Expr::col((event_receipts::Entity, LeaseUntil))
+                        .gt(0)
+                        .and(Expr::col((event_receipts::Entity, LeaseUntil)).lte(now))
+                        .and(Expr::col((event_receipts::Entity, NameHash)).eq(name_hash)),
+                )
+                .to_owned(),
+        )
+        .exec_with_returning(&self.write_db)
+        .await;
+        match claimed {
+            Ok(row) => Ok(Some(EventClaim {
+                created_at_ms: row.created_at,
+                lease_until_ms: row.lease_until,
+            })),
+            // PostgreSQL RETURNING and the SQLite fallback use different errors for a no-op.
+            Err(DbErr::RecordNotInserted | DbErr::RecordNotFound(_)) => {
+                let receipt = event_receipts::Entity::find_by_id((project_id, event_id))
+                    .one(&self.write_db)
+                    .await
+                    .map_err(map_db)?;
+                match receipt {
+                    Some(row) if row.name_hash != name_hash => Err(TrackdockError::InvalidInput(
+                        "eventId already belongs to a different event name".into(),
+                    )),
+                    Some(row) if row.lease_until == 0 => Ok(None),
+                    _ => Err(TrackdockError::Unavailable("eventId is being queued; retry the request".into())),
+                }
+            }
+            Err(err) => Err(map_db(err)),
+        }
+    }
+
+    async fn finish_event_claim(
+        &self,
+        project_id: Uuid,
+        event_id: Uuid,
+        claim: EventClaim,
+        accepted: bool,
+    ) -> TrackdockResult<()> {
+        use event_receipts::Column::{EventId, LeaseUntil, ProjectId};
+        // Zero marks a queued event. An expired lease makes a failed enqueue immediately retryable.
+        event_receipts::Entity::update_many()
+            .col_expr(LeaseUntil, sea_orm::sea_query::Expr::value(if accepted { 0_i64 } else { 1_i64 }))
+            .filter(ProjectId.eq(project_id))
+            .filter(EventId.eq(event_id))
+            .filter(LeaseUntil.eq(claim.lease_until_ms))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(())
+    }
+
     async fn resolve_client(&self, client_id: &str) -> TrackdockResult<Option<ClientRecord>> {
         let row = clients::Entity::find()
             .filter(clients::Column::ClientId.eq(client_id))
@@ -2041,6 +2117,7 @@ impl MetadataStore for SeaOrmMetadataStore {
 
     async fn export_metadata_snapshot(&self) -> TrackdockResult<Value> {
         Ok(json!({
+            "event_receipts": event_receipts::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "analytics_groups": analytics_groups::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "system_state": system_state::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "organizations": organizations::Entity::find().all(&self.read_db).await.map_err(map_db)?,
@@ -2063,6 +2140,8 @@ impl MetadataStore for SeaOrmMetadataStore {
         };
         let groups: Vec<analytics_groups::Model> = serde_json::from_value(parse_vec("analytics_groups"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot analytics_groups: {e}")))?;
+        let receipts: Vec<event_receipts::Model> = serde_json::from_value(parse_vec("event_receipts"))
+            .map_err(|e| TrackdockError::InvalidInput(format!("snapshot event_receipts: {e}")))?;
         let sys: Vec<system_state::Model> = serde_json::from_value(parse_vec("system_state"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot system_state: {e}")))?;
         let orgs: Vec<organizations::Model> = serde_json::from_value(parse_vec("organizations"))
@@ -2138,6 +2217,14 @@ impl MetadataStore for SeaOrmMetadataStore {
                 .exec(&tx)
                 .await;
         }
+        for row in receipts {
+            use event_receipts::Column::{EventId, ProjectId};
+            event_receipts::Entity::insert(event_receipts::ActiveModel::from(row))
+                .on_conflict(OnConflict::columns([ProjectId, EventId]).do_nothing().to_owned())
+                .exec_without_returning(&tx)
+                .await
+                .map_err(map_db)?;
+        }
         for row in groups {
             use analytics_groups::Column::{GroupId, ProjectId};
             let am: analytics_groups::ActiveModel = row.into();
@@ -2210,6 +2297,24 @@ macro_rules! delegate_metadata_store {
     ($store:ty, $field:ident) => {
         #[async_trait::async_trait]
         impl trackdock_core::MetadataStore for $store {
+            async fn claim_event_id(
+                &self,
+                project_id: uuid::Uuid,
+                event_id: uuid::Uuid,
+                name_hash: &str,
+                created_at_ms: i64,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::EventClaim>> {
+                self.$field.claim_event_id(project_id, event_id, name_hash, created_at_ms).await
+            }
+            async fn finish_event_claim(
+                &self,
+                project_id: uuid::Uuid,
+                event_id: uuid::Uuid,
+                claim: trackdock_core::EventClaim,
+                accepted: bool,
+            ) -> trackdock_core::TrackdockResult<()> {
+                self.$field.finish_event_claim(project_id, event_id, claim, accepted).await
+            }
             async fn resolve_client(
                 &self,
                 client_id: &str,

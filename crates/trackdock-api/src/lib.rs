@@ -57,6 +57,7 @@ use crate::auth::{
 struct WebAssets;
 
 const TRACKER_SCRIPT_JS: &str = include_str!("../assets/td.js");
+const TRACKER_OPENPANEL_COMPAT_JS: &str = include_str!("../assets/op-compat.js");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -271,17 +272,20 @@ struct HealthResponse {
 }
 
 async fn serve_tracker_script(uri: Uri) -> impl IntoResponse {
-    let mut script = std::borrow::Cow::Borrowed(TRACKER_SCRIPT_JS);
-    if uri.path() == "/op1.js" {
+    let script = if uri.path() == "/op1.js" {
+        let fallback = format!("({TRACKER_OPENPANEL_COMPAT_JS})(function () {{ {TRACKER_SCRIPT_JS} }});");
         if let Some(op) = WebAssets::get("op1.js") {
             // Keep the data-attribute and window.td entry points for existing /op1.js installations.
-            script = std::borrow::Cow::Owned(format!(
-                "{}\nif (!window.openpanel && !window.__tdOpDeferred) {{ {} }}",
+            std::borrow::Cow::Owned(format!(
+                "{}\nif (!window.openpanel && !window.__tdOpDeferred) {{ {fallback} }}",
                 String::from_utf8_lossy(&op.data),
-                TRACKER_SCRIPT_JS
-            ));
+            ))
+        } else {
+            std::borrow::Cow::Owned(fallback)
         }
-    }
+    } else {
+        std::borrow::Cow::Borrowed(TRACKER_SCRIPT_JS)
+    };
     (
         StatusCode::OK,
         [
@@ -497,6 +501,13 @@ async fn ingest_track(
     let mut result = json!({ "accepted": accepted });
     for env in envelopes {
         let p = env.payload;
+        if p.event_id.as_ref().is_some_and(|id| {
+            id.trim().is_empty() || id.len() > 128 || !matches!(env.kind.as_str(), "track" | "revenue")
+        }) {
+            return Err(TrackdockError::InvalidInput(
+                "eventId must contain 1–128 bytes and is only supported for track and revenue".into(),
+            ).into());
+        }
         let source = match p
             .source
             .as_deref()
@@ -552,6 +563,7 @@ async fn ingest_track(
                         properties: props,
                         seen_at_ms: ts,
                     }),
+                    None,
                 ));
             }
             "increment" | "decrement" => {
@@ -568,6 +580,7 @@ async fn ingest_track(
                         delta,
                         updated_at_ms: ts,
                     }),
+                    None,
                 ));
             }
             "alias" => {
@@ -585,6 +598,7 @@ async fn ingest_track(
                         profile_id,
                         updated_at_ms: ts,
                     }),
+                    None,
                 ));
             }
             _ => {
@@ -715,8 +729,16 @@ async fn ingest_track(
                     EventSource::Server | EventSource::Webhook => Default::default(),
                     _ => network.clone().unwrap_or_default(),
                 };
+                let receipt = p.event_id.as_ref().map(|_| blake3::hash(name.as_bytes()).to_hex().to_string());
                 let event = EnrichedEvent {
-                    event_id: Uuid::now_v7(),
+                    event_id: p.event_id.as_deref().map_or_else(Uuid::now_v7, |id| {
+                        let hash = blake3::Hasher::new()
+                            .update(b"trackdock:event-id:")
+                            .update(client.project_id.as_bytes())
+                            .update(id.as_bytes())
+                            .finalize();
+                        Uuid::from_bytes(*hash.as_bytes().first_chunk::<16>().unwrap())
+                    }),
                     project_id: client.project_id,
                     name,
                     source,
@@ -749,20 +771,36 @@ async fn ingest_track(
                     return Err(TrackdockError::InvalidInput("single event exceeds 64KB limit".into()).into());
                 }
 
-                pending.push((device_shard_key, WorkerItem::Event(event)));
+                pending.push((device_shard_key, WorkerItem::Event(event), receipt));
             }
         }
     }
     // Validate the whole request before committing any prefix to the WAL.
-    for (key, item) in pending {
-        match item {
-            WorkerItem::Event(event) if is_openpanel && accepted == 1 => {
+    let mut duplicates = 0;
+    for (key, item, receipt) in pending {
+        match (item, receipt) {
+            (WorkerItem::Event(mut event), Some(name_hash)) => {
+                let event_id = event.event_id;
+                let Some(claim) = state.meta.claim_event_id(
+                    client.project_id, event_id, &name_hash, event.created_at_ms,
+                ).await? else {
+                    duplicates += 1;
+                    continue;
+                };
+                event.created_at_ms = claim.created_at_ms;
+                let queued = tokio::time::timeout(
+                    Duration::from_secs(5), ingest.submit(&key, WorkerItem::Event(event)),
+                ).await.unwrap_or_else(|_| Err(TrackdockError::Unavailable("ingest queue is busy".into())));
+                state.meta.finish_event_claim(client.project_id, event_id, claim, queued.is_ok()).await?;
+                queued?;
+            }
+            (WorkerItem::Event(event), _) if is_openpanel && accepted == 1 => {
                 let session = ingest.submit_with_session(&key, event).await?;
                 if !session.is_empty() {
                     result["sessionId"] = json!(session);
                 }
             }
-            item => {
+            (item, _) => {
                 ingest.submit(&key, item).await?;
                 if let Some(device) = result["deviceId"].as_str() {
                     result["sessionId"] = json!(
@@ -775,6 +813,10 @@ async fn ingest_track(
         }
     }
 
+    if duplicates > 0 {
+        result["accepted"] = json!(accepted - duplicates);
+        result["duplicates"] = json!(duplicates);
+    }
     Ok((StatusCode::ACCEPTED, Json(result)))
 }
 
@@ -1530,6 +1572,7 @@ impl IntoResponse for ApiError {
             TrackdockError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             TrackdockError::NotFound(_) => StatusCode::NOT_FOUND,
             TrackdockError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
+            TrackdockError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             TrackdockError::Storage(_) | TrackdockError::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }

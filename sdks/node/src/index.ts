@@ -8,6 +8,8 @@ export interface TrackdockNodeConfig {
 }
 
 export interface TrackOptions {
+  /** Stable business event identifier. Reuse it when retrying the same event. */
+  eventId?: string;
   profileId?: string;
   deviceId?: string;
   sessionId?: string;
@@ -120,6 +122,7 @@ export class TrackdockServerClient {
       type: 'track',
       payload: {
         name,
+        eventId: opts.eventId,
         source: 'server',
         profileId: opts.profileId,
         deviceId: opts.deviceId,
@@ -179,6 +182,7 @@ export class TrackdockServerClient {
       type: 'revenue',
       payload: {
         name: '$revenue',
+        eventId: opts.eventId,
         source: 'server',
         revenue: amount,
         currency: currency.toUpperCase(),

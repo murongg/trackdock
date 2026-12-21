@@ -204,8 +204,27 @@ pub trait EventStore: Send + Sync {
     fn engine_name(&self) -> &'static str;
 }
 
+pub struct EventClaim {
+    pub created_at_ms: i64,
+    pub lease_until_ms: i64,
+}
+
 #[async_trait]
 pub trait MetadataStore: Send + Sync {
+    async fn claim_event_id(
+        &self,
+        project_id: Uuid,
+        event_id: Uuid,
+        name_hash: &str,
+        created_at_ms: i64,
+    ) -> TrackdockResult<Option<EventClaim>>;
+    async fn finish_event_claim(
+        &self,
+        project_id: Uuid,
+        event_id: Uuid,
+        claim: EventClaim,
+        accepted: bool,
+    ) -> TrackdockResult<()>;
     async fn resolve_client(&self, client_id: &str) -> TrackdockResult<Option<ClientRecord>>;
     async fn get_project(&self, project_id: Uuid) -> TrackdockResult<Option<ProjectRecord>>;
     async fn list_projects(&self) -> TrackdockResult<Vec<ProjectRecord>>;

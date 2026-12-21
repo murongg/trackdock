@@ -67,6 +67,21 @@ test('batches track, revenue, aiGeneration and sends crawler hits with client he
   }
 });
 
+test('sends stable event IDs for tracking and revenue', async () => {
+  let batch;
+  const client = createTrackdockServer({
+    clientId: 'td_pub_synth', flushIntervalMs: 0,
+    fetchImpl: async (_, init) => {
+      batch = JSON.parse(init.body);
+      return Response.json({ accepted: 2 });
+    },
+  });
+  client.track('synth_signup', { eventId: 'synth_signup_1' });
+  client.revenue(12, 'USD', { eventId: 'synth_purchase_1' });
+  await client.flush();
+  assert.deepEqual(batch.map(({ payload }) => payload.eventId), ['synth_signup_1', 'synth_purchase_1']);
+});
+
 test('crawler IP is per hit and invalid or missing addresses are omitted', async () => {
   let batch;
   const client = createTrackdockServer({

@@ -1,5 +1,10 @@
 export type EventProperties = Record<string, unknown>;
 
+export interface EventOptions {
+  /** Stable business event identifier. Reuse it when retrying the same event. */
+  eventId?: string;
+}
+
 export interface TrackEnvelope {
   clientId: string;
   type: 'track' | 'identify' | 'increment' | 'decrement' | 'alias' | 'revenue';
@@ -17,6 +22,10 @@ export interface TrackdockOptions {
   trackOutgoingLinks?: boolean;
   /** Automatically track clicks on elements with `data-track="event_name"`. */
   trackAttributes?: boolean;
+  /** Exclude exact paths and subtrees such as `/admin/*`. */
+  excludePaths?: readonly string[];
+  /** Additional URL query parameters to remove, matched case-insensitively. */
+  redactParams?: readonly string[];
   /** Keep anonymous tracking cookieless by default (server daily BLAKE3 salt). */
   cookieless?: boolean;
   /** Disable all event transmission (useful in local dev / user opt-out). */
@@ -53,10 +62,11 @@ export interface AiGenerationInput {
 
 const DEVICE_STORAGE_KEY = 'td_device_id';
 
-export class TrackdockClient {
+export class TrackdockClient<Events extends Record<keyof Events, object> = Record<string, EventProperties>> {
   private readonly clientId: string;
   private readonly endpoint: string;
   private readonly options: TrackdockOptions;
+  private readonly redactedParams: Set<string>;
   private profileId?: string;
   private deviceId?: string;
   private globalProperties: EventProperties = {};
@@ -67,6 +77,7 @@ export class TrackdockClient {
 
   constructor(options: TrackdockOptions) {
     this.options = options;
+    this.redactedParams = new Set(['token', 'key', 'email', ...(options.redactParams ?? []).map((name) => name.toLowerCase())]);
     this.clientId = options.clientId;
     this.endpoint = (options.apiUrl ?? '/track').replace(/\/$/, '');
     if (options.globalProperties) {
@@ -86,16 +97,15 @@ export class TrackdockClient {
       if ((options.maxBatchSize ?? 1) > 1) {
         const interval = Math.max(250, options.flushIntervalMs ?? 1500);
         this.flushTimer = setInterval(() => this.flush(), interval);
-        const onHide = () => {
-          if (typeof document === 'undefined' || document.visibilityState === 'hidden') {
-            this.flush();
-          }
+        const onPageHide = () => this.flush();
+        const onVisibilityChange = () => {
+          if (document.visibilityState === 'hidden') this.flush();
         };
-        document.addEventListener('visibilitychange', onHide);
-        window.addEventListener('pagehide', onHide);
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        window.addEventListener('pagehide', onPageHide);
         this.cleanups.push(() => {
-          document.removeEventListener('visibilitychange', onHide);
-          window.removeEventListener('pagehide', onHide);
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+          window.removeEventListener('pagehide', onPageHide);
         });
       }
     }
@@ -110,13 +120,23 @@ export class TrackdockClient {
     this.globalProperties = {};
   }
 
-  track(name: string, properties: EventProperties = {}): void {
+  track<Name extends keyof Events & string>(
+    name: Name,
+    ...args: {} extends Events[Name]
+      ? [properties?: Events[Name], options?: EventOptions]
+      : [properties: Events[Name], options?: EventOptions]
+  ): void {
+    this.trackEvent(name, args[0], args[1]);
+  }
+
+  private trackEvent(name: string, properties: object = {}, options: EventOptions = {}): void {
     const utm = this.readUtmParams();
     this.enqueue({
       clientId: this.clientId,
       type: 'track',
       payload: {
         name,
+        eventId: options.eventId,
         deviceId: this.deviceId,
         profileId: this.profileId,
         path: typeof window !== 'undefined' ? window.location.pathname : '',
@@ -224,13 +244,14 @@ export class TrackdockClient {
     });
   }
 
-  revenue(amount: number, currency = 'USD', properties: EventProperties = {}): void {
+  revenue(amount: number, currency = 'USD', properties: EventProperties = {}, options: EventOptions = {}): void {
     const utm = this.readUtmParams();
     this.enqueue({
       clientId: this.clientId,
       type: 'revenue',
       payload: {
         name: '$revenue',
+        eventId: options.eventId,
         deviceId: this.deviceId,
         profileId: this.profileId,
         path: typeof window !== 'undefined' ? window.location.pathname : '',
@@ -250,7 +271,7 @@ export class TrackdockClient {
   }
 
   trackAiGeneration(input: AiGenerationInput): void {
-    this.track('$ai_generation', {
+    this.trackEvent('$ai_generation', {
       model: input.model,
       provider: input.provider ?? 'custom',
       input_tokens: input.inputTokens ?? 0,
@@ -283,6 +304,13 @@ export class TrackdockClient {
 
   private enqueue(envelope: TrackEnvelope): void {
     if (this.options.disabled) return;
+    const { payload } = envelope;
+    if (typeof window !== 'undefined' && this.excludesPath(window.location.pathname)) return;
+    if (typeof payload.path === 'string') {
+      if (this.excludesPath(payload.path)) return;
+      payload.path = this.redactUrl(payload.path);
+    }
+    if (typeof payload.referrer === 'string') payload.referrer = this.redactUrl(payload.referrer);
     if (this.options.filter && !this.options.filter(envelope)) {
       return;
     }
@@ -295,6 +323,27 @@ export class TrackdockClient {
     if (this.queue.length >= maxBatch) {
       this.flush();
     }
+  }
+
+  private excludesPath(value: string): boolean {
+    const path = value.split(/[?#]/, 1)[0];
+    return this.options.excludePaths?.some((pattern) => {
+      if (!pattern.endsWith('/*')) return path === pattern;
+      const root = pattern.slice(0, -2);
+      return path === root || path.startsWith(`${root}/`);
+    }) ?? false;
+  }
+
+  private redactUrl(value: string): string {
+    const queryStart = value.indexOf('?');
+    const hashStart = value.indexOf('#');
+    if (queryStart === -1 || (hashStart !== -1 && hashStart < queryStart)) return value;
+    const params = new URLSearchParams(value.slice(queryStart + 1, hashStart === -1 ? undefined : hashStart));
+    const names = [...params.keys()].filter((name) => this.redactedParams.has(name.toLowerCase()));
+    if (!names.length) return value;
+    for (const name of names) params.delete(name);
+    const query = params.toString();
+    return value.slice(0, queryStart) + (query ? `?${query}` : '') + (hashStart === -1 ? '' : value.slice(hashStart));
   }
 
   private transmit(body: TrackEnvelope | TrackEnvelope[]): void {
@@ -328,12 +377,13 @@ export class TrackdockClient {
     if (typeof window === 'undefined') return {};
     try {
       const params = new URLSearchParams(window.location.search);
+      const read = (name: string) => this.redactedParams.has(name) ? undefined : params.get(name) ?? undefined;
       return {
-        utmSource: params.get('utm_source') ?? undefined,
-        utmMedium: params.get('utm_medium') ?? undefined,
-        utmCampaign: params.get('utm_campaign') ?? undefined,
-        utmTerm: params.get('utm_term') ?? undefined,
-        utmContent: params.get('utm_content') ?? undefined,
+        utmSource: read('utm_source'),
+        utmMedium: read('utm_medium'),
+        utmCampaign: read('utm_campaign'),
+        utmTerm: read('utm_term'),
+        utmContent: read('utm_content'),
       };
     } catch {
       return {};
@@ -399,7 +449,7 @@ export class TrackdockClient {
                 props[key] = attr.value;
               }
             }
-            this.track(eventName, props);
+            this.trackEvent(eventName, props);
           }
         }
       }
@@ -410,7 +460,7 @@ export class TrackdockClient {
           try {
             const url = new URL(anchor.href, window.location.href);
             if (url.origin !== window.location.origin && /^https?:/.test(url.protocol)) {
-              this.track('link_out', { href: url.href, host: url.hostname });
+              this.trackEvent('link_out', { href: this.redactUrl(url.href), host: url.hostname });
             }
           } catch {
             // ignore malformed href
@@ -424,6 +474,8 @@ export class TrackdockClient {
   }
 }
 
-export function createTrackdock(options: TrackdockOptions): TrackdockClient {
-  return new TrackdockClient(options);
+export function createTrackdock<Events extends Record<keyof Events, object> = Record<string, EventProperties>>(
+  options: TrackdockOptions,
+): TrackdockClient<Events> {
+  return new TrackdockClient<Events>(options);
 }

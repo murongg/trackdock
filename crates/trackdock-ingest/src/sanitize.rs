@@ -104,6 +104,7 @@ pub struct IncomingEventEnvelope {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IncomingPayload {
+    pub event_id: Option<String>,
     pub name: Option<String>,
     pub source: Option<String>,
     pub profile_id: Option<String>,

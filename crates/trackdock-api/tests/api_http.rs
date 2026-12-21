@@ -108,6 +108,37 @@ async fn send_json(
 }
 
 #[tokio::test]
+async fn reports_duplicate_event_ids_without_counting_retries() {
+    let (app, cid, _) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let events = json!([
+        {"type":"revenue","payload":{"eventId":"synth_purchase_1","timestamp":now - 2_000,"revenue":12,"currency":"USD"}},
+        {"type":"revenue","payload":{"eventId":"synth_purchase_1","timestamp":now - 1_000,"revenue":24,"currency":"USD"}},
+        {"type":"track","payload":{"eventId":"synth_signup_1","timestamp":now,"name":"synth_signup"}}
+    ]);
+    let (status, reply) = send_json(&app, Method::POST, "/track", &cid, "application/json", Some(events)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(reply, json!({"accepted":2,"duplicates":1}));
+    let mut count = 0;
+    for _ in 0..20 {
+        let (status, page) = send_json(&app, Method::POST, "/v1/query/events", &cid, "application/json", Some(json!({
+            "range":{"start_ms":now-10_000,"end_ms":now+10_000}, "limit":10
+        }))).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let rows = page["events"].as_array().unwrap();
+        count = rows.len();
+        if count >= 2 {
+            let purchase = rows.iter().find(|row| row["name"] == "$revenue").unwrap();
+            assert_eq!(purchase["revenue"], 12.0);
+            assert_eq!(purchase["created_at_ms"], now - 2_000);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
 async fn end_to_end_ingest_sessions_queries_export_and_gdpr() {
     let (app, cid, _pid) = setup_app().await;
     let now_ms = chrono::Utc::now().timestamp_millis();

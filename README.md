@@ -167,6 +167,31 @@ Import `createTrackdock`, `useTrackdock` and the provider or plugin from the ada
 
 In Next.js, render the script built with `buildTrackdockScriptProps` once in your layout. Call the helpers from client event handlers. Calls queue until `/td.js` loads and do nothing during server rendering. With automatic screen tracking enabled, reserve manual screen views for navigation the script cannot observe.
 
+For automatic browser events from React, mount `Trackdock` from `@trackdock/react` once in the application layout.
+
+```tsx
+<Trackdock
+  clientId="td_pub_demo"
+  apiUrl="https://analytics.example.test/track"
+  excludePaths={['/admin/*', '/signin']}
+  redactParams={['invite']}
+  trackScreenViews
+  trackOutgoingLinks
+  trackAttributes
+/>
+```
+
+`excludePaths` matches exact paths or a subtree ending in `/*`, including its root. The Web and Next.js SDKs remove `token`, `key`, `email`, and any additional `redactParams` from tracked URL query strings. For event attributes, continue to pass only the data you intend to collect.
+
+For manually tracked events, reuse the same `eventId` when retrying a business action. It is scoped to a project and may be up to 128 bytes. Use the last options argument with the Web and Next.js helpers or set `eventId` on the existing Node options object. The Trackdock ingest API reports duplicate submissions in `duplicates`.
+
+```ts
+const td = createTrackdock<{ signup: { plan: 'free' | 'paid' } }>({ clientId: 'td_pub_demo' });
+td.track('signup', { plan: 'free' }, { eventId: 'synth_signup_001' });
+```
+
+In Next.js, augment the `TrackdockEvents` interface from `@trackdock/nextjs` to type calls to `trackEvent`.
+
 On React Native and desktop, call `td.appLaunch()` once per launch. Desktop `alias(profileId)` defaults to the installation ID. Use distinct profile and device IDs. Desktop `clear()` resets the active profile and global properties while keeping the installation ID and queued events. Use `clearIdentity()` to retain global properties.
 
 Pass measured usage once per generation. Avoid including prompts or responses in custom properties.

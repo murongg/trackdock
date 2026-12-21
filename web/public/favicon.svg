@@ -1,15 +1,15 @@
 <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
   <style>
-    .td-bg { fill: #09090b; }
-    .td-fg { stroke: #f4f4f5; }
-    .td-dot { fill: #f4f4f5; }
+    .td-bg { fill: #ffffff; stroke: rgba(9, 9, 11, 0.16); }
+    .td-fg { stroke: #09090b; }
+    .td-dot { fill: #09090b; }
     @media (prefers-color-scheme: dark) {
-      .td-bg { fill: #f4f4f5; }
-      .td-fg { stroke: #09090b; }
-      .td-dot { fill: #09090b; }
+      .td-bg { fill: #09090b; stroke: rgba(255, 255, 255, 0.18); }
+      .td-fg { stroke: #f4f4f5; }
+      .td-dot { fill: #f4f4f5; }
     }
   </style>
-  <rect width="64" height="64" rx="16" class="td-bg"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="15" class="td-bg" stroke-width="2.5"/>
   <path d="M49.5 29.2A17.7 17.7 0 1 1 34.8 14.5" class="td-fg" stroke-width="4.2" stroke-linecap="round"/>
   <path d="M41.8 33.4A10 10 0 1 1 30.6 22.2" stroke="#71717a" stroke-width="3.8" stroke-linecap="round"/>
   <path d="M32 32L44.2 19.8" stroke="#10b981" stroke-width="4.2" stroke-linecap="round"/>

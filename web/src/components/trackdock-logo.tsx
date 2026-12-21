@@ -6,9 +6,8 @@ interface TrackdockLogoProps {
 
 /**
  * Trackdock Precision Sweep brand mark.
- * Uses theme-inverted surface tokens (`fill-foreground` chassis with `background` rings)
- * and Trackdock's signature emerald live telemetry sweep (`#10b981`) so it renders
- * crisply across dark/light themes from 16px favicon to hero scale.
+ * Matches the active surface theme directly (dark obsidian chassis with white rings in dark mode,
+ * crisp white chassis with obsidian rings in light mode) accented by emerald `#10b981`.
  */
 export function TrackdockLogo({ className }: TrackdockLogoProps) {
   return (
@@ -19,10 +18,18 @@ export function TrackdockLogo({ className }: TrackdockLogoProps) {
       className={cn('size-7 shrink-0', className)}
       aria-hidden="true"
     >
-      <rect width="64" height="64" rx="16" className="fill-foreground" />
+      <rect
+        x="1.5"
+        y="1.5"
+        width="61"
+        height="61"
+        rx="15"
+        className="fill-card stroke-border-strong"
+        strokeWidth="2.5"
+      />
       <path
         d="M49.5 29.2A17.7 17.7 0 1 1 34.8 14.5"
-        className="stroke-background"
+        className="stroke-foreground"
         strokeWidth="4.2"
         strokeLinecap="round"
       />
@@ -39,8 +46,8 @@ export function TrackdockLogo({ className }: TrackdockLogoProps) {
         strokeLinecap="round"
       />
       <circle cx="46.2" cy="17.8" r="4.2" fill="#10b981" />
-      <circle cx="32" cy="32" r="4.4" className="fill-background" />
-      <circle cx="20.5" cy="20.5" r="2.6" className="fill-background" />
+      <circle cx="32" cy="32" r="4.4" className="fill-foreground" />
+      <circle cx="20.5" cy="20.5" r="2.6" className="fill-foreground" />
     </svg>
   );
 }

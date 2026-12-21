@@ -1,16 +1,16 @@
 "use client";
-// beui.dev/components/motion/theme-toggle
+// beui.dev/components/motion/theme-toggle — upgraded to 3-mode (system / light / dark)
 
-import { Moon, Sun } from "lucide-react";
+import { Monitor, Moon, Sun } from "lucide-react";
 import { useReducedMotion } from "motion/react";
 import { useTheme } from "next-themes";
 import { type ComponentPropsWithoutRef, useEffect, useState } from "react";
-import { ActionSwapIcon } from "@/components/motion/action-swap";
 import { EASE_OUT_CSS } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export type ThemeVariant = "rectangle" | "circle" | "circle-blur" | "blinds";
+export type ThemeMode = "system" | "light" | "dark";
 
 export type RectStart =
   | "top-left"
@@ -22,19 +22,21 @@ export type RectStart =
 
 /** English defaults. Override per instance with `labels`, or app-wide with `LocaleProvider`. */
 export const themeToggleMessages = {
-  switchToLight: "Switch to light mode",
-  switchToDark: "Switch to dark mode",
+  groupLabel: "Theme mode",
+  system: "System theme",
+  light: "Light mode",
+  dark: "Dark mode",
 };
 
 export type ThemeToggleMessages = typeof themeToggleMessages;
 
 export interface ThemeToggleProps
-  extends Omit<ComponentPropsWithoutRef<"button">, "children" | "onClick"> {
+  extends Omit<ComponentPropsWithoutRef<"div">, "children"> {
   /** Animation variant. Default: "rectangle". */
   variant?: ThemeVariant;
   /** Origin direction for the reveal. Default: "bottom-up". */
   start?: RectStart;
-  /** Classes merged onto the sun and moon icons. */
+  /** Classes merged onto each icon. */
   iconClassName?: string;
   /** Override any built-in string. */
   labels?: Partial<ThemeToggleMessages>;
@@ -42,10 +44,6 @@ export interface ThemeToggleProps
 
 const VT_STYLE_ID = "beui-theme-toggle-vt";
 
-// View transitions animate in CSS, not motion springs, so easing here is
-// either EASE_OUT_CSS or a keyword. The circle variants keep the Material
-// standard curve because their reveal expands symmetrically rather than
-// decelerating. Durations differ per variant to match native OS mode switches.
 const CIRCLE_EASE_CSS = "cubic-bezier(0.4, 0, 0.2, 1)";
 const VT_CSS = `
 html[data-beui-vt="rect"]::view-transition-old(root) {
@@ -73,16 +71,6 @@ html[data-beui-vt="blinds"]::view-transition-old(root) {
   animation: none;
   mix-blend-mode: normal;
 }
-/* Slats: a masked band widens inside every 72px tile, so the new theme opens
-   across the page like a shutter. The band edge has to be a registered custom
-   property - mask-image itself is not animatable, but it re-resolves every
-   frame the property ticks. mask-size fixes the tile at 72px rather than
-   letting a repeating gradient's last stop define it, which is what keeps the
-   20px soft edge from dragging the tile wider than the slat and leaving a
-   feathered gap that never closes; it also means both ends land clean, fully
-   transparent at -20px and fully opaque at 72px. Falling back to no mask
-   (unregistered property, so the var is invalid) reveals the page in one
-   step. */
 @property --beui-vt-slat {
   syntax: "<length>";
   inherits: false;
@@ -118,35 +106,34 @@ html[data-beui-vt="blinds"]::view-transition-new(root) {
 `;
 
 const RECT_FROM: Record<RectStart, string> = {
-  "top-left":    "inset(0 100% 100% 0)",
-  "top-right":   "inset(0 0 100% 100%)",
+  "top-left": "inset(0 100% 100% 0)",
+  "top-right": "inset(0 0 100% 100%)",
   "bottom-left": "inset(100% 100% 0 0)",
-  "bottom-right":"inset(100% 0 0 100%)",
-  center:        "inset(50% 50% 50% 50%)",
-  "bottom-up":   "inset(100% 0 0 0)",
+  "bottom-right": "inset(100% 0 0 100%)",
+  center: "inset(50% 50% 50% 50%)",
+  "bottom-up": "inset(100% 0 0 0)",
 };
 
 const CIRCLE_ORIGIN: Record<RectStart, string> = {
-  "top-left":    "0% 0%",
-  "top-right":   "100% 0%",
+  "top-left": "0% 0%",
+  "top-right": "100% 0%",
   "bottom-left": "0% 100%",
-  "bottom-right":"100% 100%",
-  center:        "50% 50%",
-  "bottom-up":   "50% 100%",
+  "bottom-right": "100% 100%",
+  center: "50% 50%",
+  "bottom-up": "50% 100%",
 };
 
 export function useThemeToggle({
   variant = "rectangle",
   start = "bottom-up",
 }: {
-  /** Shape of the view transition reveal. Default: "rectangle" */
   variant?: ThemeVariant;
-  /** Where the reveal starts. Ignored by "blinds". Default: "bottom-up" */
   start?: RectStart;
 } = {}) {
-  const { setTheme, resolvedTheme } = useTheme();
+  const { theme, setTheme, resolvedTheme, systemTheme } = useTheme();
   const reduce = useReducedMotion() ?? false;
   const [mounted, setMounted] = useState(false);
+
   useEffect(() => setMounted(true), []);
   useEffect(() => {
     if (document.getElementById(VT_STYLE_ID)) return;
@@ -155,23 +142,29 @@ export function useThemeToggle({
     el.textContent = VT_CSS;
     document.head.appendChild(el);
   }, []);
+
+  const currentMode: ThemeMode =
+    mounted && (theme === "light" || theme === "dark" || theme === "system")
+      ? theme
+      : "system";
   const isDark = mounted && resolvedTheme === "dark";
 
-  const toggle = () => {
-    const next = isDark ? "light" : "dark";
+  const selectMode = (next: ThemeMode) => {
+    if (next === currentMode) return;
 
-    if (reduce || !("startViewTransition" in document)) {
+    const nextResolved = next === "system" ? systemTheme : next;
+    const visualChange = nextResolved !== resolvedTheme;
+
+    if (!visualChange || reduce || !("startViewTransition" in document)) {
       setTheme(next);
       return;
     }
 
     const root = document.documentElement;
-
     if (variant === "rectangle") {
       root.style.setProperty("--beui-vt-from", RECT_FROM[start]);
       root.dataset.beuiVt = "rect";
     } else if (variant === "blinds") {
-      // Slats sweep the whole viewport; there is no origin point to set.
       root.dataset.beuiVt = "blinds";
     } else {
       root.style.setProperty("--beui-vt-origin", CIRCLE_ORIGIN[start]);
@@ -189,8 +182,25 @@ export function useThemeToggle({
     });
   };
 
-  return { isDark, mounted, toggle };
+  const toggle = () => {
+    const order: ThemeMode[] = ["system", "light", "dark"];
+    const next = order[(order.indexOf(currentMode) + 1) % order.length];
+    selectMode(next);
+  };
+
+  return { currentMode, isDark, mounted, selectMode, toggle };
 }
+
+const MODE_OPTIONS: Array<{
+  mode: ThemeMode;
+  icon: typeof Monitor;
+  key: keyof ThemeToggleMessages;
+  zhLabel: string;
+}> = [
+  { mode: "system", icon: Monitor, key: "system", zhLabel: "跟随系统" },
+  { mode: "light", icon: Sun, key: "light", zhLabel: "白天模式" },
+  { mode: "dark", icon: Moon, key: "dark", zhLabel: "夜晚模式" },
+];
 
 export function ThemeToggle({
   variant = "rectangle",
@@ -201,35 +211,44 @@ export function ThemeToggle({
   ...rest
 }: ThemeToggleProps) {
   const t = useMessages("themeToggle", themeToggleMessages, labels);
-  const { isDark, mounted, toggle } = useThemeToggle({ variant, start });
+  const { currentMode, mounted, selectMode } = useThemeToggle({ variant, start });
   const resolvedIconClass = cn("size-3.5", iconClassName);
+  const isZh = mounted && document.documentElement.lang.toLowerCase().startsWith("zh");
 
   return (
-    <button
-      type="button"
-      aria-label={t(mounted && isDark ? "switchToLight" : "switchToDark")}
-      onClick={toggle}
+    <div
+      role="radiogroup"
+      aria-label={isZh ? "主题模式" : t("groupLabel")}
       className={cn(
-        "inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground",
+        "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-muted/50 p-0.5",
         className,
       )}
       {...rest}
     >
-      {mounted ? (
-        <ActionSwapIcon
-          value={isDark ? "dark" : "light"}
-          animation="blur"
-          className={resolvedIconClass}
-        >
-          {isDark ? (
-            <Sun className={resolvedIconClass} />
-          ) : (
-            <Moon className={resolvedIconClass} />
-          )}
-        </ActionSwapIcon>
-      ) : (
-        <span className={resolvedIconClass} aria-hidden="true" />
-      )}
-    </button>
+      {MODE_OPTIONS.map(({ mode, icon: Icon, key, zhLabel }) => {
+        const active = mounted && currentMode === mode;
+        const label = isZh ? zhLabel : t(key);
+        return (
+          <button
+            key={mode}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            aria-label={label}
+            title={label}
+            data-theme-mode={mode}
+            onClick={() => selectMode(mode)}
+            className={cn(
+              "inline-flex size-6 cursor-pointer items-center justify-center rounded-full transition-colors",
+              active
+                ? "bg-card text-foreground shadow-xs ring-1 ring-border/70"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Icon className={resolvedIconClass} />
+          </button>
+        );
+      })}
+    </div>
   );
 }

@@ -168,7 +168,7 @@ export function PublicSharePage({ token }: { token: string }) {
             <LanguageSwitcher compact align="end" />
             <ThemeToggle
               variant="circle-blur"
-              className="size-8 border border-border/80 bg-card hover:bg-muted/60"
+              className="border-border/80 bg-card/80"
             />
           </div>
         </div>

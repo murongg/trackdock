@@ -8,7 +8,7 @@ import './styles.css';
 void preloadInitialLocale().finally(() => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+      <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
         <AppI18nProvider>
           <App />
         </AppI18nProvider>

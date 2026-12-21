@@ -420,7 +420,7 @@ export function AuthPage({
           </div>
 
           <div className="flex items-center gap-2">
-            <ThemeToggle className="size-8 border border-border/80 bg-card hover:bg-muted/60" />
+            <ThemeToggle variant="circle-blur" className="border-border/80 bg-card/80" />
             <LanguageSwitcher compact={false} align="end" />
           </div>
         </div>

@@ -20,15 +20,18 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use trackdock_core::{OAuthProviderConfig, OidcProviderConfig, TrackdockConfig, TrackdockError};
+use trackdock_core::{
+    LinkOAuthResult, OAuthProviderConfig, OidcProviderConfig, TrackdockConfig, TrackdockError,
+};
 use uuid::Uuid;
 
-use crate::auth::{issue_session_token, signing_secret};
+use crate::auth::{issue_session_token, require_active_user, signing_secret};
 use crate::{ApiError, AppState};
 
 const STATE_COOKIE_NAME: &str = "td_oauth_state";
 const STATE_TTL: Duration = Duration::from_secs(600);
 const EXCHANGE_CODE_TTL: Duration = Duration::from_secs(60);
+const LINK_TICKET_TTL: Duration = Duration::from_secs(60);
 const OIDC_DISCOVERY_TTL: Duration = Duration::from_secs(600);
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -72,6 +75,12 @@ pub fn public_providers(config: &TrackdockConfig) -> Vec<PublicOAuthProvider> {
 #[derive(Deserialize, Default)]
 pub struct OAuthStartQuery {
     pub invite_token: Option<String>,
+    pub link_ticket: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct OAuthStartLinkRequest {
+    pub return_to: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -87,11 +96,23 @@ pub struct OAuthExchangeRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+struct PendingLinkTicket {
+    user_id: Uuid,
+    provider: String,
+    return_to: String,
+    expires_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize)]
 struct PendingOAuthState {
     provider: String,
     code_verifier: String,
     redirect_uri: String,
     invite_token: Option<String>,
+    #[serde(default)]
+    link_user_id: Option<Uuid>,
+    #[serde(default)]
+    return_to: Option<String>,
     expires_at_ms: i64,
 }
 
@@ -121,8 +142,37 @@ struct ResolvedEndpoints {
 }
 
 struct VerifiedIdentity {
+    provider_user_id: String,
     email: String,
     name: String,
+    username: Option<String>,
+}
+
+fn sanitize_return_to(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(path)
+            if path.starts_with('/')
+                && !path.starts_with("//")
+                && !path.contains('\r')
+                && !path.contains('\n')
+                && !path.contains('#') =>
+        {
+            path.to_string()
+        }
+        _ => "/account".to_string(),
+    }
+}
+
+fn extract_provider_subject(info: &Value, keys: &[&str], fallback_email: &str) -> String {
+    for key in keys {
+        match info.get(*key) {
+            Some(Value::String(s)) if !s.trim().is_empty() => return s.trim().to_string(),
+            Some(Value::Number(n)) => return n.to_string(),
+            _ => {}
+        }
+    }
+    // Fallback keeps compatibility with minimal IdPs/mocks that omit `sub`/`id`.
+    format!("email:{fallback_email}")
 }
 
 fn random_hex_256() -> String {
@@ -386,6 +436,66 @@ fn redirect_login_error(error_code: &str, secure: bool) -> Response {
     redirect_with_cookie(&loc, clear_state_cookie(secure))
 }
 
+fn redirect_link_error(return_to: &str, error_code: &str, secure: bool) -> Response {
+    let loc = format!("{return_to}#oauth_link_error={error_code}");
+    redirect_with_cookie(&loc, clear_state_cookie(secure))
+}
+
+/// Authenticated entrypoint for binding an OAuth provider to the signed-in user.
+/// Mints a short-lived one-time ticket so browser redirects never carry Bearer tokens in URLs.
+pub async fn start_link(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+    body: Option<Json<OAuthStartLinkRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let user = require_active_user(&state, &headers).await?;
+    let _ = resolve_provider(&state, &provider, &headers).await?;
+    let return_to = sanitize_return_to(body.as_ref().and_then(|b| b.return_to.as_deref()));
+
+    let ticket = random_hex_256();
+    let payload = PendingLinkTicket {
+        user_id: user.id,
+        provider: provider.clone(),
+        return_to,
+        expires_at_ms: Utc::now().timestamp_millis() + LINK_TICKET_TTL.as_millis() as i64,
+    };
+    let ticket_key = format!("oauth:link_ticket:{ticket}");
+    let bytes = serde_json::to_vec(&payload)
+        .map_err(|e| TrackdockError::Internal(format!("serialize oauth link ticket: {e}")))?;
+    state
+        .cache
+        .set_bytes(&ticket_key, bytes, LINK_TICKET_TTL)
+        .await?;
+
+    Ok(Json(json!({
+        "url": format!("/v1/auth/oauth/{provider}/start?link_ticket={ticket}")
+    })))
+}
+
+/// Atomically unlinks an OAuth provider from the signed-in user (enforcing lockout protection).
+pub async fn unlink(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(provider): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let user = require_active_user(&state, &headers).await?;
+    let removed = state
+        .meta
+        .unlink_user_oauth_account(user.id, &provider)
+        .await?;
+    if !removed {
+        return Err(
+            TrackdockError::NotFound("OAuth provider is not linked to this account".into()).into(),
+        );
+    }
+    let oauth_accounts = state.meta.list_user_oauth_accounts(user.id).await?;
+    Ok(Json(json!({
+        "ok": true,
+        "oauth_accounts": oauth_accounts,
+    })))
+}
+
 pub async fn start(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -400,11 +510,40 @@ pub async fn start(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let (link_user_id, return_to) = if let Some(raw_ticket) = query
+        .link_ticket
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if raw_ticket.len() > 128 {
+            return Err(TrackdockError::Unauthorized("invalid or expired link ticket".into()).into());
+        }
+        let ticket_key = format!("oauth:link_ticket:{raw_ticket}");
+        let ticket_bytes = state
+            .cache
+            .get_bytes(&ticket_key)
+            .await?
+            .ok_or_else(|| TrackdockError::Unauthorized("invalid or expired link ticket".into()))?;
+        // Consume immediately so a link ticket is strictly single-use.
+        let _ = state.cache.invalidate_prefix(&ticket_key).await;
+        let ticket: PendingLinkTicket = serde_json::from_slice(&ticket_bytes)
+            .map_err(|_| TrackdockError::Unauthorized("invalid or expired link ticket".into()))?;
+        if ticket.provider != provider || Utc::now().timestamp_millis() > ticket.expires_at_ms {
+            return Err(TrackdockError::Unauthorized("invalid or expired link ticket".into()).into());
+        }
+        (Some(ticket.user_id), Some(ticket.return_to))
+    } else {
+        (None, None)
+    };
+
     let pending = PendingOAuthState {
         provider: provider.clone(),
         code_verifier,
         redirect_uri: resolved.redirect_uri.clone(),
         invite_token,
+        link_user_id,
+        return_to,
         expires_at_ms: Utc::now().timestamp_millis() + STATE_TTL.as_millis() as i64,
     };
     let state_key = format!("oauth:state:{oauth_state}");
@@ -517,7 +656,19 @@ async fn fetch_verified_identity(
                 return Err("email_unverified");
             }
             let name = display_name_from(&info, &email);
-            Ok(VerifiedIdentity { email, name })
+            let provider_user_id = extract_provider_subject(&info, &["sub", "id"], &email);
+            let username = info
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            Ok(VerifiedIdentity {
+                provider_user_id,
+                email,
+                name,
+                username,
+            })
         }
         "github" => {
             // GitHub's `/user` endpoint does not guarantee email verification (and omits private
@@ -550,7 +701,19 @@ async fn fetch_verified_identity(
             };
             let email = pick(true).or_else(|| pick(false)).ok_or("email_unverified")?;
             let name = display_name_from(&info, &email);
-            Ok(VerifiedIdentity { email, name })
+            let provider_user_id = extract_provider_subject(&info, &["id", "node_id"], &email);
+            let username = info
+                .get("login")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            Ok(VerifiedIdentity {
+                provider_user_id,
+                email,
+                name,
+                username,
+            })
         }
         "oidc" => {
             let trust_unverified = state
@@ -573,7 +736,20 @@ async fn fetch_verified_identity(
                 None => return Err("email_unverified"),
             }
             let name = display_name_from(&info, &email);
-            Ok(VerifiedIdentity { email, name })
+            let provider_user_id = extract_provider_subject(&info, &["sub", "id"], &email);
+            let username = info
+                .get("preferred_username")
+                .or_else(|| info.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            Ok(VerifiedIdentity {
+                provider_user_id,
+                email,
+                name,
+                username,
+            })
         }
         _ => Err("unsupported_provider"),
     }
@@ -581,6 +757,7 @@ async fn fetch_verified_identity(
 
 async fn resolve_or_provision_user(
     state: &AppState,
+    provider: &str,
     identity: &VerifiedIdentity,
     invite_token: Option<&str>,
 ) -> Result<(Uuid, Option<Uuid>), &'static str> {
@@ -603,14 +780,60 @@ async fn resolve_or_provision_user(
         if Utc::now().timestamp_millis() > inv.expires_at_ms {
             return Err("invite_expired");
         }
-        if !inv.email.eq_ignore_ascii_case(&identity.email) {
-            return Err("invite_email_mismatch");
-        }
         Some(inv)
     } else {
         None
     };
 
+    // 1. Linked-identity lookup takes precedence over email matching so users who bind
+    //    GitHub/Google/OIDC with different email addresses always sign into their bound account.
+    if let Some(linked_user) = state
+        .meta
+        .find_user_by_oauth_identity(provider, &identity.provider_user_id)
+        .await
+        .map_err(|_| "internal_error")?
+    {
+        if linked_user.disabled_at_ms.is_some() {
+            return Err("account_disabled");
+        }
+        if let Some(ref inv) = pending_invite {
+            if !inv.email.eq_ignore_ascii_case(&identity.email)
+                && !inv.email.eq_ignore_ascii_case(&linked_user.email)
+            {
+                return Err("invite_email_mismatch");
+            }
+        }
+        // Keep stored provider email/username fresh on login.
+        let _ = state
+            .meta
+            .link_user_oauth_account(
+                linked_user.id,
+                provider,
+                &identity.provider_user_id,
+                Some(&identity.email),
+                identity.username.as_deref(),
+            )
+            .await;
+        let joined_org_id = if let Some(ref inv) = pending_invite {
+            state
+                .meta
+                .accept_invite(inv, &linked_user)
+                .await
+                .map_err(|_| "invite_invalid")?;
+            Some(inv.org_id)
+        } else {
+            None
+        };
+        return Ok((linked_user.id, joined_org_id));
+    }
+
+    if let Some(ref inv) = pending_invite {
+        if !inv.email.eq_ignore_ascii_case(&identity.email) {
+            return Err("invite_email_mismatch");
+        }
+    }
+
+    // 2. Fallback to verified email match and auto-persist the OAuth link for future logins.
     if let Some((existing_user, _)) = state
         .meta
         .find_user_with_hash(&identity.email)
@@ -619,6 +842,24 @@ async fn resolve_or_provision_user(
     {
         if existing_user.disabled_at_ms.is_some() {
             return Err("account_disabled");
+        }
+        match state
+            .meta
+            .link_user_oauth_account(
+                existing_user.id,
+                provider,
+                &identity.provider_user_id,
+                Some(&identity.email),
+                identity.username.as_deref(),
+            )
+            .await
+            .map_err(|_| "internal_error")?
+        {
+            LinkOAuthResult::Linked(_) => {}
+            LinkOAuthResult::AlreadyLinkedToOtherUser
+            | LinkOAuthResult::ProviderAlreadyLinked => {
+                return Err("provider_already_linked");
+            }
         }
         let joined_org_id = if let Some(ref inv) = pending_invite {
             state
@@ -633,6 +874,7 @@ async fn resolve_or_provision_user(
         return Ok((existing_user.id, joined_org_id));
     }
 
+    // 3. Provision a new account and persist its initial OAuth identity link.
     let settings = crate::auth::effective_instance_settings(state)
         .await
         .map_err(|_| "internal_error")?;
@@ -659,6 +901,16 @@ async fn resolve_or_provision_user(
         )
         .await
         .map_err(|_| "registration_disabled")?;
+    let _ = state
+        .meta
+        .link_user_oauth_account(
+            user.id,
+            provider,
+            &identity.provider_user_id,
+            Some(&identity.email),
+            identity.username.as_deref(),
+        )
+        .await;
     let joined_org_id = if let Some(ref inv) = pending_invite {
         Some(inv.org_id)
     } else if personal {
@@ -687,23 +939,23 @@ pub async fn callback(
     };
     let secure = resolved.redirect_uri.starts_with("https://");
 
-    if query.error.is_some() {
-        return redirect_login_error("access_denied", secure);
-    }
+    // Validate double-submit cookie & pending state before branching on `query.error` so a
+    // cancelled account-linking flow returns to the user's account settings instead of `/login`.
+    let state_param = query
+        .state
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let (Some(code), Some(state_param)) = (
-        query.code.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        query
-            .state
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) else {
+    let Some(state_param) = state_param else {
+        if query.error.is_some() {
+            return redirect_login_error("access_denied", secure);
+        }
         return redirect_login_error("invalid_callback", secure);
     };
 
     // Enforce double-submit cookie check so an attacker cannot force a victim's browser to
-    // finish an OAuth flow initiated under the attacker's account (Login CSRF).
+    // finish an OAuth flow initiated under the attacker's account (Login / Link CSRF).
     let Some(cookie_state) = extract_cookie(&headers, STATE_COOKIE_NAME) else {
         return redirect_login_error("invalid_state", secure);
     };
@@ -722,12 +974,31 @@ pub async fn callback(
     let Ok(pending) = serde_json::from_slice::<PendingOAuthState>(&pending_bytes) else {
         return redirect_login_error("invalid_state", secure);
     };
+    let link_return_to = pending
+        .link_user_id
+        .map(|_| pending.return_to.clone().unwrap_or_else(|| "/account".to_string()));
+    let fail_redirect = |err_code: &str| {
+        if let Some(ref rt) = link_return_to {
+            redirect_link_error(rt, err_code, secure)
+        } else {
+            redirect_login_error(err_code, secure)
+        }
+    };
+
     if pending.provider != provider || Utc::now().timestamp_millis() > pending.expires_at_ms {
-        return redirect_login_error("invalid_state", secure);
+        return fail_redirect("invalid_state");
     }
 
+    if query.error.is_some() {
+        return fail_redirect("access_denied");
+    }
+
+    let Some(code) = query.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return fail_redirect("invalid_callback");
+    };
+
     let Ok(client) = build_oauth_http_client() else {
-        return redirect_login_error("internal_error", secure);
+        return fail_redirect("internal_error");
     };
 
     let access_token = match exchange_provider_token(
@@ -740,7 +1011,7 @@ pub async fn callback(
     .await
     {
         Ok(t) => t,
-        Err(err) => return redirect_login_error(err, secure),
+        Err(err) => return fail_redirect(err),
     };
 
     let identity = match fetch_verified_identity(
@@ -753,14 +1024,55 @@ pub async fn callback(
     .await
     {
         Ok(id) => id,
-        Err(err) => return redirect_login_error(err, secure),
+        Err(err) => return fail_redirect(err),
     };
 
-    let (user_id, joined_org_id) =
-        match resolve_or_provision_user(&state, &identity, pending.invite_token.as_deref()).await {
-            Ok(pair) => pair,
-            Err(err) => return redirect_login_error(err, secure),
+    // Account-linking flow: bind the verified external identity to the authenticated user.
+    if let Some(target_user_id) = pending.link_user_id {
+        let return_to = link_return_to.as_deref().unwrap_or("/account");
+        let target_user = match state.meta.get_user(target_user_id).await {
+            Ok(Some(u)) if u.disabled_at_ms.is_none() => u,
+            Ok(_) => return redirect_link_error(return_to, "account_disabled", secure),
+            Err(_) => return redirect_link_error(return_to, "internal_error", secure),
         };
+        match state
+            .meta
+            .link_user_oauth_account(
+                target_user.id,
+                &provider,
+                &identity.provider_user_id,
+                Some(&identity.email),
+                identity.username.as_deref(),
+            )
+            .await
+        {
+            Ok(LinkOAuthResult::Linked(_)) => {
+                return redirect_with_cookie(
+                    &format!("{return_to}#oauth_linked={provider}"),
+                    clear_state_cookie(secure),
+                );
+            }
+            Ok(LinkOAuthResult::AlreadyLinkedToOtherUser) => {
+                return redirect_link_error(return_to, "already_linked_other", secure);
+            }
+            Ok(LinkOAuthResult::ProviderAlreadyLinked) => {
+                return redirect_link_error(return_to, "provider_already_linked", secure);
+            }
+            Err(_) => return redirect_link_error(return_to, "internal_error", secure),
+        }
+    }
+
+    let (user_id, joined_org_id) = match resolve_or_provision_user(
+        &state,
+        &provider,
+        &identity,
+        pending.invite_token.as_deref(),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return redirect_login_error(err, secure),
+    };
 
     let exchange_code = random_hex_256();
     let payload = OAuthExchangePayload {

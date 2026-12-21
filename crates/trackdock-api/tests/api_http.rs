@@ -4413,3 +4413,459 @@ async fn track_strips_self_referrals_matching_origin_or_project_domain() {
     assert_eq!(ext_ref_ev["channel"], "ai_search");
     assert_eq!(ext_ref_ev["ai_engine"], "chatgpt");
 }
+
+#[tokio::test]
+async fn oauth_mutual_binding_and_account_settings() {
+    use axum::routing::{get, post};
+    use std::collections::HashMap;
+
+    // Spin up a local mock OAuth2 provider supporting distinct GitHub & Google identities
+    // with completely different emails to verify true mutual binding.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let idp_addr = listener.local_addr().unwrap();
+    let idp_base = format!("http://{idp_addr}");
+
+    let idp_router = axum::Router::new()
+        .route(
+            "/token",
+            post(|body: String| async move {
+                assert!(body.contains("code_verifier="));
+                let code = body
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("code="))
+                    .unwrap_or("unknown");
+                axum::Json(json!({
+                    "access_token": format!("tok_{code}"),
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/google/userinfo",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                match auth {
+                    "Bearer tok_g_alice" => axum::Json(json!({
+                        "sub": "google-sub-alice-001",
+                        "email": "alice.google@example.test",
+                        "email_verified": true,
+                        "name": "Alice Google"
+                    })),
+                    "Bearer tok_g_bob" => axum::Json(json!({
+                        "sub": "google-sub-bob-002",
+                        "email": "bob.google@example.test",
+                        "email_verified": true,
+                        "name": "Bob Google"
+                    })),
+                    _ => axum::Json(json!({
+                        "sub": "google-sub-other-999",
+                        "email": "other@example.test",
+                        "email_verified": true,
+                        "name": "Other"
+                    })),
+                }
+            }),
+        )
+        .route(
+            "/github/user",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                match auth {
+                    "Bearer tok_gh_alice" => axum::Json(json!({
+                        "id": 10001,
+                        "login": "alice_gh",
+                        "name": "Alice GitHub"
+                    })),
+                    "Bearer tok_gh_bob" => axum::Json(json!({
+                        "id": 20002,
+                        "login": "bob_gh",
+                        "name": "Bob GitHub"
+                    })),
+                    _ => axum::Json(json!({
+                        "id": 99999,
+                        "login": "other_gh",
+                        "name": "Other GitHub"
+                    })),
+                }
+            }),
+        )
+        .route(
+            "/github/emails",
+            get(|headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                match auth {
+                    "Bearer tok_gh_alice" => axum::Json(json!([
+                        { "email": "alice.github@example.test", "primary": true, "verified": true }
+                    ])),
+                    "Bearer tok_gh_bob" => axum::Json(json!([
+                        { "email": "bob.github@example.test", "primary": true, "verified": true }
+                    ])),
+                    _ => axum::Json(json!([
+                        { "email": "other.gh@example.test", "primary": true, "verified": true }
+                    ])),
+                }
+            }),
+        );
+
+    let idp_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, idp_router).await;
+    });
+
+    let env_map = HashMap::from([
+        ("TRACKDOCK_REQUIRE_AUTH", "true".to_string()),
+        ("TRACKDOCK_ALLOW_REGISTRATION", "true".to_string()),
+        ("TRACKDOCK_PUBLIC_URL", "https://analytics.example.test".to_string()),
+        ("GOOGLE_CLIENT_ID", "g_cid".to_string()),
+        ("GOOGLE_CLIENT_SECRET", "g_sec".to_string()),
+        ("TRACKDOCK_OAUTH_GOOGLE_AUTH_URL", format!("{idp_base}/google/authorize")),
+        ("TRACKDOCK_OAUTH_GOOGLE_TOKEN_URL", format!("{idp_base}/token")),
+        ("TRACKDOCK_OAUTH_GOOGLE_USERINFO_URL", format!("{idp_base}/google/userinfo")),
+        ("GITHUB_CLIENT_ID", "gh_cid".to_string()),
+        ("GITHUB_CLIENT_SECRET", "gh_sec".to_string()),
+        ("TRACKDOCK_OAUTH_GITHUB_AUTH_URL", format!("{idp_base}/github/authorize")),
+        ("TRACKDOCK_OAUTH_GITHUB_TOKEN_URL", format!("{idp_base}/token")),
+        ("TRACKDOCK_OAUTH_GITHUB_USERINFO_URL", format!("{idp_base}/github/user")),
+        ("TRACKDOCK_OAUTH_GITHUB_EMAILS_URL", format!("{idp_base}/github/emails")),
+    ]);
+    let config = TrackdockConfig::from_lookup(|k| env_map.get(k).cloned()).unwrap();
+    let store = Arc::new(SqliteStore::open_in_memory().await.unwrap());
+    let _ = store.ensure_default_project().await.unwrap();
+    let dispatcher = ShardedIngestDispatcher::spawn_with_meta(
+        store.clone(),
+        Some(store.clone()),
+        2,
+        128,
+        50,
+        Duration::from_millis(25),
+    );
+    let cache = trackdock_api::cache::build_cache(&config.cache);
+    let realtime = trackdock_api::realtime::build_realtime_broker(&config.queue, &dispatcher).await;
+    let auth_secret =
+        trackdock_api::resolve_or_create_auth_secret(&(store.clone() as Arc<dyn MetadataStore>))
+            .await
+            .unwrap();
+    let app = build_router(AppState {
+        config: Arc::new(config),
+        meta: store.clone(),
+        events: store.clone(),
+        dispatcher,
+        geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        asn: Default::default(),
+        crawler_ranges: Default::default(),
+        cache,
+        realtime,
+        auth_secret,
+    });
+
+    async fn oauth_login(app: axum::Router, provider: &str, code: &str) -> (String, Value) {
+        let start = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/auth/oauth/{provider}/start"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(start.status(), StatusCode::FOUND);
+        let loc = start.headers().get(header::LOCATION).unwrap().to_str().unwrap();
+        let state_val = loc
+            .split('?')
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("state="))
+            .unwrap()
+            .to_string();
+        let cookie_pair = start
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let cb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/auth/oauth/{provider}/callback?code={code}&state={state_val}"))
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cb.status(), StatusCode::FOUND);
+        let exchange_code = cb
+            .headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("/login#oauth_code=")
+            .expect("expected login oauth_code")
+            .to_string();
+        let ex = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/v1/auth/oauth/exchange")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&json!({ "code": exchange_code })).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ex.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&ex.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        (body["token"].as_str().unwrap().to_string(), body)
+    }
+
+    async fn oauth_link(app: axum::Router, bearer: &str, provider: &str, code: &str) -> String {
+        let init = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/v1/account/oauth/{provider}/link"))
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&json!({ "return_to": "/account" })).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(init.status(), StatusCode::OK);
+        let init_body: Value = serde_json::from_slice(&init.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let start_url = init_body["url"].as_str().unwrap().to_string();
+
+        let start = app
+            .clone()
+            .oneshot(Request::builder().uri(&start_url).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(start.status(), StatusCode::FOUND);
+        let loc = start.headers().get(header::LOCATION).unwrap().to_str().unwrap();
+        let state_val = loc
+            .split('?')
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("state="))
+            .unwrap()
+            .to_string();
+        let cookie_pair = start
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let cb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/auth/oauth/{provider}/callback?code={code}&state={state_val}"))
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cb.status(), StatusCode::FOUND);
+        cb.headers()
+            .get(header::LOCATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string()
+    }
+
+    // 1. Alice registers via GitHub (`alice.github@example.test`).
+    let (alice_token, alice_login) = oauth_login(app.clone(), "github", "gh_alice").await;
+    let alice_id = alice_login["user"]["id"].as_str().unwrap().to_string();
+
+    // 2. GET /v1/account shows GitHub linked and has_password = false.
+    let acct_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/account")
+                .header(header::AUTHORIZATION, format!("Bearer {alice_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(acct_resp.status(), StatusCode::OK);
+    let acct: Value = serde_json::from_slice(&acct_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(acct["has_password"], false);
+    assert_eq!(acct["oauth_accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(acct["oauth_accounts"][0]["provider"], "github");
+    assert_eq!(acct["oauth_accounts"][0]["provider_username"], "alice_gh");
+
+    // 3. Lockout guard: Alice cannot unlink her only sign-in method (GitHub) while passwordless.
+    let unlink_blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/v1/account/oauth/github")
+                .header(header::AUTHORIZATION, format!("Bearer {alice_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unlink_blocked.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Alice links Google (`alice.google@example.test`, completely different email!).
+    let link_loc = oauth_link(app.clone(), &alice_token, "google", "g_alice").await;
+    assert_eq!(link_loc, "/account#oauth_linked=google");
+
+    // 5. Logging in via Google now resolves directly to Alice's original account!
+    let (_, google_login) = oauth_login(app.clone(), "google", "g_alice").await;
+    assert_eq!(google_login["user"]["id"], alice_id);
+    assert_eq!(google_login["user"]["email"], "alice.github@example.test");
+
+    // 6. Now that Alice has both GitHub and Google, she can unlink GitHub safely.
+    let unlink_gh = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri("/v1/account/oauth/github")
+                .header(header::AUTHORIZATION, format!("Bearer {alice_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unlink_gh.status(), StatusCode::OK);
+
+    // 7. Alice can re-link GitHub back, and set a password + update display name.
+    let relink_loc = oauth_link(app.clone(), &alice_token, "github", "gh_alice").await;
+    assert_eq!(relink_loc, "/account#oauth_linked=github");
+
+    let rename_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/v1/account")
+                .header(header::AUTHORIZATION, format!("Bearer {alice_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&json!({ "name": "Alice Renamed" })).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rename_resp.status(), StatusCode::OK);
+
+    let set_pw = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/account/password")
+                .header(header::AUTHORIZATION, format!("Bearer {alice_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&json!({ "new_password": "synthetic_pw_123" })).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set_pw.status(), StatusCode::OK);
+
+    // Alice can now log in via email + password as well.
+    let pw_login = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&json!({
+                    "email": "alice.github@example.test",
+                    "password": "synthetic_pw_123"
+                })).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pw_login.status(), StatusCode::OK);
+    let pw_body: Value = serde_json::from_slice(&pw_login.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(pw_body["user"]["id"], alice_id);
+    assert_eq!(pw_body["user"]["name"], "Alice Renamed");
+
+    // 8. Bob registers via Email + Password, then links both GitHub and Google (reverse direction).
+    let bob_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/auth/register")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&json!({
+                    "email": "bob@example.test",
+                    "name": "Bob Synth",
+                    "password": "bob_password_123"
+                })).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bob_reg.status(), StatusCode::CREATED);
+    let bob_reg_body: Value = serde_json::from_slice(&bob_reg.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let bob_token = bob_reg_body["token"].as_str().unwrap().to_string();
+    let bob_id = bob_reg_body["user"]["id"].as_str().unwrap().to_string();
+
+    // 9. Conflict guard: Bob cannot steal Alice's already-linked Google account.
+    let steal_loc = oauth_link(app.clone(), &bob_token, "google", "g_alice").await;
+    assert_eq!(steal_loc, "/account#oauth_link_error=already_linked_other");
+
+    // 10. Bob links his own Google and GitHub accounts; logging in via either resolves to Bob.
+    assert_eq!(oauth_link(app.clone(), &bob_token, "google", "g_bob").await, "/account#oauth_linked=google");
+    assert_eq!(oauth_link(app.clone(), &bob_token, "github", "gh_bob").await, "/account#oauth_linked=github");
+
+    // Provider conflict: Bob cannot bind a second distinct GitHub account without unlinking first.
+    assert_eq!(
+        oauth_link(app.clone(), &bob_token, "github", "gh_other").await,
+        "/account#oauth_link_error=provider_already_linked"
+    );
+
+    let (_, bob_g_login) = oauth_login(app.clone(), "google", "g_bob").await;
+    assert_eq!(bob_g_login["user"]["id"], bob_id);
+    let (_, bob_gh_login) = oauth_login(app.clone(), "github", "gh_bob").await;
+    assert_eq!(bob_gh_login["user"]["id"], bob_id);
+
+    // 11. Metadata snapshot round-trip preserves user_oauth_accounts.
+    let snap = store.export_metadata_snapshot().await.unwrap();
+    let links_arr = snap["user_oauth_accounts"].as_array().unwrap();
+    assert_eq!(links_arr.len(), 4);
+    let restored = SqliteStore::open_in_memory().await.unwrap();
+    restored.import_metadata_snapshot(&snap).await.unwrap();
+    let alice_uuid = uuid::Uuid::parse_str(&alice_id).unwrap();
+    let restored_links = restored.list_user_oauth_accounts(alice_uuid).await.unwrap();
+    assert_eq!(restored_links.len(), 2);
+
+    idp_handle.abort();
+}

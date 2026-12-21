@@ -9,13 +9,13 @@ use crate::{
     AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord, AttributionContext,
     BreakdownQuery, BreakdownResult, ChartReportRecord, ClientMode, ClientRecord,
     CrawlerSummaryResult, CreatedClient, DashboardRecord, DateRange, EnrichedEvent, EventListQuery,
-    EventPage, FunnelQuery, FunnelResult, InstanceSettings, LiveEventDto, LiveStatsResult,
-    MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord, OrgMemberRecord,
-    OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult, ProfileListPage,
-    ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord, ProjectType,
-    ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult, SessionBreakdownQuery,
-    SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord, TimelinePage,
-    TrackdockResult, TrendQuery, TrendResult, UserRecord,
+    EventPage, FunnelQuery, FunnelResult, InstanceSettings, LinkOAuthResult, LiveEventDto,
+    LiveStatsResult, MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord,
+    OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
+    ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord,
+    ProjectType, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
+    SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord,
+    TimelinePage, TrackdockResult, TrendQuery, TrendResult, UserOAuthAccountRecord, UserRecord,
 };
 
 /// A numeric series or a non-currency dimension has no way to represent mixed units.
@@ -410,7 +410,47 @@ pub trait MetadataStore: Send + Sync {
         &self,
         email: &str,
     ) -> TrackdockResult<Option<(UserRecord, String)>>;
+    async fn get_user_with_hash(
+        &self,
+        user_id: Uuid,
+    ) -> TrackdockResult<Option<(UserRecord, String)>>;
     async fn get_user(&self, user_id: Uuid) -> TrackdockResult<Option<UserRecord>>;
+    async fn update_user_name(
+        &self,
+        user_id: Uuid,
+        name: &str,
+    ) -> TrackdockResult<Option<UserRecord>>;
+    async fn set_user_password(
+        &self,
+        user_id: Uuid,
+        new_password_hash: &str,
+    ) -> TrackdockResult<bool>;
+
+    // User OAuth / SSO Linked Accounts (mutual binding across GitHub, Google, OIDC)
+    async fn list_user_oauth_accounts(
+        &self,
+        user_id: Uuid,
+    ) -> TrackdockResult<Vec<UserOAuthAccountRecord>>;
+    async fn find_user_by_oauth_identity(
+        &self,
+        provider: &str,
+        provider_user_id: &str,
+    ) -> TrackdockResult<Option<UserRecord>>;
+    async fn link_user_oauth_account(
+        &self,
+        user_id: Uuid,
+        provider: &str,
+        provider_user_id: &str,
+        provider_email: Option<&str>,
+        provider_username: Option<&str>,
+    ) -> TrackdockResult<LinkOAuthResult>;
+    /// Atomically unlinks `provider` from `user_id` while enforcing lockout protection
+    /// (fails if the user has neither a usable password nor another linked OAuth account).
+    async fn unlink_user_oauth_account(
+        &self,
+        user_id: Uuid,
+        provider: &str,
+    ) -> TrackdockResult<bool>;
 
     // Multi-tenancy: Organizations, Memberships (RBAC), and Invitations
     async fn list_all_orgs(&self) -> TrackdockResult<Vec<OrganizationRecord>>;

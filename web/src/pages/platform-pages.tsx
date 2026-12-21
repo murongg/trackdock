@@ -402,6 +402,7 @@ interface SettingsPageProps {
   onProjectTransferred?: (targetOrgSlug: string, projectSlug: string) => Promise<void>;
   onRefreshAuthAndOrgs: (switchToOrgId?: string) => Promise<void>;
   onOpenOrgTeam: () => void;
+  onOpenAccount?: () => void;
   onSignOut: () => void;
 }
 
@@ -445,6 +446,7 @@ export function SettingsPage({
   onProjectTransferred,
   onRefreshAuthAndOrgs,
   onOpenOrgTeam,
+  onOpenAccount,
   onSignOut,
 }: SettingsPageProps) {
   const t = useT();
@@ -1349,10 +1351,17 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                       {String(authStatus.allow_invitation)}
                     </div>
                   </div>
-                  <Button size="sm" variant="outline" onClick={onSignOut}>
-                    <LogOut className="size-3.5" />
-                    {t('common.signOut')}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    {onOpenAccount && (
+                      <Button size="sm" variant="outline" onClick={onOpenAccount}>
+                        {t('nav.accountSettings')}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" onClick={onSignOut}>
+                      <LogOut className="size-3.5" />
+                      {t('common.signOut')}
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <form

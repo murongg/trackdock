@@ -452,6 +452,24 @@ export interface OAuthProviderDto {
   name: string;
 }
 
+export interface UserOAuthAccountDto {
+  id: string;
+  user_id: string;
+  provider: string;
+  provider_user_id: string;
+  provider_email?: string | null;
+  provider_username?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface AccountInfoDto {
+  user: AuthUserDto;
+  has_password: boolean;
+  oauth_accounts: UserOAuthAccountDto[];
+  oauth_providers: OAuthProviderDto[];
+}
+
 export interface AuthStatusDto {
   has_owner: boolean;
   require_auth: boolean;
@@ -1029,6 +1047,33 @@ export const trackdockApi = {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
+
+  getAccount: () => apiFetch<AccountInfoDto>('/v1/account', ''),
+
+  updateAccount: (name: string) =>
+    apiFetch<{ user: AuthUserDto }>('/v1/account', '', {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+
+  updateAccountPassword: (body: { current_password?: string; new_password: string }) =>
+    apiFetch<{ ok: boolean; has_password: boolean }>('/v1/account/password', '', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  startOAuthLink: (provider: string, returnTo = '/account') =>
+    apiFetch<{ url: string }>(`/v1/account/oauth/${encodeURIComponent(provider)}/link`, '', {
+      method: 'POST',
+      body: JSON.stringify({ return_to: returnTo }),
+    }),
+
+  unlinkOAuthAccount: (provider: string) =>
+    apiFetch<{ ok: boolean; oauth_accounts: UserOAuthAccountDto[] }>(
+      `/v1/account/oauth/${encodeURIComponent(provider)}`,
+      '',
+      { method: 'DELETE' },
+    ),
 
   listOrgs: () => apiFetch<{ orgs: OrgMembershipDto[] }>('/v1/orgs', ''),
 

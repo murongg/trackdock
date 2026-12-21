@@ -1507,6 +1507,104 @@ pub async fn auth_login(
 }
 
 // ---------------------------------------------------------------------------
+// Personal Account Settings (Profile, Password & Linked OAuth Providers)
+// ---------------------------------------------------------------------------
+
+pub async fn get_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let user = crate::auth::require_active_user(&state, &headers).await?;
+    let (_, stored_hash) = state
+        .meta
+        .get_user_with_hash(user.id)
+        .await?
+        .ok_or_else(|| TrackdockError::Unauthorized("authentication required".into()))?;
+    let has_password = !stored_hash.starts_with("oauth-disabled:");
+    let oauth_accounts = state.meta.list_user_oauth_accounts(user.id).await?;
+    Ok(Json(json!({
+        "user": user,
+        "has_password": has_password,
+        "oauth_accounts": oauth_accounts,
+        "oauth_providers": crate::oauth::public_providers(&state.config),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateAccountRequest {
+    pub name: String,
+}
+
+pub async fn update_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateAccountRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let user = crate::auth::require_active_user(&state, &headers).await?;
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 120 {
+        return Err(
+            TrackdockError::InvalidInput("name must be between 1 and 120 characters".into()).into(),
+        );
+    }
+    let updated = state
+        .meta
+        .update_user_name(user.id, name)
+        .await?
+        .ok_or_else(|| TrackdockError::NotFound("user not found".into()))?;
+    Ok(Json(json!({ "user": updated })))
+}
+
+#[derive(Deserialize)]
+pub struct UpdatePasswordRequest {
+    #[serde(default)]
+    pub current_password: Option<String>,
+    pub new_password: String,
+}
+
+pub async fn update_account_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<UpdatePasswordRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let user = crate::auth::require_active_user(&state, &headers).await?;
+    if req.new_password.len() < 8 {
+        return Err(
+            TrackdockError::InvalidInput("password must be at least 8 characters".into()).into(),
+        );
+    }
+    let (_, stored_hash) = state
+        .meta
+        .get_user_with_hash(user.id)
+        .await?
+        .ok_or_else(|| TrackdockError::Unauthorized("authentication required".into()))?;
+    let has_password = !stored_hash.starts_with("oauth-disabled:");
+    if has_password {
+        let current = req
+            .current_password
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| TrackdockError::InvalidInput("current_password is required".into()))?
+            .to_owned();
+        let stored_clone = stored_hash.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            crate::auth::verify_password(&current, &stored_clone)
+        })
+        .await
+        .map_err(|_| TrackdockError::Internal("password verification failed".into()))?;
+        if !valid {
+            return Err(TrackdockError::Unauthorized("current password is incorrect".into()).into());
+        }
+    }
+    let new_pw = req.new_password;
+    let new_hash = tokio::task::spawn_blocking(move || crate::auth::hash_password(&new_pw))
+        .await
+        .map_err(|_| TrackdockError::Internal("password hashing failed".into()))?;
+    state.meta.set_user_password(user.id, &new_hash).await?;
+    Ok(Json(json!({ "ok": true, "has_password": true })))
+}
+
+// ---------------------------------------------------------------------------
 // Organizations CRUD
 // ---------------------------------------------------------------------------
 

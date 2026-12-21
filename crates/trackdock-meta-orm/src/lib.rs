@@ -17,16 +17,18 @@ use serde_json::{json, Value};
 use trackdock_core::{
     slugify, with_random_suffix, AdminOrgSummary, AdminOrgUpdate, AdminUserOrgRef,
     AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
-    ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings, MetadataStore,
-    OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord,
-    ProjectRecord, ProjectType, ShareLinkRecord, TrackdockError, TrackdockResult, UserRecord,
+    ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings,
+    LinkOAuthResult, MetadataStore, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary,
+    OrgRole, OrganizationRecord, ProjectRecord, ProjectType, ShareLinkRecord, TrackdockError,
+    TrackdockResult, UserOAuthAccountRecord, UserRecord,
 };
 use trackdock_ingest::hash_secret;
 use uuid::Uuid;
 
 use crate::entities::{
-    alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards, event_receipts, org_invitations,
-    org_members, organizations, projects, share_links, system_state, users,
+    alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards,
+    event_receipts, org_invitations, org_members, organizations, projects, share_links,
+    system_state, user_oauth_accounts, users,
 };
 
 fn role_rank(role: OrgRole) -> u8 {
@@ -46,6 +48,19 @@ fn to_user_record(u: users::Model) -> UserRecord {
         is_instance_admin: u.is_instance_admin,
         disabled_at_ms: u.disabled_at,
         created_at_ms: u.created_at,
+    }
+}
+
+fn to_user_oauth_account_record(m: user_oauth_accounts::Model) -> UserOAuthAccountRecord {
+    UserOAuthAccountRecord {
+        id: m.id,
+        user_id: m.user_id,
+        provider: m.provider,
+        provider_user_id: m.provider_user_id,
+        provider_email: m.provider_email,
+        provider_username: m.provider_username,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
     }
 }
 
@@ -1574,12 +1589,232 @@ impl MetadataStore for SeaOrmMetadataStore {
         }))
     }
 
+    async fn get_user_with_hash(
+        &self,
+        user_id: Uuid,
+    ) -> TrackdockResult<Option<(UserRecord, String)>> {
+        let row = users::Entity::find_by_id(user_id)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(|u| {
+            let pw = u.password_hash.clone();
+            (to_user_record(u), pw)
+        }))
+    }
+
     async fn get_user(&self, user_id: Uuid) -> TrackdockResult<Option<UserRecord>> {
         let row = users::Entity::find_by_id(user_id)
             .one(&self.read_db)
             .await
             .map_err(map_db)?;
         Ok(row.map(to_user_record))
+    }
+
+    async fn update_user_name(
+        &self,
+        user_id: Uuid,
+        name: &str,
+    ) -> TrackdockResult<Option<UserRecord>> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(TrackdockError::InvalidInput("name must not be empty".into()));
+        }
+        let Some(existing) = users::Entity::find_by_id(user_id)
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: users::ActiveModel = existing.into();
+        active.name = Set(trimmed.to_string());
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_user_record(updated)))
+    }
+
+    async fn set_user_password(
+        &self,
+        user_id: Uuid,
+        new_password_hash: &str,
+    ) -> TrackdockResult<bool> {
+        let now = Utc::now().timestamp_millis();
+        let res = users::Entity::update_many()
+            .col_expr(
+                users::Column::PasswordHash,
+                sea_orm::sea_query::Expr::value(new_password_hash.to_owned()),
+            )
+            .col_expr(users::Column::UpdatedAt, sea_orm::sea_query::Expr::value(now))
+            .filter(users::Column::Id.eq(user_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
+    async fn list_user_oauth_accounts(
+        &self,
+        user_id: Uuid,
+    ) -> TrackdockResult<Vec<UserOAuthAccountRecord>> {
+        let rows = user_oauth_accounts::Entity::find()
+            .filter(user_oauth_accounts::Column::UserId.eq(user_id))
+            .order_by_asc(user_oauth_accounts::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_user_oauth_account_record).collect())
+    }
+
+    async fn find_user_by_oauth_identity(
+        &self,
+        provider: &str,
+        provider_user_id: &str,
+    ) -> TrackdockResult<Option<UserRecord>> {
+        let norm_provider = provider.trim().to_ascii_lowercase();
+        let norm_sub = provider_user_id.trim();
+        if norm_provider.is_empty() || norm_sub.is_empty() {
+            return Ok(None);
+        }
+        let Some(link) = user_oauth_accounts::Entity::find()
+            .filter(user_oauth_accounts::Column::Provider.eq(norm_provider))
+            .filter(user_oauth_accounts::Column::ProviderUserId.eq(norm_sub))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let row = users::Entity::find_by_id(link.user_id)
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_user_record))
+    }
+
+    async fn link_user_oauth_account(
+        &self,
+        user_id: Uuid,
+        provider: &str,
+        provider_user_id: &str,
+        provider_email: Option<&str>,
+        provider_username: Option<&str>,
+    ) -> TrackdockResult<LinkOAuthResult> {
+        let norm_provider = provider.trim().to_ascii_lowercase();
+        let norm_sub = provider_user_id.trim().to_string();
+        if norm_provider.is_empty() || norm_sub.is_empty() {
+            return Err(TrackdockError::InvalidInput(
+                "provider and provider_user_id are required".into(),
+            ));
+        }
+        let norm_email = provider_email
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let norm_username = provider_username
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let now = Utc::now().timestamp_millis();
+
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+
+        // 1. Check whether this external identity is already linked.
+        if let Some(existing_by_ext) = user_oauth_accounts::Entity::find()
+            .filter(user_oauth_accounts::Column::Provider.eq(&norm_provider))
+            .filter(user_oauth_accounts::Column::ProviderUserId.eq(&norm_sub))
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        {
+            if existing_by_ext.user_id != user_id {
+                return Ok(LinkOAuthResult::AlreadyLinkedToOtherUser);
+            }
+            let mut active: user_oauth_accounts::ActiveModel = existing_by_ext.into();
+            active.provider_email = Set(norm_email);
+            active.provider_username = Set(norm_username);
+            active.updated_at = Set(now);
+            let updated = active.update(&tx).await.map_err(map_db)?;
+            tx.commit().await.map_err(map_db)?;
+            return Ok(LinkOAuthResult::Linked(to_user_oauth_account_record(
+                updated,
+            )));
+        }
+
+        // 2. Check whether this user already linked a different account for the same provider.
+        if let Some(existing_by_user) = user_oauth_accounts::Entity::find()
+            .filter(user_oauth_accounts::Column::UserId.eq(user_id))
+            .filter(user_oauth_accounts::Column::Provider.eq(&norm_provider))
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        {
+            if existing_by_user.provider_user_id != norm_sub {
+                return Ok(LinkOAuthResult::ProviderAlreadyLinked);
+            }
+        }
+
+        // 3. Insert new link row.
+        let inserted = user_oauth_accounts::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            user_id: Set(user_id),
+            provider: Set(norm_provider),
+            provider_user_id: Set(norm_sub),
+            provider_email: Set(norm_email),
+            provider_username: Set(norm_username),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&tx)
+        .await
+        .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(LinkOAuthResult::Linked(to_user_oauth_account_record(
+            inserted,
+        )))
+    }
+
+    async fn unlink_user_oauth_account(
+        &self,
+        user_id: Uuid,
+        provider: &str,
+    ) -> TrackdockResult<bool> {
+        let norm_provider = provider.trim().to_ascii_lowercase();
+        if norm_provider.is_empty() {
+            return Ok(false);
+        }
+
+        // Lockout guard runs inside the write transaction so concurrent unlink calls cannot
+        // strip a passwordless user's final sign-in method.
+        let tx = self.write_db.begin().await.map_err(map_db)?;
+        let Some(user) = users::Entity::find_by_id(user_id)
+            .one(&tx)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(false);
+        };
+        let links = user_oauth_accounts::Entity::find()
+            .filter(user_oauth_accounts::Column::UserId.eq(user_id))
+            .all(&tx)
+            .await
+            .map_err(map_db)?;
+        let Some(target) = links.iter().find(|l| l.provider == norm_provider) else {
+            return Ok(false);
+        };
+        let has_password = !user.password_hash.starts_with("oauth-disabled:");
+        let remaining_links = links.iter().filter(|l| l.id != target.id).count();
+        if !has_password && remaining_links == 0 {
+            return Err(TrackdockError::InvalidInput(
+                "cannot unlink your only sign-in method; set a password or link another provider first"
+                    .into(),
+            ));
+        }
+
+        let res = user_oauth_accounts::Entity::delete_by_id(target.id)
+            .exec(&tx)
+            .await
+            .map_err(map_db)?;
+        tx.commit().await.map_err(map_db)?;
+        Ok(res.rows_affected > 0)
     }
 
     async fn list_all_orgs(&self) -> TrackdockResult<Vec<OrganizationRecord>> {
@@ -2124,6 +2359,13 @@ impl MetadataStore for SeaOrmMetadataStore {
                 ));
             }
         }
+        // Explicitly clear linked OAuth accounts before deleting the user so SQLite
+        // connections without `PRAGMA foreign_keys = ON` never leave orphaned links.
+        user_oauth_accounts::Entity::delete_many()
+            .filter(user_oauth_accounts::Column::UserId.eq(user_id))
+            .exec(&tx)
+            .await
+            .map_err(map_db)?;
         let res = users::Entity::delete_by_id(user_id)
             .exec(&tx)
             .await
@@ -2211,6 +2453,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             "system_state": system_state::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "organizations": organizations::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "users": users::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "user_oauth_accounts": user_oauth_accounts::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "org_members": org_members::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "org_invitations": org_invitations::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "projects": projects::Entity::find().all(&self.read_db).await.map_err(map_db)?,
@@ -2237,6 +2480,10 @@ impl MetadataStore for SeaOrmMetadataStore {
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot organizations: {e}")))?;
         let usrs: Vec<users::Model> = serde_json::from_value(parse_vec("users"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot users: {e}")))?;
+        let oauth_links: Vec<user_oauth_accounts::Model> =
+            serde_json::from_value(parse_vec("user_oauth_accounts")).map_err(|e| {
+                TrackdockError::InvalidInput(format!("snapshot user_oauth_accounts: {e}"))
+            })?;
         let mems: Vec<org_members::Model> = serde_json::from_value(parse_vec("org_members"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot org_members: {e}")))?;
         let invs: Vec<org_invitations::Model> = serde_json::from_value(parse_vec("org_invitations"))
@@ -2278,6 +2525,17 @@ impl MetadataStore for SeaOrmMetadataStore {
             let am: users::ActiveModel = row.into();
             let _ = users::Entity::insert(am)
                 .on_conflict(OnConflict::column(users::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in oauth_links {
+            let am: user_oauth_accounts::ActiveModel = row.into();
+            let _ = user_oauth_accounts::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::column(user_oauth_accounts::Column::Id)
+                        .do_nothing()
+                        .to_owned(),
+                )
                 .exec(&tx)
                 .await;
         }
@@ -2812,11 +3070,71 @@ macro_rules! delegate_metadata_store {
             ) -> trackdock_core::TrackdockResult<Option<(trackdock_core::UserRecord, String)>> {
                 self.$field.find_user_with_hash(email).await
             }
+            async fn get_user_with_hash(
+                &self,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<(trackdock_core::UserRecord, String)>> {
+                self.$field.get_user_with_hash(user_id).await
+            }
             async fn get_user(
                 &self,
                 user_id: uuid::Uuid,
             ) -> trackdock_core::TrackdockResult<Option<trackdock_core::UserRecord>> {
                 self.$field.get_user(user_id).await
+            }
+            async fn update_user_name(
+                &self,
+                user_id: uuid::Uuid,
+                name: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::UserRecord>> {
+                self.$field.update_user_name(user_id, name).await
+            }
+            async fn set_user_password(
+                &self,
+                user_id: uuid::Uuid,
+                new_password_hash: &str,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.set_user_password(user_id, new_password_hash).await
+            }
+            async fn list_user_oauth_accounts(
+                &self,
+                user_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::UserOAuthAccountRecord>> {
+                self.$field.list_user_oauth_accounts(user_id).await
+            }
+            async fn find_user_by_oauth_identity(
+                &self,
+                provider: &str,
+                provider_user_id: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::UserRecord>> {
+                self.$field
+                    .find_user_by_oauth_identity(provider, provider_user_id)
+                    .await
+            }
+            async fn link_user_oauth_account(
+                &self,
+                user_id: uuid::Uuid,
+                provider: &str,
+                provider_user_id: &str,
+                provider_email: Option<&str>,
+                provider_username: Option<&str>,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::LinkOAuthResult> {
+                self.$field
+                    .link_user_oauth_account(
+                        user_id,
+                        provider,
+                        provider_user_id,
+                        provider_email,
+                        provider_username,
+                    )
+                    .await
+            }
+            async fn unlink_user_oauth_account(
+                &self,
+                user_id: uuid::Uuid,
+                provider: &str,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.unlink_user_oauth_account(user_id, provider).await
             }
             async fn list_all_orgs(
                 &self,

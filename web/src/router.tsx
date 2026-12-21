@@ -25,8 +25,10 @@ import {
   useRouterState,
 } from '@tanstack/react-router';
 import {
+  Activity,
   Bell,
   Bot,
+  Building2,
   ChartLine,
   ChevronDown,
   DollarSign,
@@ -43,8 +45,10 @@ import {
   Repeat,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   UserCircle,
+  UserCog,
   UserPlus,
   Users,
   Wallpaper,
@@ -140,6 +144,9 @@ const AlertsPage = lazy(() =>
 );
 const AdminPage = lazy(() =>
   import('@/pages/admin-page').then((m) => ({ default: m.AdminPage })),
+);
+const AccountPage = lazy(() =>
+  import('@/pages/account-page').then((m) => ({ default: m.AccountPage })),
 );
 const SettingsPage = lazy(() =>
   import('@/pages/platform-pages').then((m) => ({ default: m.SettingsPage })),
@@ -376,11 +383,15 @@ const indexRoute = createRoute({
   component: IndexRedirectPage,
 });
 
-function AdminRoutePage() {
+function parseAdminTab(raw: unknown): 'overview' | 'orgs' | 'users' | 'settings' {
+  return raw === 'orgs' || raw === 'users' || raw === 'settings' ? raw : 'overview';
+}
+
+function AdminRedirectRoutePage() {
   const t = useT();
   const navigate = useNavigate();
-  const qc = useQueryClient();
-  const { data: auth, isLoading, refetch } = useQuery({
+  const { tab } = adminRoute.useSearch();
+  const { data: auth, isLoading } = useQuery({
     queryKey: ['auth-status'],
     queryFn: () => trackdockApi.authStatus(),
   });
@@ -393,40 +404,79 @@ function AdminRoutePage() {
     }
     if (!auth.user.is_instance_admin) {
       void navigate({ to: '/', replace: true });
+      return;
     }
-  }, [auth, isLoading, navigate]);
-
-  if (isLoading || !auth?.authenticated || !auth.user?.is_instance_admin) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
-        {t('common.loadingWorkspace')}
-      </div>
-    );
-  }
+    const targetOrg = auth.orgs[0]?.org;
+    if (!targetOrg) {
+      void navigate({ to: '/', replace: true });
+      return;
+    }
+    void navigate({
+      to: '/$orgSlug/admin',
+      params: { orgSlug: targetOrg.slug },
+      search: tab && tab !== 'overview' ? { tab } : {},
+      replace: true,
+    });
+  }, [auth, isLoading, navigate, tab]);
 
   return (
-    <Suspense fallback={<RouteChunkFallback />}>
-      <AdminPage
-        currentUser={auth.user}
-        onBackToWorkspace={() => void navigate({ to: '/' })}
-        onSignOut={() => {
-          setStoredAuthToken(null);
-          qc.clear();
-          void navigate({ to: '/login', replace: true });
-        }}
-        onAuthChanged={async () => {
-          await refetch();
-          await qc.invalidateQueries({ queryKey: ['auth-status'] });
-        }}
-      />
-    </Suspense>
+    <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+      {t('common.loadingWorkspace')}
+    </div>
   );
 }
 
 const adminRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin',
-  component: AdminRoutePage,
+  validateSearch: (search: Record<string, unknown>): { tab?: 'overview' | 'orgs' | 'users' | 'settings' } => ({
+    tab: typeof search.tab === 'string' ? parseAdminTab(search.tab) : undefined,
+  }),
+  component: AdminRedirectRoutePage,
+});
+
+function AccountRedirectRoutePage() {
+  const t = useT();
+  const navigate = useNavigate();
+  const { data: auth, isLoading } = useQuery({
+    queryKey: ['auth-status'],
+    queryFn: () => trackdockApi.authStatus(),
+  });
+
+  useEffect(() => {
+    if (isLoading || !auth) return;
+    if (!auth.authenticated || !auth.user) {
+      void navigate({ to: '/login', replace: true });
+      return;
+    }
+    const targetOrg = auth.orgs[0]?.org;
+    if (!targetOrg) {
+      void navigate({ to: '/', replace: true });
+      return;
+    }
+    const hash = window.location.hash || '';
+    if (hash) {
+      window.location.replace(`/${encodeURIComponent(targetOrg.slug)}/account${hash}`);
+      return;
+    }
+    void navigate({
+      to: '/$orgSlug/account',
+      params: { orgSlug: targetOrg.slug },
+      replace: true,
+    });
+  }, [auth, isLoading, navigate]);
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+      {t('common.loadingWorkspace')}
+    </div>
+  );
+}
+
+const accountRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/account',
+  component: AccountRedirectRoutePage,
 });
 
 // ---------------------------------------------------------------------------
@@ -538,6 +588,9 @@ function OrgLayoutShell() {
   const params = useParams({ strict: false }) as { orgSlug?: string; projectSlug?: string };
   const routeProjectParam = params.projectSlug;
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const locationSearch = useRouterState({
+    select: (s) => s.location.search as { tab?: string },
+  });
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -1108,6 +1161,22 @@ function OrgLayoutShell() {
                             {t('nav.settings')}
                           </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
+                        {authStatus?.authenticated && (
+                          <AnimatedSidebarMenuItem>
+                            <AnimatedSidebarMenuButton
+                              icon={<UserCog className="size-4" />}
+                              isActive={isPath(`/${orgSlug}/account`)}
+                              onSelect={() =>
+                                void navigate({
+                                  to: '/$orgSlug/account',
+                                  params: { orgSlug },
+                                })
+                              }
+                            >
+                              {t('nav.accountSettings')}
+                            </AnimatedSidebarMenuButton>
+                          </AnimatedSidebarMenuItem>
+                        )}
                       </AnimatedSidebarMenu>
                     </AnimatedSidebarGroupContent>
                   </AnimatedSidebarGroup>
@@ -1185,35 +1254,128 @@ function OrgLayoutShell() {
                             {t('nav.settings')}
                           </AnimatedSidebarMenuButton>
                         </AnimatedSidebarMenuItem>
+                        {authStatus?.authenticated && (
+                          <AnimatedSidebarMenuItem>
+                            <AnimatedSidebarMenuButton
+                              icon={<UserCog className="size-4" />}
+                              isActive={isPath(`/${orgSlug}/account`)}
+                              onSelect={() =>
+                                void navigate({ to: '/$orgSlug/account', params: { orgSlug } })
+                              }
+                            >
+                              {t('nav.accountSettings')}
+                            </AnimatedSidebarMenuButton>
+                          </AnimatedSidebarMenuItem>
+                        )}
                       </AnimatedSidebarMenu>
                     </AnimatedSidebarGroupContent>
                   </AnimatedSidebarGroup>
                 </>
               )}
+
+              {/* Global Instance Admin Group — rendered strictly for instance super-admins */}
+              {authStatus?.authenticated && authStatus.user?.is_instance_admin && (() => {
+                const isAdminPage = isPath(`/${orgSlug}/admin`);
+                const activeAdminTab = parseAdminTab(locationSearch?.tab);
+                return (
+                  <AnimatedSidebarGroup>
+                    <AnimatedSidebarGroupLabel>
+                      {t('nav.instanceAdmin')}
+                    </AnimatedSidebarGroupLabel>
+                    <AnimatedSidebarGroupContent>
+                      <AnimatedSidebarMenu>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Activity className="size-4" />}
+                            isActive={isAdminPage && activeAdminTab === 'overview'}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/admin',
+                                params: { orgSlug },
+                                search: {},
+                              })
+                            }
+                          >
+                            {t('admin.tab.overview')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Building2 className="size-4" />}
+                            isActive={isAdminPage && activeAdminTab === 'orgs'}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/admin',
+                                params: { orgSlug },
+                                search: { tab: 'orgs' },
+                              })
+                            }
+                          >
+                            {t('admin.tab.orgs')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<Users className="size-4" />}
+                            isActive={isAdminPage && activeAdminTab === 'users'}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/admin',
+                                params: { orgSlug },
+                                search: { tab: 'users' },
+                              })
+                            }
+                          >
+                            {t('admin.tab.users')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                        <AnimatedSidebarMenuItem>
+                          <AnimatedSidebarMenuButton
+                            icon={<SlidersHorizontal className="size-4" />}
+                            isActive={isAdminPage && activeAdminTab === 'settings'}
+                            onSelect={() =>
+                              void navigate({
+                                to: '/$orgSlug/admin',
+                                params: { orgSlug },
+                                search: { tab: 'settings' },
+                              })
+                            }
+                          >
+                            {t('admin.tab.settings')}
+                          </AnimatedSidebarMenuButton>
+                        </AnimatedSidebarMenuItem>
+                      </AnimatedSidebarMenu>
+                    </AnimatedSidebarGroupContent>
+                  </AnimatedSidebarGroup>
+                );
+              })()}
             </AnimatedSidebarContent>
 
             <AnimatedSidebarFooter>
               <div className="space-y-2 border-t border-border/70 px-1 pt-2">
-                {authStatus?.authenticated && authStatus.user?.is_instance_admin && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 w-full justify-start gap-1.5 border-emerald-500/30 bg-emerald-500/10 text-[11px] font-medium text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400"
-                    onClick={() => void navigate({ to: '/admin' })}
-                  >
-                    <ShieldCheck className="size-3.5 shrink-0" />
-                    <span className="truncate">{t('nav.instanceAdmin')}</span>
-                  </Button>
-                )}
                 {authStatus?.authenticated && authStatus.user ? (
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-medium">{authStatus.user.name}</div>
-                      <div className="truncate font-mono text-[10px] text-muted-foreground">
-                        {activeOrg ? `${activeOrg.role} · ` : ''}
-                        {authStatus.user.email}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void navigate({ to: '/$orgSlug/account', params: { orgSlug } })
+                      }
+                      title={t('nav.accountSettings')}
+                      className={`group flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors ${
+                        isPath(`/${orgSlug}/account`)
+                          ? 'bg-muted text-foreground'
+                          : 'hover:bg-muted/60'
+                      }`}
+                    >
+                      <UserCircle className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-medium">{authStatus.user.name}</div>
+                        <div className="truncate font-mono text-[10px] text-muted-foreground">
+                          {activeOrg ? `${activeOrg.role} · ` : ''}
+                          {authStatus.user.email}
+                        </div>
                       </div>
-                    </div>
+                    </button>
                     <Button
                       size="sm"
                       variant="ghost"
@@ -1380,6 +1542,68 @@ const orgSettingsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: '/settings',
   component: OrgSettingsRouteView,
+});
+
+function OrgAccountRouteView() {
+  const ws = useWorkspace();
+  if (!ws.authStatus?.authenticated || !ws.authStatus.user) {
+    return null;
+  }
+  return (
+    <AccountPage
+      currentUser={ws.authStatus.user}
+      returnTo={`/${ws.orgSlug}/account`}
+      onAuthChanged={() => ws.refreshAuthAndOrgs()}
+    />
+  );
+}
+
+const orgAccountRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: '/account',
+  component: OrgAccountRouteView,
+});
+
+function OrgAdminRouteView() {
+  const ws = useWorkspace();
+  const navigate = useNavigate();
+  const { tab } = orgAdminRoute.useSearch();
+  const isAdmin = Boolean(ws.authStatus?.authenticated && ws.authStatus.user?.is_instance_admin);
+
+  useEffect(() => {
+    if (ws.authStatus && !isAdmin) {
+      void navigate({ to: '/$orgSlug', params: { orgSlug: ws.orgSlug }, replace: true });
+    }
+  }, [ws.authStatus, isAdmin, navigate, ws.orgSlug]);
+
+  if (!isAdmin || !ws.authStatus?.user) {
+    return null;
+  }
+
+  return (
+    <AdminPage
+      currentUser={ws.authStatus.user}
+      activeTab={tab ?? 'overview'}
+      onTabChange={(next) =>
+        void navigate({
+          to: '/$orgSlug/admin',
+          params: { orgSlug: ws.orgSlug },
+          search: next === 'overview' ? {} : { tab: next },
+          replace: true,
+        })
+      }
+      onAuthChanged={() => ws.refreshAuthAndOrgs()}
+    />
+  );
+}
+
+const orgAdminRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: '/admin',
+  validateSearch: (search: Record<string, unknown>): { tab?: 'overview' | 'orgs' | 'users' | 'settings' } => ({
+    tab: typeof search.tab === 'string' ? parseAdminTab(search.tab) : undefined,
+  }),
+  component: OrgAdminRouteView,
 });
 
 // ---------------------------------------------------------------------------
@@ -2060,6 +2284,9 @@ const projectSettingsRoute = createRoute({
           onOpenOrgTeam={() =>
             void navigate({ to: '/$orgSlug/members', params: { orgSlug: ws.orgSlug } })
           }
+          onOpenAccount={() =>
+            void navigate({ to: '/$orgSlug/account', params: { orgSlug: ws.orgSlug } })
+          }
           onSignOut={ws.signOut}
         />
       </ProjectPageFrame>
@@ -2074,6 +2301,7 @@ const projectSettingsRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute,
   adminRoute,
+  accountRoute,
   loginRoute,
   inviteRoute,
   shareRoute,
@@ -2081,6 +2309,8 @@ const routeTree = rootRoute.addChildren([
     orgIndexRoute,
     orgMembersRoute,
     orgSettingsRoute,
+    orgAccountRoute,
+    orgAdminRoute,
     projectRoute.addChildren([
       projectIndexRoute,
       projectDashboardsRoute,

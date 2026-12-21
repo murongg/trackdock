@@ -273,6 +273,27 @@ export function isLiveRollingRange(range: TimeRangeKey): boolean {
   );
 }
 
+const SHORT_WINDOW_AUTO_REFRESH_MS = 30_000;
+
+/**
+ * Auto-roll short (<= 1h) rolling windows every 30s so live Overview dashboards stay fresh
+ * without polling heavy multi-day queries or static historical ranges.
+ */
+export function getAutoRefreshIntervalMs(range: TimeRangeKey): number | null {
+  const parsed = parseTimeRangeKey(range);
+  if (parsed.kind === 'preset') {
+    return parsed.preset === '30m' || parsed.preset === '1h'
+      ? SHORT_WINDOW_AUTO_REFRESH_MS
+      : null;
+  }
+  if (parsed.kind === 'rolling') {
+    const unitMs =
+      parsed.unit === 'm' ? MINUTE_MS : parsed.unit === 'h' ? HOUR_MS : DAY_MS;
+    return parsed.amount * unitMs <= HOUR_MS ? SHORT_WINDOW_AUTO_REFRESH_MS : null;
+  }
+  return null;
+}
+
 export function canStepTimeRangeForward(
   range: TimeRangeKey,
   nowMs: number = Date.now(),

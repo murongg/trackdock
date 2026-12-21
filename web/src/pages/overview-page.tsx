@@ -82,7 +82,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
-import { getDefaultBucket } from '@/lib/date-range';
+import { getAutoRefreshIntervalMs, getDefaultBucket } from '@/lib/date-range';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -210,10 +210,37 @@ export function OverviewPage({
   const [profilesSearch, setProfilesSearch] = useState('');
   const [shareUrl, setShareUrl] = useState('');
   const [clearingSample, setClearingSample] = useState(false);
+  const [autoRefreshTick, setAutoRefreshTick] = useState(0);
+  const autoRefreshMs = useMemo(() => getAutoRefreshIntervalMs(range), [range]);
 
   useEffect(() => {
     setIntervalMode(getDefaultBucket(range, Date.now(), timezone));
   }, [range, timezone]);
+
+  // Roll short (<= 1h) windows forward every 30s while visible, and catch up immediately
+  // when returning to a backgrounded tab so 30m/1h views never freeze on an old timestamp.
+  useEffect(() => {
+    if (!clientId || autoRefreshMs === null) return;
+    let lastTickAt = Date.now();
+    const advance = () => {
+      lastTickAt = Date.now();
+      setAutoRefreshTick((prev) => prev + 1);
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      advance();
+    }, autoRefreshMs);
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - lastTickAt >= autoRefreshMs) {
+        advance();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [clientId, autoRefreshMs, refreshTick]);
 
   // Clear project-scoped transient UI state and align default tabs when switching projects or types.
   useEffect(() => {
@@ -238,9 +265,15 @@ export function OverviewPage({
     [filters],
   );
   const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
-  // Pin a single date window per (range, refreshTick) so all independent widgets query the
+  // Combine manual and automatic ticks into one monotonic key so all range-scoped widgets
+  // query the exact same window without resetting or colliding with previous cache entries.
+  const windowRefreshTick = refreshTick + autoRefreshTick;
+  // Pin a single date window per (range, windowRefreshTick) so all independent widgets query the
   // exact same time span and reuse backend query cache entries across tab switches.
-  const dateRange = useMemo(() => buildDateRange(range, Date.now(), timezone), [range, refreshTick, timezone]);
+  const dateRange = useMemo(
+    () => buildDateRange(range, Date.now(), timezone),
+    [range, windowRefreshTick, timezone],
+  );
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
     setFilters((prev) => toggleDimensionValueFilter(prev, dimension, value, op));
@@ -278,7 +311,7 @@ export function OverviewPage({
   });
 
   const metricsQuery = useQuery({
-    queryKey: ['overview-metrics', clientId, timezone, range, filterKey, refreshTick] as const,
+    queryKey: ['overview-metrics', clientId, timezone, range, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: ({ signal }) =>
@@ -312,7 +345,7 @@ export function OverviewPage({
       projectType,
       filterKey,
       revenueUnitsKey,
-      refreshTick,
+      windowRefreshTick,
     ] as const,
     enabled: Boolean(clientId) && metricsQuery.isFetched,
     placeholderData: keepSameProjectData,
@@ -412,7 +445,7 @@ export function OverviewPage({
   // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
   // card (1-2 requests) instead of all overview endpoints.
   const sourcesQuery = useQuery({
-    queryKey: ['overview-sources', clientId, timezone, range, sourceTab, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-sources', clientId, timezone, range, sourceTab, normalizedType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.attributionTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -454,7 +487,7 @@ export function OverviewPage({
   });
 
   const pagesQuery = useQuery({
-    queryKey: ['overview-pages', clientId, timezone, range, pageTab, projectType, filterKey, refreshTick] as const,
+    queryKey: ['overview-pages', clientId, timezone, range, pageTab, projectType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -499,7 +532,7 @@ export function OverviewPage({
   });
 
   const geoQuery = useQuery({
-    queryKey: ['overview-geo', clientId, timezone, range, geoTab, projectType, filterKey, refreshTick] as const,
+    queryKey: ['overview-geo', clientId, timezone, range, geoTab, projectType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -534,7 +567,7 @@ export function OverviewPage({
   });
 
   const techQuery = useQuery({
-    queryKey: ['overview-tech', clientId, timezone, range, techTab, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-tech', clientId, timezone, range, techTab, normalizedType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.techTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
@@ -574,7 +607,7 @@ export function OverviewPage({
   });
 
   const channelsEventsQuery = useQuery({
-    queryKey: ['overview-channels-events', clientId, timezone, range, normalizedType, filterKey, refreshTick] as const,
+    queryKey: ['overview-channels-events', clientId, timezone, range, normalizedType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {

@@ -6,6 +6,7 @@ import {
   canStepTimeRangeForward,
   formatBucketLabel,
   getAllowedBuckets,
+  getAutoRefreshIntervalMs,
   getDefaultBucket,
   isLiveRollingRange,
   makeCustomRangeKey,
@@ -214,4 +215,20 @@ test('custom dates and previous days stay on project midnights across DST', () =
     const after = stepTimeRange(before, 1, now, tz);
     assert.deepEqual(buildDateRange(after, now, tz), prev);
   }
+});
+
+test('getAutoRefreshIntervalMs enables 30s auto-rolling only for short (<= 1h) rolling windows', () => {
+  assert.equal(getAutoRefreshIntervalMs('30m'), 30_000);
+  assert.equal(getAutoRefreshIntervalMs('1h'), 30_000);
+  assert.equal(getAutoRefreshIntervalMs('last:15m'), 30_000);
+  assert.equal(getAutoRefreshIntervalMs('last:60m'), 30_000);
+  assert.equal(getAutoRefreshIntervalMs('last:1h'), 30_000);
+
+  assert.equal(getAutoRefreshIntervalMs('last:61m'), null);
+  assert.equal(getAutoRefreshIntervalMs('last:2h'), null);
+  assert.equal(getAutoRefreshIntervalMs('24h'), null);
+  assert.equal(getAutoRefreshIntervalMs('today'), null);
+  assert.equal(getAutoRefreshIntervalMs('7d'), null);
+  assert.equal(getAutoRefreshIntervalMs('yesterday'), null);
+  assert.equal(getAutoRefreshIntervalMs('custom:1700000000000:1700001800000'), null);
 });

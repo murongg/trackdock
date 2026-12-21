@@ -202,29 +202,33 @@ export function ThemeToggle({
 }: ThemeToggleProps) {
   const t = useMessages("themeToggle", themeToggleMessages, labels);
   const { isDark, mounted, toggle } = useThemeToggle({ variant, start });
+  const resolvedIconClass = cn("size-3.5", iconClassName);
 
   return (
     <button
       type="button"
       aria-label={t(mounted && isDark ? "switchToLight" : "switchToDark")}
       onClick={toggle}
-      className={cn("flex items-center justify-center", className)}
+      className={cn(
+        "inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground",
+        className,
+      )}
       {...rest}
     >
       {mounted ? (
         <ActionSwapIcon
           value={isDark ? "dark" : "light"}
           animation="blur"
-          className={iconClassName}
+          className={resolvedIconClass}
         >
           {isDark ? (
-            <Sun className={iconClassName} />
+            <Sun className={resolvedIconClass} />
           ) : (
-            <Moon className={iconClassName} />
+            <Moon className={resolvedIconClass} />
           )}
         </ActionSwapIcon>
       ) : (
-        <span className={iconClassName} aria-hidden="true" />
+        <span className={resolvedIconClass} aria-hidden="true" />
       )}
     </button>
   );

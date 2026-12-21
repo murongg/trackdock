@@ -166,7 +166,10 @@ export function PublicSharePage({ token }: { token: string }) {
               </TabsList>
             </Tabs>}
             <LanguageSwitcher compact align="end" />
-            <ThemeToggle variant="circle-blur" />
+            <ThemeToggle
+              variant="circle-blur"
+              className="size-8 border border-border/80 bg-card hover:bg-muted/60"
+            />
           </div>
         </div>
       </header>

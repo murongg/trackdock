@@ -16,6 +16,7 @@ export const esApp: AppDictionary = {
   'common.edit': 'Editar',
   'common.close': 'Cerrar',
   'common.search': 'Buscar...',
+  'common.noMatches': 'Sin resultados',
   'common.filter': 'Filtrar',
   'common.addFilter': 'Añadir filtro',
   'common.apply': 'Aplicar',

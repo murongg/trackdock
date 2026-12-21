@@ -16,6 +16,7 @@ export const zhCnApp: AppDictionary = {
   'common.edit': '编辑',
   'common.close': '关闭',
   'common.search': '搜索...',
+  'common.noMatches': '没有匹配项',
   'common.filter': '筛选',
   'common.addFilter': '添加筛选',
   'common.apply': '应用',

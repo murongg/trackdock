@@ -27,7 +27,8 @@ const TYPEAHEAD_MS = 500;
  * screen. Opening starts on the selected option, or the first enabled one.
  * Arrow keys, Home and End move between enabled options, and printable
  * characters jump to the next option whose label starts with what was typed.
- * DOM focus follows the active option while the list is open; each option
+ * With a search query focus stays in the input. Otherwise focus follows the
+ * active option while the list is open. Each option
  * carries its id in `data-listbox-id` so the list can find it.
  */
 export function useListbox({
@@ -35,14 +36,16 @@ export function useListbox({
   rows,
   selected,
   list,
+  query,
 }: {
   open: boolean;
   rows: readonly ListboxRow[];
   selected: string | undefined;
   list: RefObject<HTMLElement | null>;
+  query?: string;
 }) {
   const enabled = useMemo(() => rows.filter((row) => !row.disabled), [rows]);
-  const { activeIndex, moveTo, moveActive } = useRowCursor(enabled, "");
+  const { activeIndex, moveTo, moveActive } = useRowCursor(enabled, query ?? "");
   useOnOpen(open, () =>
     moveTo(enabled.some((row) => row.id === selected) ? (selected ?? null) : null),
   );
@@ -65,8 +68,10 @@ export function useListbox({
     const option = Array.from(
       list.current?.querySelectorAll<HTMLElement>("[data-listbox-id]") ?? [],
     ).find((element) => element.dataset.listboxId === activeId);
-    option?.focus({ preventScroll: false });
-  }, [open, activeId, list]);
+    // A searchable list keeps DOM focus in the input while the active row moves.
+    if (query !== undefined) option?.scrollIntoView({ block: "nearest" });
+    else option?.focus({ preventScroll: false });
+  }, [open, activeId, list, query]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     const { key } = event;

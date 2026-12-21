@@ -93,18 +93,25 @@ export function ItemBase({
           return;
         }
         level.grace.current = null;
+        const typingInSearch = document.activeElement instanceof HTMLInputElement;
         if (subTrigger) {
-          subTrigger.onPointerMove(event);
+          if (typingInSearch) level.setActiveId(id);
+          else subTrigger.onPointerMove(event);
           return;
         }
         if (level.openSub) level.setOpenSub(null);
         if (disabled) {
-          if (level.panelRef.current?.contains(document.activeElement)) {
+          if (typingInSearch) {
+            level.setActiveId(null);
+          } else if (level.panelRef.current?.contains(document.activeElement)) {
             level.panelRef.current.focus({ preventScroll: true });
           }
           return;
         }
-        if (document.activeElement !== event.currentTarget) {
+        // Keep DOM focus in the search input while still updating hover highlight.
+        if (typingInSearch) {
+          level.setActiveId(id);
+        } else if (document.activeElement !== event.currentTarget) {
           event.currentTarget.focus({ preventScroll: true });
         }
       }}

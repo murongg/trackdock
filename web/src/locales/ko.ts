@@ -16,6 +16,7 @@ export const koApp: AppDictionary = {
   'common.edit': '편집',
   'common.close': '닫기',
   'common.search': '검색...',
+  'common.noMatches': '일치하는 항목이 없습니다',
   'common.filter': '필터',
   'common.addFilter': '필터 추가',
   'common.apply': '적용',

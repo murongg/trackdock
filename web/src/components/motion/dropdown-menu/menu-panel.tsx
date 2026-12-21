@@ -108,6 +108,11 @@ export function MenuPanel({
     const panel = panelRef.current;
     // `present` too: reopening during the exit brings this same panel back.
     if (!placed || !present || !panel || focus === "none") return;
+    const search = panel.querySelector<HTMLInputElement>('input[type="search"]');
+    if (search && focus !== "last") {
+      search.focus({ preventScroll: true });
+      return;
+    }
     if (focus === "panel") {
       panel.focus({ preventScroll: true });
       return;
@@ -144,6 +149,24 @@ export function MenuPanel({
     const panel = panelRef.current;
     const target = event.target as HTMLElement;
     if (!panel || target.closest("[data-menu-panel]") !== panel) return;
+    if (event.nativeEvent.isComposing) return;
+    if (target instanceof HTMLInputElement && event.key !== "Tab") {
+      if (!["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+      event.preventDefault();
+      // Only searchable rows have textValue. Never fall through to "Remove from group".
+      const results = enabledItems(panel).filter((item) => item.hasAttribute("data-text-value"));
+      if (event.key === "Enter") results[0]?.click();
+      else (event.key === "ArrowUp" ? results.at(-1) : results[0])?.focus();
+      return;
+    }
+    if (event.key === "ArrowUp" && target === enabledItems(panel)[0]) {
+      const search = panel.querySelector<HTMLInputElement>('input[type="search"]');
+      if (search) {
+        event.preventDefault();
+        search.focus();
+        return;
+      }
+    }
     // Set before the key moves focus, so the highlight it lands on jumps.
     setGlide(false);
     if (onKeyDown?.(event)) return;
@@ -230,6 +253,12 @@ export function MenuPanel({
       animate="shown"
       exit="gone"
       onKeyDown={handleKeyDown}
+      onInput={(event) => {
+        if (event.target instanceof HTMLInputElement) {
+          event.currentTarget.scrollTop = 0;
+          setActiveId(null);
+        }
+      }}
       onPointerMove={(event) => {
         if (event.pointerType !== "touch") setGlide(true);
       }}
@@ -237,13 +266,17 @@ export function MenuPanel({
         // Only this panel's own rows: a submenu's panel tracks its own.
         if (event.target.closest("[data-menu-panel]") === event.currentTarget)
           lastFocused.current = event.target;
-        if (event.target === event.currentTarget) setActiveId(null);
+        if (event.target === event.currentTarget || event.target instanceof HTMLInputElement) setActiveId(null);
       }}
       onPointerEnter={onPointerEnter}
       onPointerLeave={(event) => {
         // Leaving the panel drops the highlight, unless the row it sits on
         // owns the open submenu the pointer is heading into.
         if (event.pointerType === "touch" || openSub) return;
+        if (document.activeElement instanceof HTMLInputElement) {
+          setActiveId(null);
+          return;
+        }
         const panel = panelRef.current;
         if (panel?.contains(document.activeElement)) panel.focus({ preventScroll: true });
       }}
@@ -257,6 +290,7 @@ export function MenuPanel({
       }}
       className={cn(
         "fixed z-[100] min-w-48 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-background p-2 text-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)] outline-none",
+        "has-[input[type=search]]:scroll-pt-12",
         parent && "z-[101]",
         className,
       )}

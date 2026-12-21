@@ -1,4 +1,5 @@
 import { Check, Globe } from 'lucide-react';
+import { MenuChoices } from '@/components/dropdown-search';
 import { Button } from '@/components/motion/button/base';
 import {
   DropdownMenu,
@@ -42,22 +43,27 @@ export function LanguageSwitcher({ compact = true, align = 'end' }: LanguageSwit
 
       <DropdownMenuContent align={align} className="w-48">
         <DropdownMenuLabel>{t('common.language')}</DropdownMenuLabel>
-        {SUPPORTED_LOCALES.map((opt) => (
-          <DropdownMenuItem
-            key={opt.code}
-            textValue={`${opt.nativeName} ${opt.englishName}`}
-            onSelect={() => setLocale(opt.code)}
-          >
-            <span className="truncate">{opt.nativeName}</span>
-            <DropdownMenuShortcut>
-              {opt.code === locale ? (
-                <Check className="size-3.5 text-foreground" />
-              ) : (
-                <span className="font-mono text-[10px] uppercase opacity-60">{opt.shortLabel}</span>
-              )}
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        ))}
+        <MenuChoices
+          items={SUPPORTED_LOCALES}
+          fields={(opt) => [opt.nativeName, opt.englishName, opt.code, opt.shortLabel]}
+        >
+          {(opt) => (
+            <DropdownMenuItem
+              key={opt.code}
+              textValue={`${opt.nativeName} ${opt.englishName}`}
+              onSelect={() => setLocale(opt.code)}
+            >
+              <span className="truncate">{opt.nativeName}</span>
+              <DropdownMenuShortcut>
+                {opt.code === locale ? (
+                  <Check className="size-3.5 text-foreground" />
+                ) : (
+                  <span className="font-mono text-[10px] uppercase opacity-60">{opt.shortLabel}</span>
+                )}
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
+        </MenuChoices>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -23,6 +23,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { MenuChoices } from '@/components/dropdown-search';
 import {
   BeSelect,
   OpWidget,
@@ -1191,18 +1192,21 @@ export function DashboardsPage({
                                 <DropdownMenuLabel>
                                   {t('dashboards.moveToGroup')}
                                 </DropdownMenuLabel>
-                                {groupNames.map((gName) => (
-                                  <DropdownMenuItem
-                                    key={gName}
-                                    onSelect={() => void handleMoveChartToGroup(entry, gName)}
-                                  >
-                                    <Folder className="size-3.5 text-muted-foreground" />
-                                    <span className="truncate">{gName}</span>
-                                    {spec.group === gName && (
-                                      <Check className="ml-auto size-3.5 text-blue-400" />
-                                    )}
-                                  </DropdownMenuItem>
-                                ))}
+                                <MenuChoices items={groupNames} fields={(name) => [name]}>
+                                  {(gName) => (
+                                    <DropdownMenuItem
+                                      key={gName}
+                                      textValue={gName}
+                                      onSelect={() => void handleMoveChartToGroup(entry, gName)}
+                                    >
+                                      <Folder className="size-3.5 text-muted-foreground" />
+                                      <span className="truncate">{gName}</span>
+                                      {spec.group === gName && (
+                                        <Check className="ml-auto size-3.5 text-blue-400" />
+                                      )}
+                                    </DropdownMenuItem>
+                                  )}
+                                </MenuChoices>
                                 {spec.group && (
                                   <>
                                     <DropdownMenuSeparator />

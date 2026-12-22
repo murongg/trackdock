@@ -208,13 +208,14 @@ async function fetchWithTimeout(
   }
   const controller = new AbortController();
   let timedOut = false;
+  // Keep this per-request timer referenced (it is always cleared in finally) so the event loop
+  // cannot exit while an awaited fetch is still pending.
   const timer = setTimeout(() => {
     timedOut = true;
     const err = new Error(`Trackdock upstream timed out after ${timeoutMs}ms`);
     err.name = 'TimeoutError';
     controller.abort(err);
   }, timeoutMs);
-  (timer as unknown as { unref?: () => void })?.unref?.();
   try {
     return await fetchFn(url, { ...init, signal: controller.signal });
   } catch (err) {

@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/vue",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "license": "MIT",
   "description": "Trackdock Web SDK integration for Vue",
   "type": "module",
@@ -39,6 +39,6 @@
   ],
   "peerDependencies": {
     "vue": "^3.3.0",
-    "@trackdock/web": "^0.5.1"
+    "@trackdock/web": "^0.5.2"
   }
 }

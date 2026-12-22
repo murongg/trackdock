@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/react-native",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "license": "MIT",
   "description": "Zero-dependency React Native & Expo mobile analytics SDK for Trackdock",
   "type": "module",

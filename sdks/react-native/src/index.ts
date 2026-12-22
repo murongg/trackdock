@@ -52,10 +52,10 @@ async function fetchWithTimeout(
     return fetchFn(url, init);
   }
   const controller = new AbortController();
+  // Keep this per-request timer referenced (always cleared in finally) so pending fetches time out reliably.
   const timer = setTimeout(() => {
     controller.abort(new Error(`Trackdock mobile request timed out after ${timeoutMs}ms`));
   }, timeoutMs);
-  (timer as unknown as { unref?: () => void })?.unref?.();
   try {
     return await fetchFn(url, { ...init, signal: controller.signal });
   } finally {

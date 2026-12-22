@@ -32,10 +32,30 @@ export interface BackendFilterRule {
 }
 
 const PROP_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+export const OVERVIEW_FILTER_OPS: readonly OverviewFilterOp[] = [
+  'eq',
+  'neq',
+  'in',
+  'not_in',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'is_set',
+  'is_not_set',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+] as const;
+const FILTER_OP_SET = new Set<string>(OVERVIEW_FILTER_OPS);
 const NUMERIC_OPS = new Set<OverviewFilterOp>(['gt', 'gte', 'lt', 'lte']);
 const MULTI_VALUE_OPS = new Set<OverviewFilterOp>(['in', 'not_in']);
 const VALUELESS_OPS = new Set<OverviewFilterOp>(['is_set', 'is_not_set']);
 const NEGATIVE_OPS = new Set<OverviewFilterOp>(['neq', 'not_in', 'not_contains', 'is_not_set']);
+
+export function isOverviewFilterOp(op: unknown): op is OverviewFilterOp {
+  return typeof op === 'string' && FILTER_OP_SET.has(op);
+}
 
 export function isValidCustomPropKey(key: string): boolean {
   return PROP_KEY_RE.test(key);

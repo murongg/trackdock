@@ -3,6 +3,7 @@ import {
   createContext,
   lazy,
   Suspense,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -98,10 +99,20 @@ import {
   type DashboardDto,
   type OrgMembershipDto,
   type ProjectDto,
+  type TimeBucketKey,
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { getAllowedBuckets, getDefaultBucket } from '@/lib/date-range';
+import type { OverviewFilterRule } from '@/lib/overview-filters';
 import { getProjectProfile } from '@/lib/project-type-profile';
+import {
+  loadLastToolbarRange,
+  loadProjectToolbarPreferences,
+  resolveGranularityForRangeChange,
+  saveProjectToolbarPreferences,
+  type ToolbarPreferences,
+} from '@/lib/toolbar-preferences';
 import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
 
 const EventsPage = lazy(() =>
@@ -221,6 +232,12 @@ interface WorkspaceContextValue {
   setActiveDashboardId: (id: string) => void;
   range: TimeRangeKey;
   setRange: (r: TimeRangeKey) => void;
+  granularity: TimeBucketKey;
+  setGranularity: (b: TimeBucketKey) => void;
+  filters: OverviewFilterRule[];
+  setFilters: (
+    next: OverviewFilterRule[] | ((prev: OverviewFilterRule[]) => OverviewFilterRule[]),
+  ) => void;
   refreshTick: number;
   bumpRefresh: () => void;
   liveEngine: string;
@@ -595,7 +612,14 @@ function OrgLayoutShell() {
   const navigate = useNavigate();
   const qc = useQueryClient();
 
-  const [range, setRange] = useState<TimeRangeKey>('7d');
+  const [toolbarPrefs, setToolbarPrefs] = useState<ToolbarPreferences>(() => {
+    const initialRange = loadLastToolbarRange();
+    return {
+      range: initialRange,
+      granularity: getDefaultBucket(initialRange, Date.now(), 'UTC'),
+      filters: [],
+    };
+  });
   const [refreshTick, setRefreshTick] = useState(0);
   const [activeDashboardId, setActiveDashboardId] = useState('');
   const [editingChart, setEditingChart] = useState<{
@@ -670,6 +694,67 @@ function OrgLayoutShell() {
   const projectId = activeProject?.id;
   const projectSlug = activeProject?.slug ?? routeProjectParam;
   const clientId = activeProject?.default_client_id ?? '';
+  const projectTimezone = activeProject?.timezone ?? 'UTC';
+
+  // Hydrate remembered toolbar selections (date range, granularity, filters) per project so
+  // switching tabs, switching projects, or reloading preserves each project's active view.
+  useEffect(() => {
+    if (!clientId) return;
+    setToolbarPrefs(loadProjectToolbarPreferences(clientId, Date.now(), projectTimezone));
+  }, [clientId, projectTimezone]);
+
+  const setRange = useCallback(
+    (nextRange: TimeRangeKey) => {
+      setToolbarPrefs((prev) => {
+        const next: ToolbarPreferences = {
+          ...prev,
+          range: nextRange,
+          granularity: resolveGranularityForRangeChange(
+            prev.range,
+            nextRange,
+            prev.granularity,
+            Date.now(),
+            projectTimezone,
+          ),
+        };
+        saveProjectToolbarPreferences(clientId, next);
+        return next;
+      });
+    },
+    [clientId, projectTimezone],
+  );
+
+  const setGranularity = useCallback(
+    (nextGranularity: TimeBucketKey) => {
+      setToolbarPrefs((prev) => {
+        const allowed = getAllowedBuckets(prev.range, Date.now(), projectTimezone);
+        const safeGranularity = allowed.includes(nextGranularity)
+          ? nextGranularity
+          : getDefaultBucket(prev.range, Date.now(), projectTimezone);
+        const next: ToolbarPreferences = { ...prev, granularity: safeGranularity };
+        saveProjectToolbarPreferences(clientId, next);
+        return next;
+      });
+    },
+    [clientId, projectTimezone],
+  );
+
+  const setFilters = useCallback(
+    (
+      updater:
+        | OverviewFilterRule[]
+        | ((prev: OverviewFilterRule[]) => OverviewFilterRule[]),
+    ) => {
+      setToolbarPrefs((prev) => {
+        const nextFilters =
+          typeof updater === 'function' ? updater(prev.filters) : updater;
+        const next: ToolbarPreferences = { ...prev, filters: nextFilters };
+        saveProjectToolbarPreferences(clientId, next);
+        return next;
+      });
+    },
+    [clientId],
+  );
 
   // Canonicalize legacy UUID links in the address bar to `/<orgSlug>/<projectSlug>/...`
   // while preserving sub-routes and query parameters.
@@ -800,8 +885,12 @@ function OrgLayoutShell() {
     dashboards,
     activeDashboardId,
     setActiveDashboardId,
-    range,
+    range: toolbarPrefs.range,
     setRange,
+    granularity: toolbarPrefs.granularity,
+    setGranularity,
+    filters: toolbarPrefs.filters,
+    setFilters,
     refreshTick,
     bumpRefresh: () => {
       setRefreshTick((t) => t + 1);
@@ -1677,6 +1766,10 @@ function ProjectOverviewView() {
       canWrite={ws.canWrite}
       range={ws.range}
       onChangeRange={ws.setRange}
+      granularity={ws.granularity}
+      onChangeGranularity={ws.setGranularity}
+      filters={ws.filters}
+      onChangeFilters={ws.setFilters}
       refreshTick={ws.refreshTick}
       onRefresh={async () => {
         await ws.refreshProjects();
@@ -1953,6 +2046,8 @@ const projectPagesRoute = createRoute({
         projectType={activeProj?.project_type}
         range={ws.range}
         onChangeRange={ws.setRange}
+        granularity={ws.granularity}
+        onChangeGranularity={ws.setGranularity}
         refreshTick={ws.refreshTick}
         onRefresh={async () => {
           await ws.refreshProjects();

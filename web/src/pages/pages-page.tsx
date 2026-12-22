@@ -36,7 +36,6 @@ import {
   type TimeRangeKey,
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
-import { getDefaultBucket } from '@/lib/date-range';
 import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 import { cn } from '@/lib/utils';
 
@@ -49,6 +48,8 @@ interface PagesPageProps {
   projectType?: ProjectType;
   range: TimeRangeKey;
   onChangeRange: (r: TimeRangeKey) => void;
+  granularity: TimeBucketKey;
+  onChangeGranularity: (b: TimeBucketKey) => void;
   refreshTick: number;
   onRefresh: () => Promise<void>;
 }
@@ -170,6 +171,8 @@ export function PagesPage({
   projectType = 'web',
   range,
   onChangeRange,
+  granularity: bucket,
+  onChangeGranularity: setBucket,
   refreshTick,
   onRefresh,
 }: PagesPageProps) {
@@ -179,7 +182,6 @@ export function PagesPage({
   const isApp = normalizedType === 'app';
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
   const [search, setSearch] = useState('');
-  const [bucket, setBucket] = useState<TimeBucketKey>(() => getDefaultBucket(range, Date.now(), timezone));
   const [sortBy, setSortBy] = useState<SortKey>('sessions');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>({
@@ -195,10 +197,6 @@ export function PagesPage({
   useEffect(() => {
     setVisibleCols((prev) => ({ ...prev, bounce: profile.pages.defaultShowBounce }));
   }, [clientId, profile.pages.defaultShowBounce]);
-
-  useEffect(() => {
-    setBucket(getDefaultBucket(range, Date.now(), timezone));
-  }, [range, timezone]);
 
   const dateRange = useMemo(() => buildDateRange(range, Date.now(), timezone), [range, refreshTick, timezone]);
 

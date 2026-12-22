@@ -82,7 +82,7 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
-import { buildHeatCalendarMatrix, getAutoRefreshIntervalMs, getDefaultBucket } from '@/lib/date-range';
+import { buildHeatCalendarMatrix, getAutoRefreshIntervalMs } from '@/lib/date-range';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -106,6 +106,12 @@ interface OverviewPageProps {
   canWrite?: boolean;
   range: TimeRangeKey;
   onChangeRange: (r: TimeRangeKey) => void;
+  granularity: TimeBucketKey;
+  onChangeGranularity: (b: TimeBucketKey) => void;
+  filters: OverviewFilterRule[];
+  onChangeFilters: (
+    next: OverviewFilterRule[] | ((prev: OverviewFilterRule[]) => OverviewFilterRule[]),
+  ) => void;
   refreshTick: number;
   onRefresh: () => Promise<void>;
   onNavigate: (page: 'geo' | 'pages' | 'events' | 'realtime' | 'studio') => void;
@@ -201,6 +207,10 @@ export function OverviewPage({
   canWrite = true,
   range,
   onChangeRange,
+  granularity: interval,
+  onChangeGranularity: setIntervalMode,
+  filters,
+  onChangeFilters: setFilters,
   refreshTick,
   onRefresh,
   onNavigate,
@@ -209,14 +219,12 @@ export function OverviewPage({
   const { t, locale } = useAppI18n();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
-  const [interval, setIntervalMode] = useState<TimeBucketKey>(() => getDefaultBucket(range, Date.now(), timezone));
   const [activeMetric, setActiveMetric] = useState<MetricTabKey>(
     profile.overview.defaultMetric as MetricTabKey,
   );
   const [detailChartMode, setDetailChartMode] = useState<'bars' | 'line'>('line');
   const [showRevenueOverlay, setShowRevenueOverlay] = useState(false);
   const [comparePeriod, setComparePeriod] = useState(false);
-  const [filters, setFilters] = useState<OverviewFilterRule[]>([]);
   const [showAddFilter, setShowAddFilter] = useState(false);
   const [editingFilter, setEditingFilter] = useState<OverviewFilterRule | null>(null);
 
@@ -239,10 +247,6 @@ export function OverviewPage({
   const [clearingSample, setClearingSample] = useState(false);
   const [autoRefreshTick, setAutoRefreshTick] = useState(0);
   const autoRefreshMs = useMemo(() => getAutoRefreshIntervalMs(range), [range]);
-
-  useEffect(() => {
-    setIntervalMode(getDefaultBucket(range, Date.now(), timezone));
-  }, [range, timezone]);
 
   // Roll short (<= 1h) windows forward every 30s while visible, and catch up immediately
   // when returning to a backgrounded tab so 30m/1h views never freeze on an old timestamp.
@@ -272,7 +276,6 @@ export function OverviewPage({
   // Clear project-scoped transient UI state and align default tabs when switching projects or types.
   useEffect(() => {
     setShareUrl('');
-    setFilters([]);
     setEditingFilter(null);
     setShowAddFilter(false);
     setSourceSearch('');

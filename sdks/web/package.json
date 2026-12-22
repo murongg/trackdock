@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/web",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "description": "Lightweight zero-preflight browser SDK for Trackdock",
   "type": "module",

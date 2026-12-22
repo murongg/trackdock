@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/react",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "description": "Trackdock Web SDK integration for React",
   "type": "module",
@@ -41,6 +41,6 @@
   ],
   "peerDependencies": {
     "react": ">=18 <20",
-    "@trackdock/web": "^0.4.0"
+    "@trackdock/web": "^0.5.0"
   }
 }

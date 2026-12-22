@@ -99,17 +99,22 @@
     var url = (cfg.apiUrl || defaultEndpoint()).replace(/\/$/, '');
     var body = JSON.stringify(envelope);
     try {
+      // Prefer fetch(keepalive: true) with text/plain to avoid both CORS preflight and browser
+      // privacy filters that block Ping beacons; fall back to sendBeacon if fetch is unavailable.
+      if (typeof fetch === 'function') {
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: body,
+          keepalive: true,
+          credentials: 'omit',
+        }).catch(function () {});
+        return;
+      }
       if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         var blob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
-        if (navigator.sendBeacon(url, blob)) return;
+        navigator.sendBeacon(url, blob);
       }
-      fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: body,
-        keepalive: true,
-        credentials: 'omit',
-      }).catch(function () {});
     } catch (_) {}
   }
 

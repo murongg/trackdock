@@ -132,3 +132,68 @@ test('widget helpers sanitize colors, escape HTML, and render light/dark/accent 
   assert.ok(realtime.includes('Live · Last 30 minutes'));
   assert.ok(realtime.includes('/docs'));
 });
+
+test('prefers fetch keepalive with exponential retry over sendBeacon during normal activity', async () => {
+  const prevFetch = globalThis.fetch;
+  let beaconCalls = 0;
+  let fetchAttempts = 0;
+  let capturedInit;
+  Object.defineProperty(globalThis.navigator, 'sendBeacon', {
+    configurable: true,
+    value: () => {
+      beaconCalls += 1;
+      return true;
+    },
+  });
+  globalThis.fetch = async (url, init) => {
+    fetchAttempts += 1;
+    capturedInit = { url, init };
+    if (fetchAttempts === 1) return { ok: false, status: 503 };
+    if (fetchAttempts === 2) throw new Error('temporary network blip');
+    return { ok: true, status: 202 };
+  };
+
+  const client = createTrackdock({
+    clientId: 'td_pub_retry_synth',
+    apiUrl: 'https://analytics.example.test/e',
+    maxRetries: 2,
+    initialRetryDelayMs: 5,
+  });
+  try {
+    client.screenView('/pricing');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(beaconCalls, 0);
+    assert.equal(fetchAttempts, 3);
+    assert.equal(capturedInit.url, 'https://analytics.example.test/e');
+    assert.equal(capturedInit.init.keepalive, true);
+    assert.equal(capturedInit.init.headers['Content-Type'], 'text/plain;charset=UTF-8');
+  } finally {
+    client.destroy();
+    globalThis.fetch = prevFetch;
+    delete globalThis.navigator.sendBeacon;
+  }
+});
+
+test('does not retry permanent 4xx client errors', async () => {
+  const prevFetch = globalThis.fetch;
+  let fetchAttempts = 0;
+  globalThis.fetch = async () => {
+    fetchAttempts += 1;
+    return { ok: false, status: 401 };
+  };
+
+  const client = createTrackdock({
+    clientId: 'td_pub_401_synth',
+    apiUrl: 'https://analytics.example.test/e',
+    maxRetries: 2,
+    initialRetryDelayMs: 5,
+  });
+  try {
+    client.track('checkout');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(fetchAttempts, 1);
+  } finally {
+    client.destroy();
+    globalThis.fetch = prevFetch;
+  }
+});

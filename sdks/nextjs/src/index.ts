@@ -382,3 +382,176 @@ export async function fetchWidgetServerData<T = Record<string, unknown>>(
   if (!resp.ok) return null;
   return (await resp.json()) as T;
 }
+
+export interface TrackdockProxyOptions {
+  /** Upstream Trackdock server origin, e.g. `https://analytics.trackdock.dev`. */
+  apiUrl: string;
+  /**
+   * Ordered list of request headers trusted to carry the real visitor IP on your edge/proxy.
+   * Defaults to `['cf-connecting-ip', 'x-real-ip', 'x-forwarded-for', 'x-vercel-forwarded-for']`.
+   * When your app sits behind a custom proxy header (e.g. Caddy's `x-app-client-ip`), put it first.
+   */
+  trustedIpHeaders?: readonly string[];
+  fetchImpl?: typeof fetch;
+}
+
+export interface TrackdockRouteHandler {
+  (req: Request): Promise<Response>;
+  GET: (req: Request) => Promise<Response>;
+  POST: (req: Request) => Promise<Response>;
+}
+
+const DEFAULT_PROXY_IP_HEADERS = [
+  'cf-connecting-ip',
+  'x-real-ip',
+  'x-forwarded-for',
+  'x-vercel-forwarded-for',
+] as const;
+
+const PROXY_WIDGET_PATH_RE = /\/(v1\/public\/widgets\/[A-Za-z0-9_-]+\/(?:counter|badge|realtime|badge\.svg))$/;
+
+function extractProxyVisitorIp(
+  headers: Headers,
+  headerOrder: readonly string[],
+): string | undefined {
+  for (const name of headerOrder) {
+    const raw = headers.get(name);
+    if (!raw) continue;
+    const candidate = name.toLowerCase() === 'x-forwarded-for' ? raw.split(',')[0]?.trim() : raw.trim();
+    const valid = crawlerIp(candidate);
+    if (valid) return valid;
+  }
+  return undefined;
+}
+
+/**
+ * First-party reverse proxy route handler for Next.js App Router (or any Fetch-standard runtime).
+ *
+ * Mount at e.g. `app/api/t/[...path]/route.ts`:
+ * ```ts
+ * import { createTrackdockRouteHandler } from '@trackdock/nextjs';
+ * export const { GET, POST } = createTrackdockRouteHandler({ apiUrl: 'https://analytics.trackdock.dev' });
+ * ```
+ *
+ * Strictly allowlists ingest (`/e`, `/track`), scripts (`/td.js`, `/op1.js`), and public widget
+ * endpoints (`/v1/public/widgets/{token}/...`), forwarding the real end-user IP via
+ * `trackdock-client-ip` so Cloudflare orange-cloud setups preserve true visitor IPs and GeoIP.
+ */
+export function createTrackdockRouteHandler(
+  options: TrackdockProxyOptions,
+): TrackdockRouteHandler {
+  const base = options.apiUrl.replace(/\/+$/, '');
+  const ipHeaders = options.trustedIpHeaders ?? DEFAULT_PROXY_IP_HEADERS;
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+
+  const handler = async function trackdockProxyHandler(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const pathname = url.pathname;
+    const search = url.search;
+    const method = req.method.toUpperCase();
+
+    if (method === 'GET') {
+      if (pathname.endsWith('/td.js') || pathname.endsWith('/op1.js')) {
+        const scriptFile = pathname.endsWith('/op1.js') ? '/op1.js' : '/td.js';
+        try {
+          const upstream = await fetchFn(`${base}${scriptFile}${search}`, { method: 'GET' });
+          const body = await upstream.text();
+          return new Response(body, {
+            status: upstream.status,
+            headers: {
+              'content-type': upstream.headers.get('content-type') ?? 'application/javascript; charset=utf-8',
+              'cache-control': 'public, max-age=86400, stale-while-revalidate=86400',
+            },
+          });
+        } catch {
+          return new Response(JSON.stringify({ error: 'Failed to proxy Trackdock script' }), {
+            status: 502,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+      }
+
+      const widgetMatch = pathname.match(PROXY_WIDGET_PATH_RE);
+      if (widgetMatch) {
+        try {
+          const upstream = await fetchFn(`${base}/${widgetMatch[1]}${search}`, { method: 'GET' });
+          const body = await upstream.arrayBuffer();
+          const outHeaders = new Headers();
+          const ct = upstream.headers.get('content-type');
+          if (ct) outHeaders.set('content-type', ct);
+          const cc = upstream.headers.get('cache-control');
+          if (cc) outHeaders.set('cache-control', cc);
+          return new Response(body, { status: upstream.status, headers: outHeaders });
+        } catch {
+          return new Response(JSON.stringify({ error: 'Failed to proxy Trackdock widget' }), {
+            status: 502,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+      }
+
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    if (method === 'POST' && (pathname.endsWith('/e') || pathname.endsWith('/track'))) {
+      const targetPath = pathname.endsWith('/track') ? '/track' : '/e';
+      const forwardHeaders = new Headers();
+      forwardHeaders.set(
+        'content-type',
+        req.headers.get('content-type') ?? 'text/plain;charset=UTF-8',
+      );
+      const origin = req.headers.get('origin') ?? `${url.protocol}//${url.host}`;
+      forwardHeaders.set('origin', origin);
+
+      // Forward only explicit analytics/client-hint headers; never forward site cookies or auth.
+      for (const h of [
+        'user-agent',
+        'sec-ch-ua-model',
+        'sec-ch-ua-platform-version',
+        'trackdock-client-id',
+        'openpanel-client-id',
+      ]) {
+        const val = req.headers.get(h);
+        if (val) forwardHeaders.set(h, val);
+      }
+
+      const visitorIp = extractProxyVisitorIp(req.headers, ipHeaders);
+      if (visitorIp) {
+        forwardHeaders.set('trackdock-client-ip', visitorIp);
+      }
+
+      try {
+        const rawBody = await req.arrayBuffer();
+        const upstream = await fetchFn(`${base}${targetPath}${search}`, {
+          method: 'POST',
+          headers: forwardHeaders,
+          body: rawBody,
+        });
+        const respBody = await upstream.arrayBuffer();
+        return new Response(respBody, {
+          status: upstream.status,
+          headers: {
+            'content-type': upstream.headers.get('content-type') ?? 'application/json',
+          },
+        });
+      } catch {
+        return new Response(JSON.stringify({ error: 'Failed to proxy Trackdock event' }), {
+          status: 502,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+    }
+
+    return new Response(JSON.stringify({ error: 'Not found' }), {
+      status: 404,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  handler.GET = handler;
+  handler.POST = handler;
+  return handler;
+}

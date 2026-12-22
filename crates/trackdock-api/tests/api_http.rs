@@ -5288,3 +5288,121 @@ async fn embeddable_widgets_lifecycle_public_data_and_svg_badge() {
         .unwrap();
     assert_eq!(revoked.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn proxied_client_ip_separates_visitors_ignores_proxy_cf_country_and_keeps_edge_rate_limit() {
+    let (app, cid, _) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36";
+
+    // Two distinct end-users proxied through the same Cloudflare orange-cloud server IP (198.51.100.1, KR).
+    for (idx, visitor_ip) in ["203.0.113.10", "203.0.113.20"].iter().enumerate() {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/e")
+            .header("trackdock-client-id", &cid)
+            .header(header::CONTENT_TYPE, "text/plain;charset=UTF-8")
+            .header(header::USER_AGENT, ua)
+            .header("cf-connecting-ip", "198.51.100.1")
+            .header("cf-ipcountry", "KR")
+            .header("trackdock-client-ip", *visitor_ip)
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "clientId": cid,
+                    "type": "track",
+                    "payload": {
+                        "name": "screen_view",
+                        "path": format!("/page-{idx}"),
+                        "timestamp": now + (idx as i64 * 10)
+                    }
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Visitors must NOT collapse onto the proxy IP and must NOT inherit proxy's cf-ipcountry ("KR").
+    let (st, metrics) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({ "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "metrics={metrics}");
+    assert_eq!(metrics["unique_visitors"], 2);
+    assert_eq!(metrics["pageviews"], 2);
+
+    let (st_geo, countries) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/breakdown",
+        &cid,
+        "application/json",
+        Some(json!({ "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 }, "dimension": { "kind": "column", "name": "country" }, "agg": "count", "limit": 10 })),
+    )
+    .await;
+    assert_eq!(st_geo, StatusCode::OK, "countries={countries}");
+    let kr_count = countries["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["key"] == "KR")
+        .count();
+    assert_eq!(
+        kr_count, 0,
+        "proxied events must not inherit the proxy server's cf-ipcountry: {countries}"
+    );
+
+    // Rate limiting must still key on the trusted edge IP (cf-connecting-ip), so rotating
+    // trackdock-client-ip from the same edge IP cannot bypass per-IP request limits.
+    let (st_sec, sec) = send_json(&app, Method::GET, "/v1/security", &cid, "", None).await;
+    assert_eq!(st_sec, StatusCode::OK);
+    let mut updated_sec = sec.clone();
+    updated_sec["ip"]["requests"] = json!(1);
+    let (st_put, _) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/security",
+        &cid,
+        "application/json",
+        Some(updated_sec),
+    )
+    .await;
+    assert_eq!(st_put, StatusCode::OK);
+
+    let send_spoofed = |client_ip: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/e")
+            .header("trackdock-client-id", &cid)
+            .header(header::CONTENT_TYPE, "text/plain;charset=UTF-8")
+            .header(header::USER_AGENT, ua)
+            .header("cf-connecting-ip", "198.51.100.99")
+            .header("trackdock-client-ip", client_ip)
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "clientId": cid,
+                    "type": "track",
+                    "payload": { "name": "screen_view", "path": "/rl", "timestamp": now }
+                }))
+                .unwrap(),
+            ))
+            .unwrap()
+    };
+    assert_eq!(
+        app.clone().oneshot(send_spoofed("203.0.113.101")).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        app.clone().oneshot(send_spoofed("203.0.113.102")).await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}

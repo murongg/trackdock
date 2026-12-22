@@ -498,7 +498,7 @@ async fn ingest_track(
     let ip = admission.ip.to_string();
     let geo = state.geoip.lookup_str(&ip);
     let network = ip.parse().ok().and_then(|ip| state.asn.lookup_network(ip));
-    let country = if admission.trust_headers {
+    let country = if admission.trust_cf_country {
         headers
             .get("cf-ipcountry")
             .or_else(|| headers.get("x-vercel-ip-country"))

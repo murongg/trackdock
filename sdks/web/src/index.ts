@@ -38,6 +38,10 @@ export interface TrackdockOptions {
   maxBatchSize?: number;
   /** Periodic batch flush interval in ms when `maxBatchSize > 1` (default 1500). */
   flushIntervalMs?: number;
+  /** Maximum automatic retries for transient network/5xx errors when sending via fetch (default 2). */
+  maxRetries?: number;
+  /** Initial exponential backoff delay in ms before the first retry (default 500). */
+  initialRetryDelayMs?: number;
 }
 
 export interface IdentifyTraits {
@@ -72,6 +76,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
   private globalProperties: EventProperties = {};
   private queue: TrackEnvelope[] = [];
   private flushTimer?: ReturnType<typeof setInterval>;
+  private retryTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private cleanups: Array<() => void> = [];
   private lastTrackedPath?: string;
 
@@ -97,9 +102,9 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       if ((options.maxBatchSize ?? 1) > 1) {
         const interval = Math.max(250, options.flushIntervalMs ?? 1500);
         this.flushTimer = setInterval(() => this.flush(), interval);
-        const onPageHide = () => this.flush();
+        const onPageHide = () => this.flush(true);
         const onVisibilityChange = () => {
-          if (document.visibilityState === 'hidden') this.flush();
+          if (document.visibilityState === 'hidden') this.flush(true);
         };
         document.addEventListener('visibilitychange', onVisibilityChange);
         window.addEventListener('pagehide', onPageHide);
@@ -283,20 +288,24 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
     });
   }
 
-  flush(): void {
+  flush(useBeacon = false): void {
     while (this.queue.length > 0) {
       const batch = this.queue.splice(0, 100);
       const payload = batch.length === 1 ? batch[0] : batch;
-      this.transmit(payload);
+      this.transmit(payload, useBeacon);
     }
   }
 
   destroy(): void {
-    this.flush();
+    this.flush(true);
     if (this.flushTimer) {
       clearInterval(this.flushTimer);
       this.flushTimer = undefined;
     }
+    for (const timer of this.retryTimers) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
     for (const fn of this.cleanups.splice(0)) {
       fn();
     }
@@ -346,11 +355,13 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
     return value.slice(0, queryStart) + (query ? `?${query}` : '') + (hashStart === -1 ? '' : value.slice(hashStart));
   }
 
-  private transmit(body: TrackEnvelope | TrackEnvelope[]): void {
+  private transmit(body: TrackEnvelope | TrackEnvelope[], useBeacon = false): void {
     const serialized = JSON.stringify(body);
 
-    // Prefer sendBeacon with text/plain to survive page unloads and avoid CORS preflight OPTIONS.
-    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    // Use sendBeacon only during page unload/hide (where async fetch retries cannot run) or when
+    // fetch is unavailable. During normal activity, prefer fetch(keepalive: true) with text/plain
+    // to avoid both CORS preflight OPTIONS and browser privacy extensions that block Ping beacons.
+    if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
       const blob = new Blob([serialized], { type: 'text/plain;charset=UTF-8' });
       if (navigator.sendBeacon(this.endpoint, blob)) {
         return;
@@ -358,13 +369,54 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
     }
 
     if (typeof fetch === 'function') {
-      void fetch(this.endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-        body: serialized,
-        keepalive: true,
-      }).catch(() => {});
+      const maxRetries = Math.max(0, this.options.maxRetries ?? 2);
+      const baseDelay = Math.max(0, this.options.initialRetryDelayMs ?? 500);
+      this.sendWithRetry(serialized, 0, maxRetries, baseDelay);
+      return;
     }
+
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([serialized], { type: 'text/plain;charset=UTF-8' });
+      navigator.sendBeacon(this.endpoint, blob);
+    }
+  }
+
+  private sendWithRetry(
+    serialized: string,
+    attempt: number,
+    maxRetries: number,
+    baseDelay: number,
+  ): void {
+    void fetch(this.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: serialized,
+      keepalive: true,
+    })
+      .then((res) => {
+        if (!res || res.ok || res.status === 200 || res.status === 202) return;
+        // Never retry permanent 4xx errors (auth/validation/CORS); retry 429 and 5xx only.
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) return;
+        this.scheduleRetry(serialized, attempt, maxRetries, baseDelay);
+      })
+      .catch(() => {
+        this.scheduleRetry(serialized, attempt, maxRetries, baseDelay);
+      });
+  }
+
+  private scheduleRetry(
+    serialized: string,
+    attempt: number,
+    maxRetries: number,
+    baseDelay: number,
+  ): void {
+    if (attempt >= maxRetries) return;
+    const delay = baseDelay * 2 ** attempt;
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      this.sendWithRetry(serialized, attempt + 1, maxRetries, baseDelay);
+    }, delay);
+    this.retryTimers.add(timer);
   }
 
   private readUtmParams(): {

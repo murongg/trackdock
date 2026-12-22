@@ -301,8 +301,13 @@ pub struct Limiter(Arc<Mutex<Window>>);
 
 pub struct Admission {
     pub policy: Policy,
+    /// Attribution IP used for cookieless `device_id`, GeoIP, ASN, and `excluded_ips`.
     pub ip: IpAddr,
-    pub trust_headers: bool,
+    /// Edge IP trusted for rate limiting so forwarded client headers cannot bypass `ip` limits.
+    pub rate_limit_ip: IpAddr,
+    /// True only when edge country headers (`cf-ipcountry`, `x-vercel-ip-country`) belong to the
+    /// attributed visitor rather than an upstream customer proxy server.
+    pub trust_cf_country: bool,
     pub project_type: trackdock_core::ProjectType,
     pub project_domain: String,
     limiter: Limiter,
@@ -325,23 +330,38 @@ impl Admission {
         // Keep IP extraction aligned with Geo/country header trust policy: honor forwarded headers
         // when TRACKDOCK_TRUST_PROXY=true or in in-process test requests with no TCP socket peer.
         let trust_headers = state.config.trust_proxy || peer.is_none();
-        let forwarded = if trust_headers {
-            trackdock_ingest::extract_client_ip(|k| headers.get(k)?.to_str().ok())
-                .and_then(|s| s.parse().ok())
+        let header_lookup = |k: &str| headers.get(k)?.to_str().ok();
+        let attribution = if trust_headers {
+            trackdock_ingest::extract_attribution_ip(header_lookup)
         } else {
             None
         };
-        let ip = forwarded
+        let edge_ip = if trust_headers {
+            trackdock_ingest::extract_trusted_edge_ip(header_lookup)
+        } else {
+            None
+        };
+        let ip = attribution
+            .map(|a| a.ip)
             .or(peer)
             .unwrap_or(IpAddr::from([0; 4]))
             .to_canonical();
+        let rate_limit_ip = edge_ip
+            .or(peer)
+            .unwrap_or(IpAddr::from([0; 4]))
+            .to_canonical();
+        // When an upstream customer proxy forwards `trackdock-client-ip` / `openpanel-client-ip`
+        // through Cloudflare orange cloud, `cf-ipcountry` reflects the proxy host, not the visitor.
+        let trust_cf_country =
+            trust_headers && !attribution.is_some_and(|a| a.from_forwarded_client_header);
         if policy.excluded_ips.iter().any(|net| net.contains(&ip)) {
             return Ok(None);
         }
         let admission = Self {
             policy,
             ip,
-            trust_headers,
+            rate_limit_ip,
+            trust_cf_country,
             project_type: project.project_type,
             project_domain: project.domain,
             project: client.project_id,
@@ -363,7 +383,7 @@ impl Admission {
         let p = &self.policy;
         let buckets = [
             (Scope::Project, p.project),
-            (Scope::Ip(self.ip), p.ip),
+            (Scope::Ip(self.rate_limit_ip), p.ip),
             (Scope::Key(self.key), p.key),
         ]
         .map(|(scope, limits)| {

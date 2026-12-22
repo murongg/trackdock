@@ -8,6 +8,7 @@ import {
   buildTrackdockScriptProps,
   buildWidgetIframeProps,
   createAiCrawlerReporter,
+  createTrackdockRouteHandler,
   fetchWidgetServerData,
   trackEvent,
 } from '../dist/index.js';
@@ -271,4 +272,75 @@ test('Next.js widget helpers build iframe descriptors, SVG URLs, and server fetc
   assert.deepEqual(fetched, { online_visitors: 9 });
   assert.equal(capturedInit.url, 'https://analytics.example.test/v1/public/widgets/wgt_next_cnt/counter');
   assert.deepEqual(capturedInit.init.next, { revalidate: 15 });
+});
+
+test('createTrackdockRouteHandler proxies ingest, scripts, and widgets while forwarding visitor IP safely', async () => {
+  const calls = [];
+  const handler = createTrackdockRouteHandler({
+    apiUrl: 'https://analytics.example.test/',
+    trustedIpHeaders: ['x-custom-edge-ip', 'cf-connecting-ip', 'x-forwarded-for'],
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init });
+      if (String(url).endsWith('/td.js')) {
+        return new Response('window.td=window.td||function(){};', {
+          status: 200,
+          headers: { 'content-type': 'application/javascript; charset=utf-8' },
+        });
+      }
+      if (String(url).includes('/v1/public/widgets/')) {
+        return new Response(JSON.stringify({ online_visitors: 12 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ accepted: 1 }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  // 1. Proxies POST /api/t/e -> /e and writes visitor IP into trackdock-client-ip.
+  const ingestReq = new Request('https://app.example.test/api/t/e', {
+    method: 'POST',
+    headers: {
+      'content-type': 'text/plain;charset=UTF-8',
+      'user-agent': 'SyntheticBrowser/1.0',
+      origin: 'https://app.example.test',
+      'x-custom-edge-ip': '203.0.113.42',
+      'x-forwarded-for': '198.51.100.7, 10.0.0.1',
+      cookie: 'session=secret_should_not_forward',
+    },
+    body: JSON.stringify({ clientId: 'td_pub_demo', type: 'track', payload: { name: 'screen_view', path: '/' } }),
+  });
+  const ingestRes = await handler.POST(ingestReq);
+  assert.equal(ingestRes.status, 202);
+  assert.equal(calls[0].url, 'https://analytics.example.test/e');
+  const forwardedHeaders = new Headers(calls[0].init.headers);
+  assert.equal(forwardedHeaders.get('trackdock-client-ip'), '203.0.113.42');
+  assert.equal(forwardedHeaders.get('user-agent'), 'SyntheticBrowser/1.0');
+  assert.equal(forwardedHeaders.get('origin'), 'https://app.example.test');
+  assert.equal(forwardedHeaders.get('cookie'), null);
+
+  // 2. Proxies GET /api/t/td.js -> /td.js with cache headers.
+  const scriptRes = await handler.GET(new Request('https://app.example.test/api/t/td.js'));
+  assert.equal(scriptRes.status, 200);
+  assert.equal(calls[1].url, 'https://analytics.example.test/td.js');
+  assert.ok(scriptRes.headers.get('cache-control')?.includes('max-age=86400'));
+
+  // 3. Proxies GET /api/t/v1/public/widgets/wgt_demo/counter -> /v1/public/widgets/wgt_demo/counter.
+  const widgetRes = await handler.GET(
+    new Request('https://app.example.test/api/t/v1/public/widgets/wgt_demo/counter?theme=auto'),
+  );
+  assert.equal(widgetRes.status, 200);
+  assert.equal(
+    calls[2].url,
+    'https://analytics.example.test/v1/public/widgets/wgt_demo/counter?theme=auto',
+  );
+  assert.deepEqual(await widgetRes.json(), { online_visitors: 12 });
+
+  // 4. Rejects arbitrary/admin paths with 404 (never an open proxy).
+  const blockedRes = await handler.GET(new Request('https://app.example.test/api/t/v1/projects'));
+  assert.equal(blockedRes.status, 404);
+  assert.equal(calls.length, 3);
 });

@@ -474,3 +474,27 @@ pub mod share_links {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod project_widgets {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, serde::Serialize, serde::Deserialize)]
+    #[sea_orm(table_name = "project_widgets")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub project_id: Uuid,
+        pub widget_type: String,
+        pub token: String,
+        pub enabled: bool,
+        #[sea_orm(column_type = "JsonBinary")]
+        pub options_json: Json,
+        pub created_at: i64,
+        pub updated_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

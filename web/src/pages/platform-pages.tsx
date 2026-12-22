@@ -43,6 +43,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/motion/tabs';
 import { LanguageSwitcher } from '@/components/language-switcher';
 import { BeSelect } from '@/components/openpanel-layout';
 import { SdkIntegrationPanel } from '@/components/sdk-integration-panel';
+import { WidgetsSettingsPanel } from '@/components/widgets-settings-panel';
 import { ClientSettings, SecuritySettings } from '@/components/SecuritySettings';
 import {
   setStoredAuthToken,
@@ -453,7 +454,7 @@ export function SettingsPage({
   onSignOut,
 }: SettingsPageProps) {
   const t = useT();
-  const [tab, setTab] = useState<'general' | 'security' | 'clients' | 'sdk' | 'shares' | 'engine'>('general');
+  const [tab, setTab] = useState<'general' | 'security' | 'clients' | 'sdk' | 'shares' | 'widgets' | 'engine'>('general');
   const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
   const [projName, setProjName] = useState(activeProj?.name ?? '');
   const [projType, setProjType] = useState<ProjectType>(activeProj?.project_type ?? 'web');
@@ -633,6 +634,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
             <TabsTrigger value="clients">{t('settings.tab.clients')}</TabsTrigger>
             <TabsTrigger value="sdk">{t('settings.tab.sdk')}</TabsTrigger>
             <TabsTrigger value="shares">{t('settings.tab.shares')}</TabsTrigger>
+            <TabsTrigger value="widgets">{t('settings.tab.widgets')}</TabsTrigger>
             <TabsTrigger value="engine">{t('settings.tab.stack')}</TabsTrigger>
           </TabsList>
         </Tabs>
@@ -1176,6 +1178,10 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {tab === 'widgets' && clientId && (
+        <WidgetsSettingsPanel clientId={clientId} canWrite={canWrite} />
       )}
 
       {tab === 'engine' && (

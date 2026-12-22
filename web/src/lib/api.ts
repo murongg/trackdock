@@ -6,6 +6,23 @@ import {
 } from '@/lib/date-range';
 
 export { buildDateRange, type DateRangeDto, type TimeBucketKey, type TimeRangeKey };
+import type {
+  ProjectWidgetDto,
+  PublicBadgeWidgetDto,
+  PublicCounterWidgetDto,
+  PublicRealtimeWidgetDto,
+  WidgetOptionsDto,
+  WidgetType,
+} from '@/lib/widgets';
+
+export type {
+  ProjectWidgetDto,
+  PublicBadgeWidgetDto,
+  PublicCounterWidgetDto,
+  PublicRealtimeWidgetDto,
+  WidgetOptionsDto,
+  WidgetType,
+};
 
 export type FieldRefDto =
   | { kind: 'column'; name: string }
@@ -985,6 +1002,37 @@ export const trackdockApi = {
       metrics?: MetricsResultDto;
       trends?: TrendResultDto;
     };
+  },
+
+  listWidgets: (cid: string) =>
+    apiFetch<{ widgets: ProjectWidgetDto[] }>('/v1/widgets', cid),
+
+  upsertWidget: (
+    cid: string,
+    widgetType: WidgetType,
+    payload: { enabled: boolean; options?: WidgetOptionsDto },
+  ) =>
+    apiFetch<ProjectWidgetDto>(`/v1/widgets/${widgetType}`, cid, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  viewPublicWidgetCounter: async (token: string): Promise<PublicCounterWidgetDto> => {
+    const resp = await fetch(`/v1/public/widgets/${encodeURIComponent(token)}/counter`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return (await resp.json()) as PublicCounterWidgetDto;
+  },
+
+  viewPublicWidgetBadge: async (token: string): Promise<PublicBadgeWidgetDto> => {
+    const resp = await fetch(`/v1/public/widgets/${encodeURIComponent(token)}/badge`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return (await resp.json()) as PublicBadgeWidgetDto;
+  },
+
+  viewPublicWidgetRealtime: async (token: string): Promise<PublicRealtimeWidgetDto> => {
+    const resp = await fetch(`/v1/public/widgets/${encodeURIComponent(token)}/realtime`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return (await resp.json()) as PublicRealtimeWidgetDto;
   },
 
   authStatus: (bearerToken?: string) =>

@@ -5081,3 +5081,210 @@ async fn ignores_bot_user_agents_by_default_and_allows_opt_out() {
     .unwrap();
     assert_eq!(bot_opt_out_body["accepted"], 1);
 }
+
+#[tokio::test]
+async fn embeddable_widgets_lifecycle_public_data_and_svg_badge() {
+    let (app, cid, _) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // Seed a real browser screen_view so live counter, 30d badge, and realtime breakdowns have data.
+    let track_req = Request::builder()
+        .method(Method::POST)
+        .uri("/track")
+        .header("trackdock-client-id", &cid)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        )
+        .header("cf-ipcountry", "US")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "path": "/pricing",
+                    "referrer": "https://example.org/post",
+                    "timestamp": now
+                }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(track_req).await.unwrap().status(), StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Enable all 3 widget types via PUT /v1/widgets/{type}.
+    let (st_rt, rt_cfg) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/widgets/realtime",
+        &cid,
+        "application/json",
+        Some(json!({
+            "enabled": true,
+            "options": {
+                "show_countries": true,
+                "show_referrers": false,
+                "show_paths": true,
+                "show_branding": true
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_rt, StatusCode::OK, "rt_cfg={rt_cfg}");
+    let rt_token = rt_cfg["token"].as_str().unwrap().to_string();
+
+    let (st_cnt, cnt_cfg) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/widgets/counter",
+        &cid,
+        "application/json",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st_cnt, StatusCode::OK);
+    let cnt_token = cnt_cfg["token"].as_str().unwrap().to_string();
+
+    let (st_bdg, bdg_cfg) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/widgets/badge",
+        &cid,
+        "application/json",
+        Some(json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(st_bdg, StatusCode::OK);
+    let bdg_token = bdg_cfg["token"].as_str().unwrap().to_string();
+
+    // GET /v1/widgets lists all 3 widgets.
+    let (st_list, list_body) = send_json(&app, Method::GET, "/v1/widgets", &cid, "", None).await;
+    assert_eq!(st_list, StatusCode::OK);
+    assert_eq!(list_body["widgets"].as_array().unwrap().len(), 3);
+
+    // Public counter endpoint returns live count without auth headers.
+    let cnt_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/v1/public/widgets/{cnt_token}/counter"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cnt_resp.status(), StatusCode::OK);
+    let cnt_data: Value =
+        serde_json::from_slice(&cnt_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(cnt_data["online_visitors"], 1);
+
+    // Cross-type token misuse must return 404.
+    let wrong_type = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/v1/public/widgets/{cnt_token}/badge"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_type.status(), StatusCode::NOT_FOUND);
+
+    // Public realtime respects options: paths enabled, referrers disabled.
+    let rt_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/v1/public/widgets/{rt_token}/realtime"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rt_resp.status(), StatusCode::OK);
+    let rt_data: Value =
+        serde_json::from_slice(&rt_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(rt_data["online_visitors"], 1);
+    assert_eq!(rt_data["per_minute"].as_array().unwrap().len(), 30);
+    assert_eq!(rt_data["referrers"].as_array().unwrap().len(), 0);
+    assert!(rt_data["paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["key"] == "/pricing"));
+
+    // Public badge JSON & dynamic SVG (including theme=auto and flat style).
+    let bdg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/v1/public/widgets/{bdg_token}/badge"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bdg_resp.status(), StatusCode::OK);
+    let bdg_data: Value =
+        serde_json::from_slice(&bdg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(bdg_data["visitors_30d"], 1);
+
+    let svg_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "/v1/public/widgets/{bdg_token}/badge.svg?style=card&theme=auto&color=%233b82f6"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(svg_resp.status(), StatusCode::OK);
+    assert_eq!(
+        svg_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/svg+xml; charset=utf-8"
+    );
+    let svg_text =
+        String::from_utf8(svg_resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+            .unwrap();
+    assert!(svg_text.contains("<svg"));
+    assert!(svg_text.contains("@media(prefers-color-scheme:dark)"));
+    assert!(svg_text.contains("#3b82f6"));
+
+    // Disabling a widget preserves its token and immediately revokes public access (404).
+    let (st_off, off_cfg) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/widgets/badge",
+        &cid,
+        "application/json",
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(st_off, StatusCode::OK);
+    assert_eq!(off_cfg["token"], bdg_token);
+    assert_eq!(off_cfg["enabled"], false);
+
+    let revoked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/v1/public/widgets/{bdg_token}/badge.svg"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::NOT_FOUND);
+}

@@ -4,6 +4,16 @@ import { createContext, useContext, useEffect } from 'react';
 import { createTrackdock, type TrackdockClient, type TrackdockOptions } from '@trackdock/web';
 
 export { createTrackdock, type TrackdockClient, type TrackdockOptions } from '@trackdock/web';
+export {
+  TrackdockBadge,
+  TrackdockCounter,
+  TrackdockRealtime,
+  type TrackdockBadgeProps,
+  type TrackdockBadgeTheme,
+  type TrackdockCounterProps,
+  type TrackdockRealtimeProps,
+  type TrackdockWidgetTheme,
+} from './widgets.js';
 
 export type TrackdockProps = Pick<TrackdockOptions,
   'clientId' | 'apiUrl' | 'trackScreenViews' | 'trackOutgoingLinks' | 'trackAttributes' | 'excludePaths' | 'redactParams'

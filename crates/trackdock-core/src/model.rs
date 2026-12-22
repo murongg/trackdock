@@ -507,6 +507,72 @@ pub struct ShareLinkRecord {
     pub created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetType {
+    Realtime,
+    Counter,
+    Badge,
+}
+
+impl WidgetType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Realtime => "realtime",
+            Self::Counter => "counter",
+            Self::Badge => "badge",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "realtime" => Some(Self::Realtime),
+            "counter" => Some(Self::Counter),
+            "badge" => Some(Self::Badge),
+            _ => None,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetOptions {
+    #[serde(default = "default_true")]
+    pub show_countries: bool,
+    #[serde(default = "default_true")]
+    pub show_referrers: bool,
+    #[serde(default)]
+    pub show_paths: bool,
+    #[serde(default = "default_true")]
+    pub show_branding: bool,
+}
+
+impl Default for WidgetOptions {
+    fn default() -> Self {
+        Self {
+            show_countries: true,
+            show_referrers: true,
+            show_paths: false,
+            show_branding: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectWidgetRecord {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub widget_type: WidgetType,
+    pub token: String,
+    pub enabled: bool,
+    pub options: WidgetOptions,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
 fn default_org_status() -> String {
     "active".to_string()
 }

@@ -19,16 +19,17 @@ use trackdock_core::{
     AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
     ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings,
     LinkOAuthResult, MetadataStore, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary,
-    OrgRole, OrganizationRecord, ProjectRecord, ProjectSettings, ProjectType, ShareLinkRecord, TrackdockError,
-    TrackdockResult, UserOAuthAccountRecord, UserRecord,
+    OrgRole, OrganizationRecord, ProjectRecord, ProjectSettings, ProjectType, ProjectWidgetRecord,
+    ShareLinkRecord, TrackdockError, TrackdockResult, UserOAuthAccountRecord, UserRecord,
+    WidgetOptions, WidgetType,
 };
 use trackdock_ingest::hash_secret;
 use uuid::Uuid;
 
 use crate::entities::{
     alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards,
-    event_receipts, org_invitations, org_members, organizations, projects, share_links,
-    system_state, user_oauth_accounts, users,
+    event_receipts, org_invitations, org_members, organizations, project_widgets, projects,
+    share_links, system_state, user_oauth_accounts, users,
 };
 
 fn role_rank(role: OrgRole) -> u8 {
@@ -440,6 +441,21 @@ fn to_share_tuple(m: share_links::Model) -> (ShareLinkRecord, Option<String>) {
         created_at_ms: m.created_at,
     };
     (rec, m.password_hash)
+}
+
+fn to_widget_record(m: project_widgets::Model) -> ProjectWidgetRecord {
+    let widget_type = WidgetType::from_str_opt(&m.widget_type).unwrap_or(WidgetType::Realtime);
+    let options: WidgetOptions = serde_json::from_value(m.options_json).unwrap_or_default();
+    ProjectWidgetRecord {
+        id: m.id,
+        project_id: m.project_id,
+        widget_type,
+        token: m.token,
+        enabled: m.enabled,
+        options,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
 }
 
 #[async_trait]
@@ -1492,6 +1508,78 @@ impl MetadataStore for SeaOrmMetadataStore {
         Ok(res.rows_affected > 0)
     }
 
+    async fn list_project_widgets(
+        &self,
+        project_id: Uuid,
+    ) -> TrackdockResult<Vec<ProjectWidgetRecord>> {
+        let rows = project_widgets::Entity::find()
+            .filter(project_widgets::Column::ProjectId.eq(project_id))
+            .order_by_asc(project_widgets::Column::CreatedAt)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_widget_record).collect())
+    }
+
+    async fn upsert_project_widget(
+        &self,
+        project_id: Uuid,
+        widget_type: WidgetType,
+        enabled: bool,
+        options: WidgetOptions,
+    ) -> TrackdockResult<ProjectWidgetRecord> {
+        let now = Utc::now().timestamp_millis();
+        let type_str = widget_type.as_str().to_string();
+        let options_json = serde_json::to_value(&options)
+            .map_err(|e| TrackdockError::Internal(format!("serialize widget options: {e}")))?;
+
+        let existing = project_widgets::Entity::find()
+            .filter(project_widgets::Column::ProjectId.eq(project_id))
+            .filter(project_widgets::Column::WidgetType.eq(type_str.as_str()))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?;
+
+        if let Some(row) = existing {
+            // Preserve the widget's token across enable/disable/option updates so existing
+            // website embeds resume seamlessly if a user temporarily toggles a widget off.
+            let mut active: project_widgets::ActiveModel = row.into();
+            active.enabled = Set(enabled);
+            active.options_json = Set(options_json);
+            active.updated_at = Set(now);
+            let updated = active.update(&self.write_db).await.map_err(map_db)?;
+            return Ok(to_widget_record(updated));
+        }
+
+        let token = format!("wgt_{}", &Uuid::new_v4().simple().to_string()[..16]);
+        let inserted = project_widgets::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            project_id: Set(project_id),
+            widget_type: Set(type_str),
+            token: Set(token),
+            enabled: Set(enabled),
+            options_json: Set(options_json),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_widget_record(inserted))
+    }
+
+    async fn resolve_project_widget(
+        &self,
+        token: &str,
+    ) -> TrackdockResult<Option<ProjectWidgetRecord>> {
+        let row = project_widgets::Entity::find()
+            .filter(project_widgets::Column::Token.eq(token))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_widget_record))
+    }
+
     async fn count_users(&self) -> TrackdockResult<u64> {
         users::Entity::find()
             .count(&self.read_db)
@@ -2469,6 +2557,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             "alert_rules": alert_rules::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "alert_deliveries": alert_deliveries::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "share_links": share_links::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "project_widgets": project_widgets::Entity::find().all(&self.read_db).await.map_err(map_db)?,
         }))
     }
 
@@ -2512,6 +2601,10 @@ impl MetadataStore for SeaOrmMetadataStore {
                 .map_err(|e| TrackdockError::InvalidInput(format!("snapshot alert_deliveries: {e}")))?;
         let shares: Vec<share_links::Model> = serde_json::from_value(parse_vec("share_links"))
             .map_err(|e| TrackdockError::InvalidInput(format!("snapshot share_links: {e}")))?;
+        let widgets: Vec<project_widgets::Model> =
+            serde_json::from_value(parse_vec("project_widgets")).map_err(|e| {
+                TrackdockError::InvalidInput(format!("snapshot project_widgets: {e}"))
+            })?;
 
         let project_count = projs.len();
         let tx = self.write_db.begin().await.map_err(map_db)?;
@@ -2637,6 +2730,17 @@ impl MetadataStore for SeaOrmMetadataStore {
             let am: share_links::ActiveModel = row.into();
             let _ = share_links::Entity::insert(am)
                 .on_conflict(OnConflict::column(share_links::Column::Id).do_nothing().to_owned())
+                .exec(&tx)
+                .await;
+        }
+        for row in widgets {
+            let am: project_widgets::ActiveModel = row.into();
+            let _ = project_widgets::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::column(project_widgets::Column::Id)
+                        .do_nothing()
+                        .to_owned(),
+                )
                 .exec(&tx)
                 .await;
         }
@@ -3001,6 +3105,29 @@ macro_rules! delegate_metadata_store {
                 share_id: uuid::Uuid,
             ) -> trackdock_core::TrackdockResult<bool> {
                 self.$field.delete_share_link(project_id, share_id).await
+            }
+            async fn list_project_widgets(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ProjectWidgetRecord>> {
+                self.$field.list_project_widgets(project_id).await
+            }
+            async fn upsert_project_widget(
+                &self,
+                project_id: uuid::Uuid,
+                widget_type: trackdock_core::WidgetType,
+                enabled: bool,
+                options: trackdock_core::WidgetOptions,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ProjectWidgetRecord> {
+                self.$field
+                    .upsert_project_widget(project_id, widget_type, enabled, options)
+                    .await
+            }
+            async fn resolve_project_widget(
+                &self,
+                token: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectWidgetRecord>> {
+                self.$field.resolve_project_widget(token).await
             }
             async fn count_users(&self) -> trackdock_core::TrackdockResult<u64> {
                 self.$field.count_users().await

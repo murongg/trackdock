@@ -166,6 +166,15 @@ const SettingsPage = lazy(() =>
 const PublicSharePage = lazy(() =>
   import('@/pages/public-share-page').then((m) => ({ default: m.PublicSharePage })),
 );
+const PublicCounterWidgetPage = lazy(() =>
+  import('@/pages/widget-pages').then((m) => ({ default: m.PublicCounterWidgetPage })),
+);
+const PublicBadgeWidgetPage = lazy(() =>
+  import('@/pages/widget-pages').then((m) => ({ default: m.PublicBadgeWidgetPage })),
+);
+const PublicRealtimeWidgetPage = lazy(() =>
+  import('@/pages/widget-pages').then((m) => ({ default: m.PublicRealtimeWidgetPage })),
+);
 const RealtimePage = lazy(() =>
   import('@/pages/realtime-page').then((m) => ({ default: m.RealtimePage })),
 );
@@ -594,6 +603,60 @@ const shareRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/share/$token',
   component: ShareRoutePage,
+});
+
+const parseWidgetTheme = (raw: unknown): 'auto' | 'light' | 'dark' =>
+  raw === 'light' || raw === 'dark' || raw === 'auto' ? raw : 'auto';
+const parseBadgeTheme = (raw: unknown): 'auto' | 'light' | 'dark' | 'accent' =>
+  raw === 'light' || raw === 'dark' || raw === 'auto' || raw === 'accent' ? raw : 'dark';
+const parseWidgetSurface = (raw: unknown): 'card' | 'transparent' =>
+  raw === 'transparent' ? 'transparent' : 'card';
+
+const widgetCounterRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/widget/counter',
+  validateSearch: (search: Record<string, unknown>) => ({
+    shareId: typeof search.shareId === 'string' ? search.shareId : '',
+    theme: parseWidgetTheme(search.theme),
+    style: (search.style === 'minimal' ? 'minimal' : 'pill') as 'pill' | 'minimal',
+    bg: parseWidgetSurface(search.bg),
+    color: typeof search.color === 'string' ? search.color : undefined,
+    label: typeof search.label === 'string' ? search.label : undefined,
+  }),
+  component: function WidgetCounterRouteView() {
+    const search = widgetCounterRoute.useSearch();
+    return <PublicCounterWidgetPage search={search} />;
+  },
+});
+
+const widgetBadgeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/widget/badge',
+  validateSearch: (search: Record<string, unknown>) => ({
+    shareId: typeof search.shareId === 'string' ? search.shareId : '',
+    theme: parseBadgeTheme(search.theme),
+    color: typeof search.color === 'string' ? search.color : undefined,
+    label: typeof search.label === 'string' ? search.label : undefined,
+  }),
+  component: function WidgetBadgeRouteView() {
+    const search = widgetBadgeRoute.useSearch();
+    return <PublicBadgeWidgetPage search={search} />;
+  },
+});
+
+const widgetRealtimeRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/widget/realtime',
+  validateSearch: (search: Record<string, unknown>) => ({
+    shareId: typeof search.shareId === 'string' ? search.shareId : '',
+    theme: parseWidgetTheme(search.theme),
+    bg: parseWidgetSurface(search.bg),
+    color: typeof search.color === 'string' ? search.color : undefined,
+  }),
+  component: function WidgetRealtimeRouteView() {
+    const search = widgetRealtimeRoute.useSearch();
+    return <PublicRealtimeWidgetPage search={search} />;
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -2399,6 +2462,9 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   inviteRoute,
   shareRoute,
+  widgetCounterRoute,
+  widgetBadgeRoute,
+  widgetRealtimeRoute,
   orgRoute.addChildren([
     orgIndexRoute,
     orgMembersRoute,

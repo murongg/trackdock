@@ -13,9 +13,10 @@ use crate::{
     LiveStatsResult, MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord,
     OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
     ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord,
-    ProjectSettings, ReplaySegment, ReplaySessionSummary, RetentionQuery, RetentionResult,
-    SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery, ShareLinkRecord,
-    TimelinePage, TrackdockResult, TrendQuery, TrendResult, UserOAuthAccountRecord, UserRecord,
+    ProjectSettings, ProjectWidgetRecord, ReplaySegment, ReplaySessionSummary, RetentionQuery,
+    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery,
+    ShareLinkRecord, TimelinePage, TrackdockResult, TrendQuery, TrendResult,
+    UserOAuthAccountRecord, UserRecord, WidgetOptions, WidgetType,
 };
 
 /// A numeric series or a non-currency dimension has no way to represent mixed units.
@@ -371,6 +372,22 @@ pub trait MetadataStore: Send + Sync {
         token: &str,
     ) -> TrackdockResult<Option<(ShareLinkRecord, Option<String>)>>;
     async fn delete_share_link(&self, project_id: Uuid, share_id: Uuid) -> TrackdockResult<bool>;
+
+    async fn list_project_widgets(
+        &self,
+        project_id: Uuid,
+    ) -> TrackdockResult<Vec<ProjectWidgetRecord>>;
+    async fn upsert_project_widget(
+        &self,
+        project_id: Uuid,
+        widget_type: WidgetType,
+        enabled: bool,
+        options: WidgetOptions,
+    ) -> TrackdockResult<ProjectWidgetRecord>;
+    async fn resolve_project_widget(
+        &self,
+        token: &str,
+    ) -> TrackdockResult<Option<ProjectWidgetRecord>>;
 
     async fn count_users(&self) -> TrackdockResult<u64>;
     async fn register_user(

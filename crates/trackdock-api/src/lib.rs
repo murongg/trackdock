@@ -7,6 +7,7 @@ pub mod realtime;
 mod routes_admin;
 mod routes_platform;
 mod security;
+mod widgets;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, Extensions, HeaderMap, StatusCode, Uri};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_core::Stream;
@@ -238,6 +239,25 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/public/share/{token}",
             get(routes_platform::view_public_share),
+        )
+        // Embeddable Public Widgets (Realtime, Counter, Badge + SVG)
+        .route("/v1/widgets", get(widgets::list_widgets))
+        .route("/v1/widgets/{widget_type}", put(widgets::upsert_widget))
+        .route(
+            "/v1/public/widgets/{token}/counter",
+            get(widgets::public_widget_counter),
+        )
+        .route(
+            "/v1/public/widgets/{token}/badge",
+            get(widgets::public_widget_badge),
+        )
+        .route(
+            "/v1/public/widgets/{token}/realtime",
+            get(widgets::public_widget_realtime),
+        )
+        .route(
+            "/v1/public/widgets/{token}/badge.svg",
+            get(widgets::public_widget_badge_svg),
         )
         // Real-Time Alerts
         .route(

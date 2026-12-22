@@ -194,7 +194,9 @@ jobs:
         uses: orhun/git-cliff-action@v4
         with:
           config: cliff.toml
-          args: --current --strip all
+          # Use --latest (filtered by cliff.toml tag_pattern ^vX.Y.Z) rather than --current so
+          # co-located sdk-v* tags on the same commit never cause git-cliff to reject HEAD.
+          args: --latest --strip all
         env:
           OUTPUT: release-notes.md
 

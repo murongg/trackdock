@@ -36,6 +36,15 @@ test('Embeddable widget components render SSR-safe markup for light, dark, and a
   assert.ok(counterHtml.includes('reading now'));
   assert.ok(counterHtml.includes('Powered by Trackdock'));
 
+  const hiddenBrandHtml = renderToString(
+    createElement(sdk.TrackdockCounter, {
+      apiUrl: 'https://analytics.example.test',
+      shareId: 'wgt_counter_synth',
+      showBranding: false,
+    }),
+  );
+  assert.ok(!hiddenBrandHtml.includes('Powered by Trackdock'));
+
   const badgeHtml = renderToString(
     createElement(sdk.TrackdockBadge, {
       apiUrl: 'https://analytics.example.test',

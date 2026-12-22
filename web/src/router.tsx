@@ -611,6 +611,11 @@ const parseBadgeTheme = (raw: unknown): 'auto' | 'light' | 'dark' | 'accent' =>
   raw === 'light' || raw === 'dark' || raw === 'auto' || raw === 'accent' ? raw : 'dark';
 const parseWidgetSurface = (raw: unknown): 'card' | 'transparent' =>
   raw === 'transparent' ? 'transparent' : 'card';
+const parseOptionalBool = (raw: unknown): boolean | undefined => {
+  if (raw === false || raw === 'false' || raw === '0') return false;
+  if (raw === true || raw === 'true' || raw === '1') return true;
+  return undefined;
+};
 
 const widgetCounterRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -622,6 +627,7 @@ const widgetCounterRoute = createRoute({
     bg: parseWidgetSurface(search.bg),
     color: typeof search.color === 'string' ? search.color : undefined,
     label: typeof search.label === 'string' ? search.label : undefined,
+    branding: parseOptionalBool(search.branding),
   }),
   component: function WidgetCounterRouteView() {
     const search = widgetCounterRoute.useSearch();
@@ -637,6 +643,7 @@ const widgetBadgeRoute = createRoute({
     theme: parseBadgeTheme(search.theme),
     color: typeof search.color === 'string' ? search.color : undefined,
     label: typeof search.label === 'string' ? search.label : undefined,
+    branding: parseOptionalBool(search.branding),
   }),
   component: function WidgetBadgeRouteView() {
     const search = widgetBadgeRoute.useSearch();
@@ -652,6 +659,7 @@ const widgetRealtimeRoute = createRoute({
     theme: parseWidgetTheme(search.theme),
     bg: parseWidgetSurface(search.bg),
     color: typeof search.color === 'string' ? search.color : undefined,
+    branding: parseOptionalBool(search.branding),
   }),
   component: function WidgetRealtimeRouteView() {
     const search = widgetRealtimeRoute.useSearch();

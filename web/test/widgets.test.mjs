@@ -80,8 +80,13 @@ test('builds embed URLs, SVG badge URLs, and copy-paste snippets accurately', ()
   const wcCode = buildWidgetWebComponentSnippet('realtime', origin, 'wgt_3', {
     theme: 'auto',
     bg: 'transparent',
+    showBranding: false,
   });
   assert.ok(wcCode.includes('registerTrackdockWidgets'));
   assert.ok(wcCode.includes('<trackdock-realtime'));
   assert.ok(wcCode.includes('transparent'));
+  assert.ok(wcCode.includes('show-branding="false"'));
+
+  const noBrandUrl = buildWidgetEmbedUrl(origin, 'counter', 'wgt_4', { showBranding: false });
+  assert.ok(noBrandUrl.includes('branding=false'));
 });

@@ -268,6 +268,7 @@ export interface TrackdockNextWidgetOptions {
   color?: string;
   style?: 'pill' | 'minimal' | 'card' | 'flat';
   label?: string;
+  showBranding?: boolean;
 }
 
 export interface TrackdockNextIframeDescriptor {
@@ -305,6 +306,7 @@ export function buildWidgetIframeProps(
   if (hex) qs.set('color', hex);
   if (type === 'counter' && options.style === 'minimal') qs.set('style', 'minimal');
   if (options.label?.trim()) qs.set('label', options.label.trim().slice(0, 24));
+  if (options.showBranding === false) qs.set('branding', 'false');
   const src = `${base}/widget/${type}?${qs.toString()}`;
 
   if (type === 'counter') {

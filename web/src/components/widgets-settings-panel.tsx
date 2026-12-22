@@ -143,15 +143,21 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
   const previewBadgeThemeParam: BadgeTheme =
     badgeTheme === 'auto' ? previewStage : badgeTheme;
 
-  // Generated embed URLs for copy/paste (respects user's chosen `auto` / `light` / `dark`)
+  // Generated embed URLs for copy/paste (respects user's chosen `auto` / `light` / `dark` and branding toggle)
   const rtEmbedUrl = rtWidget?.enabled
-    ? buildWidgetEmbedUrl(origin, 'realtime', rtWidget.token, { theme, bg: surface, color: accent })
+    ? buildWidgetEmbedUrl(origin, 'realtime', rtWidget.token, {
+        theme,
+        bg: surface,
+        color: accent,
+        showBranding: rtOpts.show_branding,
+      })
     : '';
   const rtPreviewUrl = rtWidget?.enabled
     ? buildWidgetEmbedUrl(origin, 'realtime', rtWidget.token, {
         theme: previewThemeParam,
         bg: surface,
         color: accent,
+        showBranding: rtOpts.show_branding,
       })
     : '';
   const cntEmbedUrl = cntWidget?.enabled
@@ -161,6 +167,7 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
         color: accent,
         style: counterVariant,
         label: counterLabel,
+        showBranding: cntOpts.show_branding,
       })
     : '';
   const cntPreviewUrl = cntWidget?.enabled
@@ -170,6 +177,7 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
         color: accent,
         style: counterVariant,
         label: counterLabel,
+        showBranding: cntOpts.show_branding,
       })
     : '';
   const bdgEmbedUrl = bdgWidget?.enabled
@@ -177,6 +185,7 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
         theme: badgeTheme,
         color: accent,
         label: badgeLabel,
+        showBranding: bdgOpts.show_branding,
       })
     : '';
   const bdgSvgUrl = bdgWidget?.enabled
@@ -422,23 +431,27 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                           theme,
                           bg: surface,
                           color: accent,
+                          showBranding: rtOpts.show_branding,
                         })
                       : rtCodeTab === 'vue'
                         ? buildWidgetVueSnippet('realtime', origin, rtWidget.token, {
                             theme,
                             bg: surface,
                             color: accent,
+                            showBranding: rtOpts.show_branding,
                           })
                         : rtCodeTab === 'solid'
                           ? buildWidgetSolidSnippet('realtime', origin, rtWidget.token, {
                               theme,
                               bg: surface,
                               color: accent,
+                              showBranding: rtOpts.show_branding,
                             })
                           : buildWidgetWebComponentSnippet('realtime', origin, rtWidget.token, {
                               theme,
                               bg: surface,
                               color: accent,
+                              showBranding: rtOpts.show_branding,
                             })
                 }
               />
@@ -540,6 +553,7 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                           color: accent,
                           style: counterVariant,
                           label: counterLabel,
+                          showBranding: cntOpts.show_branding,
                         })
                       : cntCodeTab === 'vue'
                         ? buildWidgetVueSnippet('counter', origin, cntWidget.token, {
@@ -547,6 +561,7 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                             color: accent,
                             style: counterVariant,
                             label: counterLabel,
+                            showBranding: cntOpts.show_branding,
                           })
                         : cntCodeTab === 'solid'
                           ? buildWidgetSolidSnippet('counter', origin, cntWidget.token, {
@@ -554,12 +569,14 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                               color: accent,
                               style: counterVariant,
                               label: counterLabel,
+                              showBranding: cntOpts.show_branding,
                             })
                           : buildWidgetWebComponentSnippet('counter', origin, cntWidget.token, {
                               theme,
                               color: accent,
                               style: counterVariant,
                               label: counterLabel,
+                              showBranding: cntOpts.show_branding,
                             })
                 }
               />
@@ -685,23 +702,27 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                             theme: badgeTheme,
                             color: accent,
                             label: badgeLabel,
+                            showBranding: bdgOpts.show_branding,
                           })
                         : bdgCodeTab === 'vue'
                           ? buildWidgetVueSnippet('badge', origin, bdgWidget.token, {
                               theme: badgeTheme,
                               color: accent,
                               label: badgeLabel,
+                              showBranding: bdgOpts.show_branding,
                             })
                           : bdgCodeTab === 'solid'
                             ? buildWidgetSolidSnippet('badge', origin, bdgWidget.token, {
                                 theme: badgeTheme,
                                 color: accent,
                                 label: badgeLabel,
+                                showBranding: bdgOpts.show_branding,
                               })
                             : buildWidgetWebComponentSnippet('badge', origin, bdgWidget.token, {
                                 theme: badgeTheme,
                                 color: accent,
                                 label: badgeLabel,
+                                showBranding: bdgOpts.show_branding,
                               })
                 }
               />

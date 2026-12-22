@@ -41,6 +41,7 @@ export function TrackdockCounter(props: TrackdockCounterProps): JSX.Element {
       variant: props.variant,
       accentColor: props.accentColor,
       label: props.label,
+      showBranding: props.showBranding,
       pollIntervalMs: props.pollIntervalMs,
     });
     onCleanup(() => handle.destroy());
@@ -64,6 +65,7 @@ export function TrackdockBadge(props: TrackdockBadgeProps): JSX.Element {
       theme: props.theme,
       accentColor: props.accentColor,
       label: props.label,
+      showBranding: props.showBranding,
       href: props.href,
     });
     onCleanup(() => handle.destroy());

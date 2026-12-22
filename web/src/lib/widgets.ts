@@ -100,6 +100,7 @@ export interface EmbedAppearanceParams {
   color?: string;
   style?: CounterVariant | BadgeStyle;
   label?: string;
+  showBranding?: boolean;
 }
 
 export function buildWidgetEmbedUrl(
@@ -128,6 +129,9 @@ export function buildWidgetEmbedUrl(
   }
   if (params.label?.trim()) {
     qs.set('label', params.label.trim().slice(0, 24));
+  }
+  if (params.showBranding === false) {
+    qs.set('branding', 'false');
   }
   return `${base}/widget/${type}?${qs.toString()}`;
 }
@@ -191,6 +195,7 @@ export function buildWidgetReactSnippet(
   ];
   if (params.theme) props.push(`theme="${params.theme}"`);
   if (color !== DEFAULT_WIDGET_ACCENT) props.push(`accentColor="${color}"`);
+  if (params.showBranding === false) props.push(`showBranding={false}`);
   if (type === 'counter') {
     if (params.style === 'minimal') props.push(`variant="minimal"`);
     if (params.label?.trim()) props.push(`label="${params.label.trim().slice(0, 24)}"`);
@@ -221,6 +226,7 @@ export function buildWidgetVueSnippet(
   const attrs: string[] = [`api-url="${base}"`, `share-id="${token}"`];
   if (params.theme) attrs.push(`theme="${params.theme}"`);
   if (color !== DEFAULT_WIDGET_ACCENT) attrs.push(`accent-color="${color}"`);
+  if (params.showBranding === false) attrs.push(':show-branding="false"');
   if (type === 'counter' && params.style === 'minimal') attrs.push('variant="minimal"');
   if (type !== 'realtime' && params.label?.trim()) {
     attrs.push(`label="${params.label.trim().slice(0, 24)}"`);
@@ -253,6 +259,7 @@ export function buildWidgetWebComponentSnippet(
   const attrs: string[] = [`api-url="${base}"`, `share-id="${token}"`];
   if (params.theme) attrs.push(`theme="${params.theme}"`);
   if (color !== DEFAULT_WIDGET_ACCENT) attrs.push(`accent-color="${color}"`);
+  if (params.showBranding === false) attrs.push('show-branding="false"');
   if (type === 'counter' && params.style === 'minimal') attrs.push('variant="minimal"');
   if (type !== 'realtime' && params.label?.trim()) {
     attrs.push(`label="${params.label.trim().slice(0, 24)}"`);

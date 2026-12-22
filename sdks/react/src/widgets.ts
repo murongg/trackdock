@@ -21,6 +21,7 @@ export interface TrackdockCounterProps {
   variant?: 'pill' | 'minimal';
   accentColor?: string;
   label?: string;
+  showBranding?: boolean;
   pollIntervalMs?: number;
   className?: string;
   style?: CSSProperties;
@@ -33,6 +34,7 @@ export interface TrackdockBadgeProps {
   theme?: TrackdockBadgeTheme;
   accentColor?: string;
   label?: string;
+  showBranding?: boolean;
   href?: string;
   className?: string;
   style?: CSSProperties;
@@ -45,6 +47,7 @@ export interface TrackdockRealtimeProps {
   theme?: TrackdockWidgetTheme;
   accentColor?: string;
   transparent?: boolean;
+  showBranding?: boolean;
   pollIntervalMs?: number;
   className?: string;
   style?: CSSProperties;
@@ -221,6 +224,7 @@ export function TrackdockCounter({
   variant = 'pill',
   accentColor = DEFAULT_ACCENT,
   label = 'online now',
+  showBranding: showBrandingProp,
   pollIntervalMs = 15_000,
   className,
   style,
@@ -263,7 +267,7 @@ export function TrackdockCounter({
 
   const isDark = resolved === 'dark';
   const count = data?.online_visitors ?? 0;
-  const showBranding = data?.show_branding ?? true;
+  const showBranding = showBrandingProp ?? data?.show_branding ?? true;
 
   const baseStyle: CSSProperties =
     variant === 'minimal'
@@ -359,6 +363,7 @@ export function TrackdockBadge({
   theme = 'dark',
   accentColor = DEFAULT_ACCENT,
   label = '30d visitors',
+  showBranding: showBrandingProp,
   href = 'https://trackdock.dev',
   className,
   style,
@@ -385,7 +390,7 @@ export function TrackdockBadge({
   }, [apiUrl, shareId]);
 
   const mode: 'light' | 'dark' | 'accent' = isAccent ? 'accent' : resolved;
-  const showBranding = data?.show_branding ?? true;
+  const showBranding = showBrandingProp ?? data?.show_branding ?? true;
   const title = showBranding ? 'Trackdock' : data?.project_domain || data?.project_name || 'Analytics';
   const eyebrow = showBranding ? 'VERIFIED BY' : 'ANALYTICS';
 

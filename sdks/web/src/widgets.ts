@@ -42,6 +42,7 @@ export interface TrackdockCounterWidgetOptions {
   variant?: TrackdockCounterVariant;
   accentColor?: string;
   label?: string;
+  showBranding?: boolean;
   pollIntervalMs?: number;
 }
 
@@ -51,6 +52,7 @@ export interface TrackdockBadgeWidgetOptions {
   theme?: TrackdockBadgeTheme;
   accentColor?: string;
   label?: string;
+  showBranding?: boolean;
   href?: string;
 }
 
@@ -60,6 +62,7 @@ export interface TrackdockRealtimeWidgetOptions {
   theme?: TrackdockWidgetTheme;
   accentColor?: string;
   transparent?: boolean;
+  showBranding?: boolean;
   pollIntervalMs?: number;
 }
 
@@ -221,7 +224,7 @@ export function renderCounterWidgetHtml(
   const label = escapeWidgetHtml((options.label ?? 'online now').trim() || 'online now');
   const count = (data?.online_visitors ?? 0).toLocaleString();
   const variant = options.variant === 'minimal' ? 'minimal' : 'pill';
-  const showBranding = data?.show_branding ?? true;
+  const showBranding = options.showBranding ?? data?.show_branding ?? true;
 
   const containerStyle =
     variant === 'minimal'
@@ -245,7 +248,7 @@ export function renderBadgeWidgetHtml(
   const mode: 'light' | 'dark' | 'accent' = options.theme === 'accent' ? 'accent' : resolvedTheme;
   const accent = sanitizeWidgetColor(options.accentColor);
   const accentFg = contrastWidgetText(accent);
-  const showBranding = data?.show_branding ?? true;
+  const showBranding = options.showBranding ?? data?.show_branding ?? true;
   const title = escapeWidgetHtml(
     showBranding ? 'Trackdock' : data?.project_domain || data?.project_name || 'Analytics',
   );
@@ -452,12 +455,17 @@ export function registerTrackdockWidgets(): void {
     v === 'light' || v === 'dark' || v === 'auto' ? v : 'auto';
   const parseBadgeTheme = (v: string | null): TrackdockBadgeTheme =>
     v === 'light' || v === 'dark' || v === 'auto' || v === 'accent' ? v : 'dark';
+  const parseOptionalBool = (v: string | null): boolean | undefined => {
+    if (v === 'false' || v === '0') return false;
+    if (v === 'true' || v === '1') return true;
+    return undefined;
+  };
 
   if (!customElements.get('trackdock-counter')) {
     customElements.define(
       'trackdock-counter',
       class TrackdockCounterElement extends HTMLElement {
-        static observedAttributes = ['api-url', 'share-id', 'theme', 'variant', 'accent-color', 'label'];
+        static observedAttributes = ['api-url', 'share-id', 'theme', 'variant', 'accent-color', 'label', 'show-branding'];
         private handle?: WidgetMountHandle;
         private root: ShadowRoot;
         constructor() {
@@ -485,6 +493,7 @@ export function registerTrackdockWidgets(): void {
             variant: this.getAttribute('variant') === 'minimal' ? 'minimal' : 'pill',
             accentColor: this.getAttribute('accent-color') ?? undefined,
             label: this.getAttribute('label') ?? undefined,
+            showBranding: parseOptionalBool(this.getAttribute('show-branding')),
           });
         }
       },
@@ -495,7 +504,7 @@ export function registerTrackdockWidgets(): void {
     customElements.define(
       'trackdock-badge',
       class TrackdockBadgeElement extends HTMLElement {
-        static observedAttributes = ['api-url', 'share-id', 'theme', 'accent-color', 'label', 'href'];
+        static observedAttributes = ['api-url', 'share-id', 'theme', 'accent-color', 'label', 'href', 'show-branding'];
         private handle?: WidgetMountHandle;
         private root: ShadowRoot;
         constructor() {
@@ -523,6 +532,7 @@ export function registerTrackdockWidgets(): void {
             accentColor: this.getAttribute('accent-color') ?? undefined,
             label: this.getAttribute('label') ?? undefined,
             href: this.getAttribute('href') ?? undefined,
+            showBranding: parseOptionalBool(this.getAttribute('show-branding')),
           });
         }
       },
@@ -533,7 +543,7 @@ export function registerTrackdockWidgets(): void {
     customElements.define(
       'trackdock-realtime',
       class TrackdockRealtimeElement extends HTMLElement {
-        static observedAttributes = ['api-url', 'share-id', 'theme', 'accent-color', 'transparent'];
+        static observedAttributes = ['api-url', 'share-id', 'theme', 'accent-color', 'transparent', 'show-branding'];
         private handle?: WidgetMountHandle;
         private root: ShadowRoot;
         constructor() {
@@ -560,6 +570,7 @@ export function registerTrackdockWidgets(): void {
             theme: parseTheme(this.getAttribute('theme')),
             accentColor: this.getAttribute('accent-color') ?? undefined,
             transparent: this.hasAttribute('transparent'),
+            showBranding: parseOptionalBool(this.getAttribute('show-branding')),
           });
         }
       },

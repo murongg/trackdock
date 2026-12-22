@@ -54,6 +54,7 @@ export const TrackdockCounter = defineComponent({
     variant: { type: String as PropType<TrackdockCounterVariant>, default: 'pill' },
     accentColor: { type: String, default: DEFAULT_WIDGET_ACCENT },
     label: { type: String, default: 'online now' },
+    showBranding: { type: Boolean as PropType<boolean | undefined>, default: undefined },
     pollIntervalMs: { type: Number, default: 15_000 },
   },
   setup(props) {
@@ -100,7 +101,12 @@ export const TrackdockCounter = defineComponent({
     const html = computed(() =>
       renderCounterWidgetHtml(
         data.value,
-        { variant: props.variant, accentColor: props.accentColor, label: props.label },
+        {
+          variant: props.variant,
+          accentColor: props.accentColor,
+          label: props.label,
+          showBranding: props.showBranding,
+        },
         resolvedTheme.value,
       ),
     );
@@ -118,6 +124,7 @@ export const TrackdockBadge = defineComponent({
     theme: { type: String as PropType<TrackdockBadgeTheme>, default: 'dark' },
     accentColor: { type: String, default: DEFAULT_WIDGET_ACCENT },
     label: { type: String, default: '30d visitors' },
+    showBranding: { type: Boolean as PropType<boolean | undefined>, default: undefined },
     href: { type: String, default: 'https://trackdock.dev' },
   },
   setup(props) {
@@ -146,6 +153,7 @@ export const TrackdockBadge = defineComponent({
           theme: props.theme,
           accentColor: props.accentColor,
           label: props.label,
+          showBranding: props.showBranding,
           href: props.href,
         },
         resolvedTheme.value,

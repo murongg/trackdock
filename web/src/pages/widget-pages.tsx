@@ -157,6 +157,7 @@ export interface CounterWidgetSearch {
   bg?: WidgetSurface;
   color?: string;
   label?: string;
+  branding?: boolean;
 }
 
 export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearch }) {
@@ -199,7 +200,7 @@ export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearc
 
   const isDark = resolvedTheme === 'dark';
   const count = data?.online_visitors ?? 0;
-  const showBranding = data?.show_branding ?? true;
+  const showBranding = search.branding ?? data?.show_branding ?? true;
 
   if (!shareId || failed) {
     return (
@@ -297,6 +298,7 @@ export interface BadgeWidgetSearch {
   theme?: BadgeTheme;
   color?: string;
   label?: string;
+  branding?: boolean;
 }
 
 export function PublicBadgeWidgetPage({ search }: { search: BadgeWidgetSearch }) {
@@ -336,7 +338,7 @@ export function PublicBadgeWidgetPage({ search }: { search: BadgeWidgetSearch })
   }, [shareId]);
 
   const mode: 'light' | 'dark' | 'accent' = isAccent ? 'accent' : resolvedTheme;
-  const showBranding = data?.show_branding ?? true;
+  const showBranding = search.branding ?? data?.show_branding ?? true;
   const brandTitle = showBranding
     ? 'Trackdock'
     : data?.project_domain || data?.project_name || 'Analytics';
@@ -401,6 +403,7 @@ export interface RealtimeWidgetSearch {
   theme?: WidgetTheme;
   bg?: WidgetSurface;
   color?: string;
+  branding?: boolean;
 }
 
 export function PublicRealtimeWidgetPage({ search }: { search: RealtimeWidgetSearch }) {
@@ -600,7 +603,7 @@ export function PublicRealtimeWidgetPage({ search }: { search: RealtimeWidgetSea
         </div>
       )}
 
-      {(data?.show_branding ?? true) && (
+      {(search.branding ?? data?.show_branding ?? true) && (
         <div
           className="flex items-center justify-end px-5 py-2 text-[10px] opacity-55"
           style={{ borderTop: `1px solid ${borderColor}` }}

@@ -466,6 +466,15 @@ async fn ingest_track(
         .and_then(|v| v.to_str().ok());
     let parsed_ua = parse_user_agent_with_hints(ua, ch_model, ch_platform_version);
     let (browser, os, device) = (parsed_ua.browser, parsed_ua.os, parsed_ua.device);
+    // Drop known crawler/headless beacons on Web/App projects before charging event quotas or
+    // writing sessions so visitor/pageview counts stay clean. Backend projects (server SDKs) and
+    // the separate `/v1/ingest/crawlers` GEO endpoint remain unaffected.
+    if state.config.ignore_bots
+        && device == "bot"
+        && admission.project_type != trackdock_core::ProjectType::Backend
+    {
+        return Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": 0 }))));
+    }
     let ip = admission.ip.to_string();
     let geo = state.geoip.lookup_str(&ip);
     let network = ip.parse().ok().and_then(|ip| state.asn.lookup_network(ip));

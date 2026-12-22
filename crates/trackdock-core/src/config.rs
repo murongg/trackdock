@@ -102,6 +102,9 @@ pub struct TrackdockConfig {
     /// When true, trust reverse-proxy headers (`cf-connecting-ip`, `x-forwarded-for`, `cf-ipcountry`).
     /// Leave false for direct internet exposure so clients cannot spoof IP/country headers.
     pub trust_proxy: bool,
+    /// When true (default), drop known bot/crawler User-Agents on Web/App event ingest to align
+    /// visitor/pageview counts with OpenPanel. Dedicated `/v1/ingest/crawlers` GEO tracking is unaffected.
+    pub ignore_bots: bool,
     /// Optional OAuth2 / OIDC social & SSO login providers (Google, GitHub, generic OIDC).
     pub oauth: OAuthConfig,
 }
@@ -220,6 +223,7 @@ impl TrackdockConfig {
         let require_auth = parse_bool("TRACKDOCK_REQUIRE_AUTH", None, true);
         let geoip_db_path = lookup("TRACKDOCK_GEOIP_DB").map(PathBuf::from);
         let trust_proxy = parse_bool("TRACKDOCK_TRUST_PROXY", None, false);
+        let ignore_bots = parse_bool("TRACKDOCK_IGNORE_BOTS", None, true);
 
         let get_alias = |primary: &str, alias: Option<&str>| -> Option<String> {
             lookup(primary)
@@ -350,6 +354,7 @@ impl TrackdockConfig {
             asn_db_path: lookup("TRACKDOCK_ASN_DB").map(PathBuf::from),
             verify_crawlers: parse_bool("TRACKDOCK_VERIFY_CRAWLERS", None, false),
             trust_proxy,
+            ignore_bots,
             oauth,
         })
     }
@@ -408,13 +413,18 @@ mod tests {
         assert_eq!(topo.storage, "event_store");
         assert_eq!(cfg.ingest_paths, vec!["/track", "/e", "/ingest"]);
         assert!(cfg.require_auth, "auth must be enforced by default");
+        assert!(cfg.ignore_bots, "bot traffic must be filtered by default");
     }
 
     #[test]
     fn allows_explicit_opt_out_of_require_auth() {
-        let map = HashMap::from([("TRACKDOCK_REQUIRE_AUTH", "false".to_string())]);
+        let map = HashMap::from([
+            ("TRACKDOCK_REQUIRE_AUTH", "false".to_string()),
+            ("TRACKDOCK_IGNORE_BOTS", "false".to_string()),
+        ]);
         let cfg = TrackdockConfig::from_lookup(|k| map.get(k).cloned()).unwrap();
         assert!(!cfg.require_auth);
+        assert!(!cfg.ignore_bots);
     }
 
     #[test]

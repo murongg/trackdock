@@ -71,6 +71,12 @@ pub fn parse_user_agent_detailed(user_agent: &str) -> ParsedUserAgent {
         || ua.contains("spider")
         || ua.contains("crawler")
         || ua.contains("headless")
+        || ua.contains("lighthouse")
+        || ua.contains("bingpreview")
+        || ua.contains("facebookexternalhit")
+        || ua.contains("phantomjs")
+        || ua.contains("slurp")
+        || ua.contains("scrapy")
         || ua.contains("chatgpt-user")
         || ua.contains("claude-user")
         || ua.contains("perplexity-user");
@@ -409,6 +415,17 @@ mod tests {
             parse_user_agent("Mozilla/5.0 (compatible; OAI-SearchBot/1.0)"),
             ("Bot", "Other", "bot")
         );
+        for bot_ua in [
+            "Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 Chrome-Lighthouse",
+            "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/534+ BingPreview/1.0b",
+            "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+            "Mozilla/5.0 (Unknown; Linux x86_64) AppleWebKit/538.1 PhantomJS/2.1.1 Safari/538.1",
+            "Mozilla/5.0 (compatible; Yahoo! Slurp; http://help.yahoo.com/help/us/ysearch/slurp)",
+            "Scrapy/2.11.0 (+https://scrapy.org)",
+        ] {
+            let (browser, _, device) = parse_user_agent(bot_ua);
+            assert_eq!((browser, device), ("Bot", "bot"), "expected bot for {bot_ua}");
+        }
     }
 
     #[test]

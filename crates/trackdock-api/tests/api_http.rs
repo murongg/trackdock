@@ -4923,3 +4923,161 @@ async fn oauth_mutual_binding_and_account_settings() {
 
     idp_handle.abort();
 }
+
+#[tokio::test]
+async fn ignores_bot_user_agents_by_default_and_allows_opt_out() {
+    // 1. Default config (`ignore_bots = true`) drops automated bot beacons on /track
+    // while keeping normal browser beacons and dedicated /v1/ingest/crawlers hits intact.
+    let (app, cid, _) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    for bot_ua in [
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/130.0.0.0 Safari/537.36",
+    ] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/track")
+            .header("trackdock-client-id", &cid)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::USER_AGENT, bot_ua)
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "type": "track",
+                    "payload": { "name": "screen_view", "path": "/bot-page", "timestamp": now }
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        let body: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["accepted"], 0, "bot UA {bot_ua} must be dropped");
+    }
+
+    // Normal browser event IS accepted.
+    let human_req = Request::builder()
+        .method(Method::POST)
+        .uri("/track")
+        .header("trackdock-client-id", &cid)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        )
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "type": "track",
+                "payload": { "name": "screen_view", "path": "/human-page", "timestamp": now }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let human_resp = app.clone().oneshot(human_req).await.unwrap();
+    assert_eq!(human_resp.status(), StatusCode::ACCEPTED);
+    let human_body: Value =
+        serde_json::from_slice(&human_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(human_body["accepted"], 1);
+
+    // GEO crawler ingest endpoint remains completely unaffected by TRACKDOCK_IGNORE_BOTS.
+    let (crawler_status, crawler_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/ingest/crawlers",
+        &cid,
+        "application/json",
+        Some(json!({
+            "path": "/docs",
+            "user_agent": "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)"
+        })),
+    )
+    .await;
+    assert_eq!(crawler_status, StatusCode::ACCEPTED);
+    assert_eq!(crawler_body["accepted"], 1);
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let (metrics_status, metrics_body) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 }
+        })),
+    )
+    .await;
+    assert_eq!(metrics_status, StatusCode::OK, "metrics={metrics_body}");
+    assert_eq!(metrics_body["pageviews"], 1);
+    assert_eq!(metrics_body["total_events"], 1);
+
+    // 2. Explicit opt-out (`TRACKDOCK_IGNORE_BOTS=false`) preserves bot events.
+    let store = Arc::new(SqliteStore::open_in_memory().await.unwrap());
+    let client = store.ensure_default_project().await.unwrap();
+    let opt_out_cfg = TrackdockConfig::from_lookup(|k| match k {
+        "TRACKDOCK_REQUIRE_AUTH" => Some("false".into()),
+        "TRACKDOCK_IGNORE_BOTS" => Some("false".into()),
+        _ => None,
+    })
+    .unwrap();
+    let dispatcher = ShardedIngestDispatcher::spawn_with_meta(
+        store.clone(),
+        Some(store.clone()),
+        1,
+        256,
+        50,
+        Duration::from_millis(25),
+    );
+    let cache = trackdock_api::cache::build_cache(&opt_out_cfg.cache);
+    let realtime =
+        trackdock_api::realtime::build_realtime_broker(&opt_out_cfg.queue, &dispatcher).await;
+    let auth_secret =
+        trackdock_api::resolve_or_create_auth_secret(&(store.clone() as Arc<dyn MetadataStore>))
+            .await
+            .unwrap();
+    let opt_out_app = build_router(AppState {
+        config: Arc::new(opt_out_cfg),
+        meta: store.clone(),
+        events: store,
+        dispatcher,
+        geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        asn: Default::default(),
+        crawler_ranges: Default::default(),
+        cache,
+        realtime,
+        auth_secret,
+    });
+
+    let bot_opt_out_req = Request::builder()
+        .method(Method::POST)
+        .uri("/track")
+        .header("trackdock-client-id", &client.client_id)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        )
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "type": "track",
+                "payload": { "name": "screen_view", "path": "/bot-allowed", "timestamp": now }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let bot_opt_out_resp = opt_out_app.clone().oneshot(bot_opt_out_req).await.unwrap();
+    assert_eq!(bot_opt_out_resp.status(), StatusCode::ACCEPTED);
+    let bot_opt_out_body: Value = serde_json::from_slice(
+        &bot_opt_out_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(bot_opt_out_body["accepted"], 1);
+}

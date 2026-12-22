@@ -204,6 +204,63 @@ export function buildWidgetReactSnippet(
   return `import { TrackdockRealtime } from '@trackdock/react';\n\n<TrackdockRealtime\n  ${props.join('\n  ')}\n/>`;
 }
 
+export function buildWidgetVueSnippet(
+  type: WidgetType,
+  origin: string,
+  token: string,
+  params: EmbedAppearanceParams = {},
+): string {
+  const base = origin.replace(/\/+$/, '');
+  const color = sanitizeWidgetHex(params.color, DEFAULT_WIDGET_ACCENT);
+  const comp =
+    type === 'counter'
+      ? 'TrackdockCounter'
+      : type === 'badge'
+        ? 'TrackdockBadge'
+        : 'TrackdockRealtime';
+  const attrs: string[] = [`api-url="${base}"`, `share-id="${token}"`];
+  if (params.theme) attrs.push(`theme="${params.theme}"`);
+  if (color !== DEFAULT_WIDGET_ACCENT) attrs.push(`accent-color="${color}"`);
+  if (type === 'counter' && params.style === 'minimal') attrs.push('variant="minimal"');
+  if (type !== 'realtime' && params.label?.trim()) {
+    attrs.push(`label="${params.label.trim().slice(0, 24)}"`);
+  }
+  if (type === 'realtime' && params.bg === 'transparent') attrs.push(':transparent="true"');
+  return `<script setup lang="ts">\nimport { ${comp} } from '@trackdock/vue';\n</script>\n\n<template>\n  <${comp}\n    ${attrs.join('\n    ')}\n  />\n</template>`;
+}
+
+export function buildWidgetSolidSnippet(
+  type: WidgetType,
+  origin: string,
+  token: string,
+  params: EmbedAppearanceParams = {},
+): string {
+  return buildWidgetReactSnippet(type, origin, token, params).replace(
+    "'@trackdock/react'",
+    "'@trackdock/solid'",
+  );
+}
+
+export function buildWidgetWebComponentSnippet(
+  type: WidgetType,
+  origin: string,
+  token: string,
+  params: EmbedAppearanceParams = {},
+): string {
+  const base = origin.replace(/\/+$/, '');
+  const color = sanitizeWidgetHex(params.color, DEFAULT_WIDGET_ACCENT);
+  const tag = `trackdock-${type}`;
+  const attrs: string[] = [`api-url="${base}"`, `share-id="${token}"`];
+  if (params.theme) attrs.push(`theme="${params.theme}"`);
+  if (color !== DEFAULT_WIDGET_ACCENT) attrs.push(`accent-color="${color}"`);
+  if (type === 'counter' && params.style === 'minimal') attrs.push('variant="minimal"');
+  if (type !== 'realtime' && params.label?.trim()) {
+    attrs.push(`label="${params.label.trim().slice(0, 24)}"`);
+  }
+  if (type === 'realtime' && params.bg === 'transparent') attrs.push('transparent');
+  return `<!-- Works in Astro, Svelte, Vanilla HTML, WordPress & Webflow -->\n<script type="module">\n  import { registerTrackdockWidgets } from '@trackdock/web';\n  registerTrackdockWidgets();\n</script>\n\n<${tag}\n  ${attrs.join('\n  ')}\n></${tag}>`;
+}
+
 export function buildBadgeMarkdownSnippet(
   origin: string,
   token: string,

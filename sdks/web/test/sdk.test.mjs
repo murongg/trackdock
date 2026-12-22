@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTrackdock } from '../dist/index.js';
+import {
+  createTrackdock,
+  formatCompactVisitors,
+  renderBadgeWidgetHtml,
+  renderCounterWidgetHtml,
+  renderRealtimeWidgetHtml,
+  sanitizeWidgetColor,
+} from '../dist/index.js';
 
 test('filters excluded paths and sensitive URL parameters before flushing on pagehide', async (t) => {
   const window = new EventTarget();
@@ -74,4 +81,46 @@ test('supports OpenPanel parity methods, global props, filter hook, and batching
   assert.equal(sent[0].body[4].payload.currency, 'USD');
   assert.equal(sent[0].body[4].payload.eventId, 'synth_purchase_1');
   assert.equal(sent[0].body[5].payload.name, '$ai_generation');
+});
+
+test('widget helpers sanitize colors, escape HTML, and render light/dark/accent markup', () => {
+  assert.equal(sanitizeWidgetColor('#3B82F6'), '#3b82f6');
+  assert.equal(sanitizeWidgetColor('red;position:fixed'), '#10b981');
+  assert.equal(formatCompactVisitors(24_100), '24.1K');
+
+  const counter = renderCounterWidgetHtml(
+    { online_visitors: 14, active_sessions: 14, project_name: 'Demo', project_domain: 'demo.test', show_branding: true },
+    { variant: 'pill', label: '<b>live</b>', accentColor: '#3b82f6' },
+    'dark',
+  );
+  assert.ok(counter.includes('role="status"'));
+  assert.ok(counter.includes('&lt;b&gt;live&lt;/b&gt;'));
+  assert.ok(!counter.includes('<b>live</b>'));
+
+  const badge = renderBadgeWidgetHtml(
+    { visitors_30d: 12_500, project_name: 'Demo', project_domain: 'demo.test', show_branding: true },
+    { theme: 'accent', accentColor: '#fde047' },
+    'dark',
+  );
+  assert.ok(badge.includes('12.5K'));
+  assert.ok(badge.includes('#09090b'));
+
+  const realtime = renderRealtimeWidgetHtml(
+    {
+      online_visitors: 7,
+      active_sessions: 8,
+      per_minute: Array(30).fill(1),
+      countries: [{ key: 'US', value: 5 }],
+      referrers: [],
+      paths: [{ key: '/docs', value: 4 }],
+      options: { show_countries: true, show_referrers: false, show_paths: true, show_branding: true },
+      project_name: 'Demo',
+      project_domain: 'demo.test',
+      show_branding: true,
+    },
+    { transparent: true },
+    'light',
+  );
+  assert.ok(realtime.includes('Live · Last 30 minutes'));
+  assert.ok(realtime.includes('/docs'));
 });

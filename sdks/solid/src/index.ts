@@ -11,3 +11,17 @@ export function useTrackdock(): TrackdockClient {
   if (!client) throw new Error('useTrackdock requires a TrackdockProvider');
   return client;
 }
+
+export {
+  TrackdockBadge,
+  TrackdockCounter,
+  TrackdockRealtime,
+  type TrackdockBadgeProps,
+  type TrackdockCounterProps,
+  type TrackdockRealtimeProps,
+} from './widgets.js';
+export type {
+  TrackdockBadgeTheme,
+  TrackdockCounterVariant,
+  TrackdockWidgetTheme,
+} from '@trackdock/web';

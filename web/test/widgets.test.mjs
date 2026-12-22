@@ -6,6 +6,9 @@ import {
   buildWidgetEmbedUrl,
   buildWidgetIframeSnippet,
   buildWidgetReactSnippet,
+  buildWidgetSolidSnippet,
+  buildWidgetVueSnippet,
+  buildWidgetWebComponentSnippet,
   contrastTextColor,
   formatCompactCount,
   sanitizeWidgetHex,
@@ -62,4 +65,23 @@ test('builds embed URLs, SVG badge URLs, and copy-paste snippets accurately', ()
 
   const md = buildBadgeMarkdownSnippet(origin, 'wgt_badge456', { theme: 'auto' });
   assert.ok(md.startsWith('[![Analytics by Trackdock](https://analytics.example.test/v1/public/widgets/wgt_badge456/badge.svg?theme=auto)]'));
+
+  const vueCode = buildWidgetVueSnippet('counter', origin, 'wgt_1', {
+    theme: 'auto',
+    style: 'minimal',
+    label: 'online',
+  });
+  assert.ok(vueCode.includes("import { TrackdockCounter } from '@trackdock/vue'"));
+  assert.ok(vueCode.includes('variant="minimal"'));
+
+  const solidCode = buildWidgetSolidSnippet('badge', origin, 'wgt_2', { theme: 'dark' });
+  assert.ok(solidCode.includes("import { TrackdockBadge } from '@trackdock/solid'"));
+
+  const wcCode = buildWidgetWebComponentSnippet('realtime', origin, 'wgt_3', {
+    theme: 'auto',
+    bg: 'transparent',
+  });
+  assert.ok(wcCode.includes('registerTrackdockWidgets'));
+  assert.ok(wcCode.includes('<trackdock-realtime'));
+  assert.ok(wcCode.includes('transparent'));
 });

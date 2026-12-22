@@ -37,6 +37,9 @@ import {
   buildWidgetEmbedUrl,
   buildWidgetIframeSnippet,
   buildWidgetReactSnippet,
+  buildWidgetSolidSnippet,
+  buildWidgetVueSnippet,
+  buildWidgetWebComponentSnippet,
   sanitizeWidgetHex,
   type BadgeStyle,
   type BadgeTheme,
@@ -76,9 +79,9 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
   const [counterLabel, setCounterLabel] = useState('');
   const [badgeStyle, setBadgeStyle] = useState<BadgeStyle>('card');
   const [badgeLabel, setBadgeLabel] = useState('');
-  const [rtCodeTab, setRtCodeTab] = useState<'iframe' | 'react'>('iframe');
-  const [cntCodeTab, setCntCodeTab] = useState<'iframe' | 'react'>('iframe');
-  const [bdgCodeTab, setBdgCodeTab] = useState<'iframe' | 'react' | 'markdown'>('iframe');
+  const [rtCodeTab, setRtCodeTab] = useState<'iframe' | 'react' | 'vue' | 'solid' | 'web'>('iframe');
+  const [cntCodeTab, setCntCodeTab] = useState<'iframe' | 'react' | 'vue' | 'solid' | 'web'>('iframe');
+  const [bdgCodeTab, setBdgCodeTab] = useState<'iframe' | 'markdown' | 'react' | 'vue' | 'solid' | 'web'>('iframe');
 
   const accent = useMemo(
     () => sanitizeWidgetHex(accentInput, DEFAULT_WIDGET_ACCENT),
@@ -390,6 +393,9 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                   <TabsList>
                     <TabsTrigger value="iframe">HTML &lt;iframe&gt;</TabsTrigger>
                     <TabsTrigger value="react">React / Next.js</TabsTrigger>
+                    <TabsTrigger value="vue">Vue</TabsTrigger>
+                    <TabsTrigger value="solid">Solid</TabsTrigger>
+                    <TabsTrigger value="web">Web Component</TabsTrigger>
                   </TabsList>
                 </Tabs>
                 <div className="flex items-center gap-1.5">
@@ -405,17 +411,35 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                 </div>
               </div>
               <CodeBlock
-                language={rtCodeTab === 'iframe' ? 'html' : 'tsx'}
+                language={rtCodeTab === 'react' || rtCodeTab === 'solid' ? 'tsx' : 'html'}
                 code={
                   rtCodeTab === 'iframe'
                     ? buildWidgetIframeSnippet('realtime', rtEmbedUrl, {
                         transparent: surface === 'transparent',
                       })
-                    : buildWidgetReactSnippet('realtime', origin, rtWidget.token, {
-                        theme,
-                        bg: surface,
-                        color: accent,
-                      })
+                    : rtCodeTab === 'react'
+                      ? buildWidgetReactSnippet('realtime', origin, rtWidget.token, {
+                          theme,
+                          bg: surface,
+                          color: accent,
+                        })
+                      : rtCodeTab === 'vue'
+                        ? buildWidgetVueSnippet('realtime', origin, rtWidget.token, {
+                            theme,
+                            bg: surface,
+                            color: accent,
+                          })
+                        : rtCodeTab === 'solid'
+                          ? buildWidgetSolidSnippet('realtime', origin, rtWidget.token, {
+                              theme,
+                              bg: surface,
+                              color: accent,
+                            })
+                          : buildWidgetWebComponentSnippet('realtime', origin, rtWidget.token, {
+                              theme,
+                              bg: surface,
+                              color: accent,
+                            })
                 }
               />
             </div>
@@ -486,6 +510,9 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                   <TabsList>
                     <TabsTrigger value="iframe">HTML &lt;iframe&gt;</TabsTrigger>
                     <TabsTrigger value="react">React / Next.js</TabsTrigger>
+                    <TabsTrigger value="vue">Vue</TabsTrigger>
+                    <TabsTrigger value="solid">Solid</TabsTrigger>
+                    <TabsTrigger value="web">Web Component</TabsTrigger>
                   </TabsList>
                 </Tabs>
                 <div className="flex items-center gap-1.5">
@@ -501,18 +528,39 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                 </div>
               </div>
               <CodeBlock
-                language={cntCodeTab === 'iframe' ? 'html' : 'tsx'}
+                language={cntCodeTab === 'react' || cntCodeTab === 'solid' ? 'tsx' : 'html'}
                 code={
                   cntCodeTab === 'iframe'
                     ? buildWidgetIframeSnippet('counter', cntEmbedUrl, {
                         counterStyle: counterVariant,
                       })
-                    : buildWidgetReactSnippet('counter', origin, cntWidget.token, {
-                        theme,
-                        color: accent,
-                        style: counterVariant,
-                        label: counterLabel,
-                      })
+                    : cntCodeTab === 'react'
+                      ? buildWidgetReactSnippet('counter', origin, cntWidget.token, {
+                          theme,
+                          color: accent,
+                          style: counterVariant,
+                          label: counterLabel,
+                        })
+                      : cntCodeTab === 'vue'
+                        ? buildWidgetVueSnippet('counter', origin, cntWidget.token, {
+                            theme,
+                            color: accent,
+                            style: counterVariant,
+                            label: counterLabel,
+                          })
+                        : cntCodeTab === 'solid'
+                          ? buildWidgetSolidSnippet('counter', origin, cntWidget.token, {
+                              theme,
+                              color: accent,
+                              style: counterVariant,
+                              label: counterLabel,
+                            })
+                          : buildWidgetWebComponentSnippet('counter', origin, cntWidget.token, {
+                              theme,
+                              color: accent,
+                              style: counterVariant,
+                              label: counterLabel,
+                            })
                 }
               />
             </div>
@@ -591,6 +639,9 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                     <TabsTrigger value="iframe">HTML &lt;iframe&gt;</TabsTrigger>
                     <TabsTrigger value="markdown">Markdown / SVG</TabsTrigger>
                     <TabsTrigger value="react">React / Next.js</TabsTrigger>
+                    <TabsTrigger value="vue">Vue</TabsTrigger>
+                    <TabsTrigger value="solid">Solid</TabsTrigger>
+                    <TabsTrigger value="web">Web Component</TabsTrigger>
                   </TabsList>
                 </Tabs>
                 <div className="flex items-center gap-1.5">
@@ -612,7 +663,13 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                 </div>
               </div>
               <CodeBlock
-                language={bdgCodeTab === 'react' ? 'tsx' : bdgCodeTab === 'markdown' ? 'bash' : 'html'}
+                language={
+                  bdgCodeTab === 'react' || bdgCodeTab === 'solid'
+                    ? 'tsx'
+                    : bdgCodeTab === 'markdown'
+                      ? 'bash'
+                      : 'html'
+                }
                 code={
                   bdgCodeTab === 'iframe'
                     ? buildWidgetIframeSnippet('badge', bdgEmbedUrl)
@@ -623,11 +680,29 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                           color: accent,
                           label: badgeLabel,
                         })
-                      : buildWidgetReactSnippet('badge', origin, bdgWidget.token, {
-                          theme: badgeTheme,
-                          color: accent,
-                          label: badgeLabel,
-                        })
+                      : bdgCodeTab === 'react'
+                        ? buildWidgetReactSnippet('badge', origin, bdgWidget.token, {
+                            theme: badgeTheme,
+                            color: accent,
+                            label: badgeLabel,
+                          })
+                        : bdgCodeTab === 'vue'
+                          ? buildWidgetVueSnippet('badge', origin, bdgWidget.token, {
+                              theme: badgeTheme,
+                              color: accent,
+                              label: badgeLabel,
+                            })
+                          : bdgCodeTab === 'solid'
+                            ? buildWidgetSolidSnippet('badge', origin, bdgWidget.token, {
+                                theme: badgeTheme,
+                                color: accent,
+                                label: badgeLabel,
+                              })
+                            : buildWidgetWebComponentSnippet('badge', origin, bdgWidget.token, {
+                                theme: badgeTheme,
+                                color: accent,
+                                label: badgeLabel,
+                              })
                 }
               />
             </div>

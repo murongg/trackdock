@@ -479,3 +479,5 @@ export function createTrackdock<Events extends Record<keyof Events, object> = Re
 ): TrackdockClient<Events> {
   return new TrackdockClient<Events>(options);
 }
+
+export * from './widgets.js';

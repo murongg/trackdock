@@ -3,9 +3,12 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
+  buildBadgeSvgUrl,
   buildTrackdockInitSnippet,
   buildTrackdockScriptProps,
+  buildWidgetIframeProps,
   createAiCrawlerReporter,
+  fetchWidgetServerData,
   trackEvent,
 } from '../dist/index.js';
 
@@ -226,4 +229,46 @@ test('client helpers are SSR-safe and preserve command order across script loadi
   } finally {
     delete globalThis.window;
   }
+});
+
+test('Next.js widget helpers build iframe descriptors, SVG URLs, and server fetches', async () => {
+  const iframe = buildWidgetIframeProps('realtime', {
+    apiUrl: 'https://analytics.example.test/',
+    shareId: 'wgt_next_rt',
+    theme: 'auto',
+    bg: 'transparent',
+    color: '#3b82f6',
+  });
+  assert.equal(
+    iframe.src,
+    'https://analytics.example.test/widget/realtime?shareId=wgt_next_rt&theme=auto&bg=transparent&color=%233b82f6',
+  );
+  assert.equal(iframe.height, 390);
+  assert.equal(iframe.style.background, 'transparent');
+
+  const svg = buildBadgeSvgUrl({
+    apiUrl: 'https://analytics.example.test',
+    shareId: 'wgt_next_bdg',
+    style: 'flat',
+    theme: 'auto',
+    color: '#10b981',
+  });
+  assert.equal(
+    svg,
+    'https://analytics.example.test/v1/public/widgets/wgt_next_bdg/badge.svg?style=flat&theme=auto&color=%2310b981',
+  );
+
+  let capturedInit;
+  const fetched = await fetchWidgetServerData('counter', {
+    apiUrl: 'https://analytics.example.test',
+    shareId: 'wgt_next_cnt',
+    revalidateSeconds: 15,
+    fetchImpl: async (url, init) => {
+      capturedInit = { url, init };
+      return new Response(JSON.stringify({ online_visitors: 9 }), { status: 200 });
+    },
+  });
+  assert.deepEqual(fetched, { online_visitors: 9 });
+  assert.equal(capturedInit.url, 'https://analytics.example.test/v1/public/widgets/wgt_next_cnt/counter');
+  assert.deepEqual(capturedInit.init.next, { revalidate: 15 });
 });

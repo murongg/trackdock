@@ -15,3 +15,10 @@ export function useTrackdock(): TrackdockClient {
   if (!client) throw new Error('useTrackdock requires app.use(TrackdockPlugin, client)');
   return client;
 }
+
+export { TrackdockBadge, TrackdockCounter, TrackdockRealtime } from './widgets.js';
+export type {
+  TrackdockBadgeTheme,
+  TrackdockCounterVariant,
+  TrackdockWidgetTheme,
+} from '@trackdock/web';

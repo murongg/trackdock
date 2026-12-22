@@ -254,3 +254,129 @@ export function createAiCrawlerReporter(config: AiCrawlerMiddlewareConfig) {
     }
   };
 }
+
+export type TrackdockNextWidgetType = 'realtime' | 'counter' | 'badge';
+export type TrackdockNextWidgetTheme = 'auto' | 'light' | 'dark' | 'accent';
+
+export interface TrackdockNextWidgetOptions {
+  /** Trackdock server origin, e.g. `https://analytics.example.com`. */
+  apiUrl: string;
+  /** Public widget token (`wgt_...`) from Project Settings -> Widgets. */
+  shareId: string;
+  theme?: TrackdockNextWidgetTheme;
+  bg?: 'card' | 'transparent';
+  color?: string;
+  style?: 'pill' | 'minimal' | 'card' | 'flat';
+  label?: string;
+}
+
+export interface TrackdockNextIframeDescriptor {
+  src: string;
+  width: string | number;
+  height: number;
+  loading: 'lazy';
+  title: string;
+  style: {
+    border: string;
+    overflow?: string;
+    background?: string;
+    borderRadius?: string;
+    pointerEvents?: 'none';
+  };
+}
+
+function sanitizeNextHex(raw?: string): string | undefined {
+  const trimmed = (raw ?? '').trim();
+  const stripped = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  return /^[0-9a-fA-F]{6}$/.test(stripped) ? `#${stripped.toLowerCase()}` : undefined;
+}
+
+/** Builds Next.js / React `<iframe {...props} />` attributes for any Trackdock embeddable widget. */
+export function buildWidgetIframeProps(
+  type: TrackdockNextWidgetType,
+  options: TrackdockNextWidgetOptions,
+): TrackdockNextIframeDescriptor {
+  const base = options.apiUrl.replace(/\/+$/, '');
+  const qs = new URLSearchParams();
+  qs.set('shareId', options.shareId);
+  if (options.theme) qs.set('theme', options.theme);
+  if (options.bg === 'transparent' && type !== 'badge') qs.set('bg', 'transparent');
+  const hex = sanitizeNextHex(options.color);
+  if (hex) qs.set('color', hex);
+  if (type === 'counter' && options.style === 'minimal') qs.set('style', 'minimal');
+  if (options.label?.trim()) qs.set('label', options.label.trim().slice(0, 24));
+  const src = `${base}/widget/${type}?${qs.toString()}`;
+
+  if (type === 'counter') {
+    return {
+      src,
+      width: 220,
+      height: options.style === 'minimal' ? 28 : 36,
+      loading: 'lazy',
+      title: 'Trackdock Live Visitors',
+      style: { border: 'none', overflow: 'hidden', background: 'transparent' },
+    };
+  }
+  if (type === 'badge') {
+    return {
+      src,
+      width: 252,
+      height: 52,
+      loading: 'lazy',
+      title: 'Trackdock Analytics Badge',
+      style: { border: 'none', overflow: 'hidden', background: 'transparent', pointerEvents: 'none' },
+    };
+  }
+  return {
+    src,
+    width: '100%',
+    height: 390,
+    loading: 'lazy',
+    title: 'Trackdock Realtime Analytics',
+    style:
+      options.bg === 'transparent'
+        ? { border: 'none', background: 'transparent' }
+        : { border: 'none', borderRadius: '14px' },
+  };
+}
+
+/** Builds the dynamic SVG badge URL (`/v1/public/widgets/{token}/badge.svg`) for `<img />` or READMEs. */
+export function buildBadgeSvgUrl(
+  options: Pick<TrackdockNextWidgetOptions, 'apiUrl' | 'shareId' | 'theme' | 'color' | 'label'> & {
+    style?: 'card' | 'flat';
+  },
+): string {
+  const base = options.apiUrl.replace(/\/+$/, '');
+  const qs = new URLSearchParams();
+  if (options.style && options.style !== 'card') qs.set('style', options.style);
+  if (options.theme && options.theme !== 'dark') qs.set('theme', options.theme);
+  const hex = sanitizeNextHex(options.color);
+  if (hex) qs.set('color', hex);
+  if (options.label?.trim()) qs.set('label', options.label.trim().slice(0, 24));
+  const suffix = qs.toString();
+  return `${base}/v1/public/widgets/${encodeURIComponent(options.shareId)}/badge.svg${suffix ? `?${suffix}` : ''}`;
+}
+
+/** Fetches public widget aggregates inside Next.js Server Components or Route Handlers. */
+export async function fetchWidgetServerData<T = Record<string, unknown>>(
+  type: TrackdockNextWidgetType,
+  options: {
+    apiUrl: string;
+    shareId: string;
+    revalidateSeconds?: number;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<T | null> {
+  const base = options.apiUrl.replace(/\/+$/, '');
+  const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const init: RequestInit & { next?: { revalidate: number } } = {};
+  if (typeof options.revalidateSeconds === 'number') {
+    init.next = { revalidate: Math.max(0, options.revalidateSeconds) };
+  }
+  const resp = await fetchFn(
+    `${base}/v1/public/widgets/${encodeURIComponent(options.shareId)}/${type}`,
+    init,
+  );
+  if (!resp.ok) return null;
+  return (await resp.json()) as T;
+}

@@ -96,6 +96,14 @@ test('widget helpers sanitize colors, escape HTML, and render light/dark/accent 
   assert.ok(counter.includes('role="status"'));
   assert.ok(counter.includes('&lt;b&gt;live&lt;/b&gt;'));
   assert.ok(!counter.includes('<b>live</b>'));
+  assert.ok(counter.includes('Powered by Trackdock'));
+
+  const counterNoBrand = renderCounterWidgetHtml(
+    { online_visitors: 14, active_sessions: 14, project_name: 'Demo', project_domain: 'demo.test', show_branding: false },
+    { variant: 'pill', label: 'online' },
+    'light',
+  );
+  assert.ok(!counterNoBrand.includes('Powered by Trackdock'));
 
   const badge = renderBadgeWidgetHtml(
     { visitors_30d: 12_500, project_name: 'Demo', project_domain: 'demo.test', show_branding: true },

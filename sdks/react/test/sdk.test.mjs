@@ -34,6 +34,7 @@ test('Embeddable widget components render SSR-safe markup for light, dark, and a
   );
   assert.ok(counterHtml.includes('role="status"'));
   assert.ok(counterHtml.includes('reading now'));
+  assert.ok(counterHtml.includes('Powered by Trackdock'));
 
   const badgeHtml = renderToString(
     createElement(sdk.TrackdockBadge, {

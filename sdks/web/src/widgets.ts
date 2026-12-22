@@ -191,7 +191,12 @@ export async function fetchRealtimeWidget(
   return (await res.json()) as TrackdockRealtimeWidgetData;
 }
 
-function renderRadarSvg(accent: string, mode: 'light' | 'dark' | 'accent', accentFg?: string): string {
+function renderRadarSvg(
+  accent: string,
+  mode: 'light' | 'dark' | 'accent',
+  accentFg?: string,
+  size = 30,
+): string {
   const isLight = mode === 'light';
   const isAccent = mode === 'accent';
   const fg = isAccent ? accentFg ?? '#ffffff' : isLight ? '#09090b' : '#f4f4f5';
@@ -203,7 +208,7 @@ function renderRadarSvg(accent: string, mode: 'light' | 'dark' | 'accent', accen
     : isLight
       ? 'rgba(9,9,11,0.14)'
       : 'rgba(255,255,255,0.16)';
-  return `<svg width="30" height="30" viewBox="0 0 64 64" fill="none" aria-hidden="true" style="flex-shrink:0;display:block;"><rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="${bg}" stroke="${stroke}" stroke-width="2.5"/><path d="M49.5 29.2A17.7 17.7 0 1 1 34.8 14.5" stroke="${fg}" stroke-width="4.2" stroke-linecap="round"/><path d="M41.8 33.4A10 10 0 1 1 30.6 22.2" stroke="${ringInner}" stroke-opacity="${isAccent ? '0.55' : '1'}" stroke-width="3.8" stroke-linecap="round"/><path d="M32 32L44.2 19.8" stroke="${needle}" stroke-width="4.2" stroke-linecap="round"/><circle cx="46.2" cy="17.8" r="4.2" fill="${needle}"/><circle cx="32" cy="32" r="4.4" fill="${fg}"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" aria-hidden="true" style="flex-shrink:0;display:block;"><rect x="1.5" y="1.5" width="61" height="61" rx="15" fill="${bg}" stroke="${stroke}" stroke-width="2.5"/><path d="M49.5 29.2A17.7 17.7 0 1 1 34.8 14.5" stroke="${fg}" stroke-width="4.2" stroke-linecap="round"/><path d="M41.8 33.4A10 10 0 1 1 30.6 22.2" stroke="${ringInner}" stroke-opacity="${isAccent ? '0.55' : '1'}" stroke-width="3.8" stroke-linecap="round"/><path d="M32 32L44.2 19.8" stroke="${needle}" stroke-width="4.2" stroke-linecap="round"/><circle cx="46.2" cy="17.8" r="4.2" fill="${needle}"/><circle cx="32" cy="32" r="4.4" fill="${fg}"/></svg>`;
 }
 
 export function renderCounterWidgetHtml(
@@ -216,13 +221,20 @@ export function renderCounterWidgetHtml(
   const label = escapeWidgetHtml((options.label ?? 'online now').trim() || 'online now');
   const count = (data?.online_visitors ?? 0).toLocaleString();
   const variant = options.variant === 'minimal' ? 'minimal' : 'pill';
+  const showBranding = data?.show_branding ?? true;
 
   const containerStyle =
     variant === 'minimal'
       ? `display:inline-flex;align-items:center;gap:7px;height:24px;font-family:${FONT_SANS};font-size:12px;font-weight:500;white-space:nowrap;color:${isDark ? '#e4e4e7' : '#27272a'};`
-      : `display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:9999px;font-family:${FONT_SANS};font-size:12px;font-weight:500;white-space:nowrap;background:${isDark ? 'rgba(20,20,24,0.92)' : '#ffffff'};border:1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(9,9,11,0.12)'};color:${isDark ? '#f4f4f5' : '#09090b'};box-shadow:${isDark ? '0 1px 2px rgba(0,0,0,0.25)' : '0 1px 2px rgba(0,0,0,0.05)'};`;
+      : `display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 10px 0 12px;border-radius:9999px;font-family:${FONT_SANS};font-size:12px;font-weight:500;white-space:nowrap;background:${isDark ? 'rgba(20,20,24,0.92)' : '#ffffff'};border:1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(9,9,11,0.12)'};color:${isDark ? '#f4f4f5' : '#09090b'};box-shadow:${isDark ? '0 1px 2px rgba(0,0,0,0.25)' : '0 1px 2px rgba(0,0,0,0.05)'};`;
 
-  return `<span role="status" aria-atomic="true" style="${containerStyle}"><span aria-hidden="true" style="width:8px;height:8px;border-radius:9999px;background:${accent};box-shadow:0 0 0 3px ${accent}33;flex-shrink:0;"></span><span style="font-family:${FONT_MONO};font-weight:600;font-variant-numeric:tabular-nums;">${count}</span><span style="opacity:0.68;">${label}</span></span>`;
+  const brandHtml = !showBranding
+    ? ''
+    : variant === 'minimal'
+      ? `<a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" title="Powered by Trackdock" aria-label="Powered by Trackdock" style="display:inline-flex;align-items:center;flex-shrink:0;opacity:0.75;text-decoration:none;">${renderRadarSvg(accent, resolvedTheme, undefined, 15)}</a>`
+      : `<span aria-hidden="true" style="width:1px;height:14px;background:currentColor;opacity:0.16;flex-shrink:0;"></span><a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" title="Powered by Trackdock" aria-label="Powered by Trackdock" style="display:inline-flex;align-items:center;flex-shrink:0;opacity:0.85;text-decoration:none;">${renderRadarSvg(accent, resolvedTheme, undefined, 16)}</a>`;
+
+  return `<span role="status" aria-atomic="true" style="${containerStyle}"><span aria-hidden="true" style="width:8px;height:8px;border-radius:9999px;background:${accent};box-shadow:0 0 0 3px ${accent}33;flex-shrink:0;"></span><span style="font-family:${FONT_MONO};font-weight:600;font-variant-numeric:tabular-nums;">${count}</span><span style="opacity:0.68;">${label}</span>${brandHtml}</span>`;
 }
 
 export function renderBadgeWidgetHtml(

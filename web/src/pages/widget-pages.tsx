@@ -109,10 +109,12 @@ function TrackdockRadarMark({
   accent,
   mode,
   accentFg,
+  size = 30,
 }: {
   accent: string;
   mode: 'light' | 'dark' | 'accent';
   accentFg?: string;
+  size?: number;
 }) {
   const isLight = mode === 'light';
   const isAccent = mode === 'accent';
@@ -127,7 +129,7 @@ function TrackdockRadarMark({
       : 'rgba(255,255,255,0.16)';
 
   return (
-    <svg width="30" height="30" viewBox="0 0 64 64" fill="none" className="shrink-0" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className="shrink-0" aria-hidden="true">
       <rect x="1.5" y="1.5" width="61" height="61" rx="15" fill={bg} stroke={stroke} strokeWidth="2.5" />
       <path d="M49.5 29.2A17.7 17.7 0 1 1 34.8 14.5" stroke={fg} strokeWidth="4.2" strokeLinecap="round" />
       <path
@@ -197,6 +199,7 @@ export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearc
 
   const isDark = resolvedTheme === 'dark';
   const count = data?.online_visitors ?? 0;
+  const showBranding = data?.show_branding ?? true;
 
   if (!shareId || failed) {
     return (
@@ -220,6 +223,18 @@ export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearc
         <PulseDot color={accent} />
         <span className="font-mono font-semibold tabular-nums">{count.toLocaleString()}</span>
         <span className="min-w-0 truncate opacity-70">{label}</span>
+        {showBranding && (
+          <a
+            href="https://trackdock.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Powered by Trackdock"
+            aria-label="Powered by Trackdock"
+            className="inline-flex shrink-0 items-center opacity-70 transition-opacity hover:opacity-100"
+          >
+            <TrackdockRadarMark accent={accent} mode={resolvedTheme} size={15} />
+          </a>
+        )}
       </div>
     );
   }
@@ -248,6 +263,25 @@ export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearc
       <PulseDot color={accent} />
       <span className="font-mono font-semibold tabular-nums">{count.toLocaleString()}</span>
       <span className="min-w-0 truncate opacity-65">{label}</span>
+      {showBranding && (
+        <>
+          <span
+            className="h-3.5 w-px shrink-0"
+            style={{ backgroundColor: 'currentColor', opacity: 0.16 }}
+            aria-hidden="true"
+          />
+          <a
+            href="https://trackdock.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Powered by Trackdock"
+            aria-label="Powered by Trackdock"
+            className="inline-flex shrink-0 items-center opacity-80 transition-opacity hover:opacity-100"
+          >
+            <TrackdockRadarMark accent={accent} mode={resolvedTheme} size={16} />
+          </a>
+        </>
+      )}
     </div>
   );
 }

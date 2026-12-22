@@ -161,7 +161,12 @@ function useAutoTheme(theme: TrackdockWidgetTheme): 'light' | 'dark' {
   return theme === 'auto' ? (hostDark ? 'dark' : 'light') : theme;
 }
 
-function radarMark(accent: string, mode: 'light' | 'dark' | 'accent', accentFg?: string): ReactElement {
+function radarMark(
+  accent: string,
+  mode: 'light' | 'dark' | 'accent',
+  accentFg?: string,
+  size = 30,
+): ReactElement {
   const isLight = mode === 'light';
   const isAccent = mode === 'accent';
   const fg = isAccent ? accentFg ?? '#ffffff' : isLight ? '#09090b' : '#f4f4f5';
@@ -177,8 +182,8 @@ function radarMark(accent: string, mode: 'light' | 'dark' | 'accent', accentFg?:
   return createElement(
     'svg',
     {
-      width: 30,
-      height: 30,
+      width: size,
+      height: size,
       viewBox: '0 0 64 64',
       fill: 'none',
       'aria-hidden': 'true',
@@ -258,6 +263,7 @@ export function TrackdockCounter({
 
   const isDark = resolved === 'dark';
   const count = data?.online_visitors ?? 0;
+  const showBranding = data?.show_branding ?? true;
 
   const baseStyle: CSSProperties =
     variant === 'minimal'
@@ -278,7 +284,7 @@ export function TrackdockCounter({
           alignItems: 'center',
           gap: 8,
           height: 32,
-          padding: '0 12px',
+          padding: '0 10px 0 12px',
           borderRadius: 9999,
           fontFamily: FONT_SANS,
           fontSize: 12,
@@ -311,6 +317,32 @@ export function TrackdockCounter({
       count.toLocaleString(),
     ),
     createElement('span', { style: { opacity: 0.68 } }, label),
+    showBranding && variant !== 'minimal'
+      ? createElement('span', {
+          'aria-hidden': 'true',
+          style: { width: 1, height: 14, backgroundColor: 'currentColor', opacity: 0.16, flexShrink: 0 },
+        })
+      : null,
+    showBranding
+      ? createElement(
+          'a',
+          {
+            href: 'https://trackdock.dev',
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            title: 'Powered by Trackdock',
+            'aria-label': 'Powered by Trackdock',
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              flexShrink: 0,
+              opacity: variant === 'minimal' ? 0.75 : 0.85,
+              textDecoration: 'none',
+            },
+          },
+          radarMark(accent, resolved, undefined, variant === 'minimal' ? 15 : 16),
+        )
+      : null,
   );
 }
 

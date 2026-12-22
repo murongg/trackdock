@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Zero-dependency Desktop App analytics SDK for Electron, Tauri, and Node desktop apps (persistent install ID & offline queue)",
   "type": "module",

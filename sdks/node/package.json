@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/node",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Zero-dependency server-side Node.js & Edge SDK for Trackdock (Analytics, LLM Observability, GEO)",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/nextjs",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Next.js App Router, Pages Router, and AI Crawler Middleware SDK for Trackdock",
   "type": "module",

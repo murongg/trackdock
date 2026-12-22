@@ -35,8 +35,10 @@ type Client struct {
 	batchSize    int
 	httpClient   *http.Client
 
-	mu    sync.Mutex
-	queue []envelope
+	mu         sync.Mutex
+	queue      []envelope
+	bgFlushing bool
+	wg         sync.WaitGroup
 }
 
 func New(cfg Config) *Client {
@@ -67,10 +69,27 @@ func New(cfg Config) *Client {
 func (c *Client) enqueue(ev envelope) {
 	c.mu.Lock()
 	c.queue = append(c.queue, ev)
-	shouldFlush := len(c.queue) >= c.batchSize
+	// Cap in-memory queue so prolonged analytics outages cannot cause OOM in host services.
+	if len(c.queue) > 1000 {
+		c.queue = c.queue[len(c.queue)-1000:]
+	}
+	shouldFlush := len(c.queue) >= c.batchSize && !c.bgFlushing
+	if shouldFlush {
+		c.bgFlushing = true
+		c.wg.Add(1)
+	}
 	c.mu.Unlock()
 	if shouldFlush {
-		_, _ = c.Flush(context.Background())
+		// Auto-flush asynchronously so Track/Identify/Revenue never block business requests.
+		go func() {
+			defer func() {
+				c.mu.Lock()
+				c.bgFlushing = false
+				c.mu.Unlock()
+				c.wg.Done()
+			}()
+			_, _ = c.Flush(context.Background())
+		}()
 	}
 }
 
@@ -295,8 +314,9 @@ func (c *Client) requeue(batch []envelope) {
 	c.mu.Unlock()
 }
 
-// Shutdown drains all queued events across multiple batches (handling queues > 100 items).
+// Shutdown waits for any in-flight auto-flush and drains remaining queued events.
 func (c *Client) Shutdown(ctx context.Context) (int, error) {
+	c.wg.Wait()
 	total := 0
 	for {
 		n, err := c.Flush(ctx)

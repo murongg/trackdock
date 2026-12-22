@@ -8,6 +8,12 @@ import {
   type CSSProperties,
   type ReactElement,
 } from 'react';
+import {
+  fetchBadgeWidget,
+  fetchCounterWidget,
+  fetchRealtimeWidget,
+  startWidgetPolling,
+} from '@trackdock/web';
 
 export type TrackdockWidgetTheme = 'auto' | 'light' | 'dark';
 export type TrackdockBadgeTheme = TrackdockWidgetTheme | 'accent';
@@ -235,34 +241,18 @@ export function TrackdockCounter({
 
   useEffect(() => {
     if (!apiUrl || !shareId) return;
-    const endpoint = `${apiUrl.replace(/\/+$/, '')}/v1/public/widgets/${encodeURIComponent(shareId)}/counter`;
     let active = true;
-    const load = async () => {
+    return startWidgetPolling(async () => {
       try {
-        const res = await fetch(endpoint);
-        if (!res.ok) return;
-        const json = (await res.json()) as CounterPayload;
+        const json = await fetchCounterWidget(apiUrl, shareId);
+        if (!json) return false;
         if (active) setData(json);
+        return true;
       } catch {
         // Keep last value on transient network errors.
+        return false;
       }
-    };
-    void load();
-    const ms = Math.max(5_000, pollIntervalMs);
-    const timer = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void load();
-      }
-    }, ms);
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    return () => {
-      active = false;
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVis);
-    };
+    }, pollIntervalMs);
   }, [apiUrl, shareId, pollIntervalMs]);
 
   const isDark = resolved === 'dark';
@@ -376,10 +366,8 @@ export function TrackdockBadge({
 
   useEffect(() => {
     if (!apiUrl || !shareId) return;
-    const endpoint = `${apiUrl.replace(/\/+$/, '')}/v1/public/widgets/${encodeURIComponent(shareId)}/badge`;
     let active = true;
-    void fetch(endpoint)
-      .then((res) => (res.ok ? (res.json() as Promise<BadgePayload>) : null))
+    void fetchBadgeWidget(apiUrl, shareId)
       .then((json) => {
         if (active && json) setData(json);
       })
@@ -486,34 +474,18 @@ export function TrackdockRealtime({
 
   useEffect(() => {
     if (!apiUrl || !shareId) return;
-    const endpoint = `${apiUrl.replace(/\/+$/, '')}/v1/public/widgets/${encodeURIComponent(shareId)}/realtime`;
     let active = true;
-    const load = async () => {
+    return startWidgetPolling(async () => {
       try {
-        const res = await fetch(endpoint);
-        if (!res.ok) return;
-        const json = (await res.json()) as RealtimePayload;
+        const json = await fetchRealtimeWidget(apiUrl, shareId);
+        if (!json) return false;
         if (active) setData(json);
+        return true;
       } catch {
         // Keep last value on transient network errors.
+        return false;
       }
-    };
-    void load();
-    const ms = Math.max(5_000, pollIntervalMs);
-    const timer = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void load();
-      }
-    }, ms);
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
-    document.addEventListener('visibilitychange', onVis);
-    return () => {
-      active = false;
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVis);
-    };
+    }, pollIntervalMs);
   }, [apiUrl, shareId, pollIntervalMs]);
 
   const isDark = resolved === 'dark';

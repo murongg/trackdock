@@ -85,6 +85,19 @@ class TrackdockPythonSdkTest(unittest.TestCase):
         self.assertEqual(req["body"][2]["payload"]["name"], "$ai_generation")
         self.assertEqual(req["body"][2]["payload"]["source"], "server")
 
+    def test_track_auto_flush_is_non_blocking_and_does_not_raise(self):
+        td = TrackdockClient(
+            client_id="td_pub_py_unreachable",
+            api_url="http://127.0.0.1:1",
+            batch_size=1,
+            timeout_seconds=0.2,
+            fail_silently=True,
+        )
+        # Must not raise when batch_size triggers auto-flush against an unreachable endpoint.
+        td.track("checkout_clicked", profile_id="user_py_2")
+        # close() with fail_silently=True must also not raise.
+        self.assertEqual(td.close(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

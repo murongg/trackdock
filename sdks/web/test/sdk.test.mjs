@@ -197,3 +197,72 @@ test('does not retry permanent 4xx client errors', async () => {
     globalThis.fetch = prevFetch;
   }
 });
+
+test('browser SDK never throws synchronously on circular properties, BigInt, or throwing filter/transport', () => {
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = () => {
+    throw new Error('synchronous fetch failure');
+  };
+
+  const circular = { label: 'synth' };
+  circular.self = circular;
+
+  const client = createTrackdock({
+    clientId: 'td_pub_safe_synth',
+    apiUrl: 'https://analytics.example.test/e',
+    filter: () => {
+      throw new Error('user filter boom');
+    },
+  });
+
+  const clientNoFilter = createTrackdock({
+    clientId: 'td_pub_safe_synth_2',
+    apiUrl: 'https://analytics.example.test/e',
+  });
+
+  try {
+    assert.doesNotThrow(() => client.track('click_cta', { ok: true }));
+    assert.doesNotThrow(() => clientNoFilter.track('circular_event', circular));
+    assert.doesNotThrow(() => clientNoFilter.track('bigint_event', { count: 1n }));
+    assert.doesNotThrow(() => clientNoFilter.flush(true));
+  } finally {
+    client.destroy();
+    clientNoFilter.destroy();
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('widget polling backs off on failures and resets interval on recovery', async () => {
+  const { startWidgetPolling } = await import('../dist/index.js');
+  assert.equal(typeof startWidgetPolling, 'function');
+
+  const timestamps = [];
+  let attempt = 0;
+  const stop = startWidgetPolling(
+    async () => {
+      attempt += 1;
+      timestamps.push(Date.now());
+      // Fail first two attempts, then succeed on attempt 3 and 4.
+      return attempt >= 3;
+    },
+    15,
+    { minIntervalMs: 10, maxBackoffMs: 60 },
+  );
+
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 140));
+  } finally {
+    stop();
+  }
+
+  assert.ok(timestamps.length >= 4, `expected at least 4 polls, got ${timestamps.length}`);
+  const gapAfterFail1 = timestamps[1] - timestamps[0];
+  const gapAfterFail2 = timestamps[2] - timestamps[1];
+  const gapAfterRecovery = timestamps[3] - timestamps[2];
+  // After 1st failure: 30ms; after 2nd failure: 60ms; after recovery: reset back to 15ms.
+  assert.ok(gapAfterFail2 > gapAfterFail1, `expected backoff (${gapAfterFail2}ms > ${gapAfterFail1}ms)`);
+  assert.ok(
+    gapAfterRecovery < gapAfterFail2,
+    `expected reset after recovery (${gapAfterRecovery}ms < ${gapAfterFail2}ms)`,
+  );
+});

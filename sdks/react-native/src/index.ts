@@ -33,9 +33,34 @@ export interface TrackdockMobileConfig {
   batchSize?: number;
   /** Background flush interval in ms (default 3000; set 0 to disable timer). */
   flushIntervalMs?: number;
+  /** Maximum ms to wait for a flush request before aborting (default 5000). */
+  timeoutMs?: number;
   /** Disable all outgoing requests (useful in local dev). */
   disabled?: boolean;
   fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_TIMEOUT_MS = 5_000;
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+    return fetchFn(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Trackdock mobile request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface MobileIdentifyTraits {
@@ -56,6 +81,7 @@ export class TrackdockMobileClient {
   private readonly clientId: string;
   private readonly baseUrl: string;
   private readonly batchSize: number;
+  private readonly timeoutMs: number;
   private readonly disabled: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly appContext: MobileAppContext;
@@ -69,6 +95,7 @@ export class TrackdockMobileClient {
     this.clientId = config.clientId;
     this.baseUrl = config.apiUrl.replace(/\/+$/, '');
     this.batchSize = Math.max(1, Math.min(config.batchSize ?? 15, 100));
+    this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.disabled = Boolean(config.disabled);
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
     this.deviceId = config.deviceId;
@@ -248,14 +275,19 @@ export class TrackdockMobileClient {
     const batch = this.queue.splice(0, 100);
     let resp: Response;
     try {
-      resp = await this.fetchImpl(`${this.baseUrl}/track`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'trackdock-client-id': this.clientId,
+      resp = await fetchWithTimeout(
+        this.fetchImpl,
+        `${this.baseUrl}/track`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'trackdock-client-id': this.clientId,
+          },
+          body: JSON.stringify(batch),
         },
-        body: JSON.stringify(batch),
-      });
+        this.timeoutMs,
+      );
     } catch (err) {
       // Re-queue on network/offline exceptions so offline mobile events survive until reconnect.
       this.queue.unshift(...batch);

@@ -30,6 +30,14 @@ export type TrackdockProps = Pick<TrackdockOptions,
   | 'initialRetryDelayMs'
 >;
 
+function safeSerialize(value: unknown, fallback: string): string {
+  try {
+    return JSON.stringify(value) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function Trackdock({
   clientId,
   apiUrl,
@@ -44,34 +52,42 @@ export function Trackdock({
   maxRetries,
   initialRetryDelayMs,
 }: TrackdockProps): null {
-  const paths = JSON.stringify(excludePaths ?? []);
-  const params = JSON.stringify(redactParams ?? []);
-  const serializedGlobalProps = globalProperties ? JSON.stringify(globalProperties) : '';
+  const paths = safeSerialize(excludePaths ?? [], '[]');
+  const params = safeSerialize(redactParams ?? [], '[]');
+  const serializedGlobalProps = globalProperties ? safeSerialize(globalProperties, '') : '';
   useEffect(() => {
     let dispose: (() => void) | undefined;
     let cancelled = false;
     // React Strict Mode cleans up the first effect before the microtask can send a page view.
     queueMicrotask(() => {
       if (cancelled) return;
-      const client = createTrackdock({
-        clientId,
-        apiUrl,
-        trackScreenViews,
-        trackOutgoingLinks,
-        trackAttributes,
-        excludePaths: JSON.parse(paths),
-        redactParams: JSON.parse(params),
-        cookieless,
-        disabled,
-        ...(serializedGlobalProps ? { globalProperties: JSON.parse(serializedGlobalProps) } : {}),
-        maxRetries,
-        initialRetryDelayMs,
-      });
-      dispose = () => client.destroy();
+      try {
+        const client = createTrackdock({
+          clientId,
+          apiUrl,
+          trackScreenViews,
+          trackOutgoingLinks,
+          trackAttributes,
+          excludePaths: JSON.parse(paths),
+          redactParams: JSON.parse(params),
+          cookieless,
+          disabled,
+          ...(serializedGlobalProps ? { globalProperties: JSON.parse(serializedGlobalProps) } : {}),
+          maxRetries,
+          initialRetryDelayMs,
+        });
+        dispose = () => client.destroy();
+      } catch {
+        // Analytics initialization must never break React rendering or effects.
+      }
     });
     return () => {
       cancelled = true;
-      dispose?.();
+      try {
+        dispose?.();
+      } catch {
+        // Ignore cleanup errors.
+      }
     };
   }, [
     clientId,

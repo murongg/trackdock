@@ -352,3 +352,68 @@ test('createTrackdockRouteHandler proxies ingest, scripts, and widgets while for
   assert.equal(blockedRes.status, 404);
   assert.equal(calls.length, 3);
 });
+
+test('proxy handler, crawler reporter, and server widget fetch abort hung upstreams on timeout', async () => {
+  const hangingFetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      });
+    });
+
+  const handler = createTrackdockRouteHandler({
+    apiUrl: 'https://analytics.example.test',
+    timeoutMs: 30,
+    fetchImpl: hangingFetch,
+  });
+
+  const started = Date.now();
+  const ingestRes = await handler.POST(
+    new Request('https://app.example.test/api/t/e', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'td_pub_demo', type: 'track', payload: { name: 'screen_view' } }),
+    }),
+  );
+  assert.equal(ingestRes.status, 504);
+  assert.ok(Date.now() - started < 500, 'proxy POST should abort quickly on timeout');
+
+  const widgetRes = await handler.GET(
+    new Request('https://app.example.test/api/t/v1/public/widgets/wgt_demo/counter'),
+  );
+  assert.equal(widgetRes.status, 504);
+
+  const reportBot = createAiCrawlerReporter({
+    clientId: 'td_pub_demo',
+    apiUrl: 'https://analytics.example.test',
+    timeoutMs: 30,
+    fetchImpl: hangingFetch,
+  });
+  const botResult = await reportBot({ path: '/docs', userAgent: 'GPTBot/1.0' });
+  assert.equal(botResult, false);
+
+  const serverWidget = await fetchWidgetServerData('counter', {
+    apiUrl: 'https://analytics.example.test',
+    shareId: 'wgt_demo',
+    timeoutMs: 30,
+    fetchImpl: hangingFetch,
+  });
+  assert.equal(serverWidget, null);
+});
+
+test('/td.js never throws synchronously on unserializable event properties', () => {
+  const window = { location: new URL('https://app.example.test/') };
+  runInNewContext(tracker, {
+    window,
+    document: { querySelector: () => null },
+    URL,
+    URLSearchParams,
+    fetch: async () => ({ ok: true }),
+  });
+  window.td('init', { clientId: 'td_pub_synth' });
+  const circular = { label: 'synth' };
+  circular.self = circular;
+  assert.doesNotThrow(() => window.td('track', 'circular_event', circular));
+  assert.doesNotThrow(() => window.td('track', 'bigint_event', { amount: 10n }));
+});

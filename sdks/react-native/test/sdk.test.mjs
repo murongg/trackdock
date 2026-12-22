@@ -124,3 +124,26 @@ test('mobile batches app launches and AI usage with device, profile and app cont
     input_tokens: 12, output_tokens: 4, cost_usd: 0.01, latency_ms: 50, status: 'error',
   });
 });
+
+test('mobile SDK aborts hung requests after timeoutMs and re-queues events', async () => {
+  let attempt = 0;
+  const td = createTrackdockMobile({
+    clientId: 'td_pub_timeout',
+    apiUrl: 'https://analytics.example.test',
+    flushIntervalMs: 0,
+    timeoutMs: 30,
+    fetchImpl: (_url, init) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('timeout abort')));
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({ accepted: 1 }), { status: 202 }));
+    },
+  });
+
+  td.track('offline_tap');
+  await assert.rejects(() => td.flush(), /timeout abort/);
+  assert.equal(await td.flush(), 1);
+});

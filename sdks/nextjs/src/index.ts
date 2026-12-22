@@ -190,7 +190,52 @@ export interface AiCrawlerMiddlewareConfig {
   clientSecret?: string;
   /** Only enable behind a trusted proxy that overwrites this header with one address. */
   trustedIpHeader?: 'cf-connecting-ip' | 'x-real-ip' | 'x-forwarded-for';
+  /** Maximum ms to wait for Trackdock before aborting (default 5000). */
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
+}
+
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 5_000;
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit & { next?: { revalidate: number } },
+  timeoutMs: number,
+): Promise<Response> {
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+    return fetchFn(url, init);
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    const err = new Error(`Trackdock upstream timed out after ${timeoutMs}ms`);
+    err.name = 'TimeoutError';
+    controller.abort(err);
+  }, timeoutMs);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error(`Trackdock upstream timed out after ${timeoutMs}ms`);
+      timeoutErr.name = 'TimeoutError';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isTimeoutError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      ((err as { name?: string }).name === 'TimeoutError' ||
+        (err as { name?: string }).name === 'AbortError'),
+  );
 }
 
 // Edge runtimes lack node:net. Restrict URL parsing to IP literals and reject shorthand IPv4.
@@ -214,6 +259,7 @@ function crawlerIp(value?: string | null): string | undefined {
 export function createAiCrawlerReporter(config: AiCrawlerMiddlewareConfig) {
   const base = config.apiUrl.replace(/\/+$/, '');
   const fetchFn = config.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = config.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
 
   return async function reportIfAiBot(req: {
     path: string;
@@ -236,17 +282,22 @@ export function createAiCrawlerReporter(config: AiCrawlerMiddlewareConfig) {
     }
     try {
       const ip = req.clientIp ?? (config.trustedIpHeader && req.headers?.get(config.trustedIpHeader));
-      const resp = await fetchFn(`${base}/v1/ingest/crawlers`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          path: req.path,
-          user_agent: req.userAgent,
-          client_ip: crawlerIp(ip),
-          method: req.method ?? 'GET',
-          status_code: req.statusCode ?? 200,
-        }),
-      });
+      const resp = await fetchWithTimeout(
+        fetchFn,
+        `${base}/v1/ingest/crawlers`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            path: req.path,
+            user_agent: req.userAgent,
+            client_ip: crawlerIp(ip),
+            method: req.method ?? 'GET',
+            status_code: req.statusCode ?? 200,
+          }),
+        },
+        timeoutMs,
+      );
       return resp.ok;
     } catch {
       // Never fail user middleware requests if analytics telemetry is temporarily unreachable.
@@ -366,21 +417,31 @@ export async function fetchWidgetServerData<T = Record<string, unknown>>(
     apiUrl: string;
     shareId: string;
     revalidateSeconds?: number;
+    /** Maximum ms to wait before aborting so SSR never hangs (default 5000). */
+    timeoutMs?: number;
     fetchImpl?: typeof fetch;
   },
 ): Promise<T | null> {
   const base = options.apiUrl.replace(/\/+$/, '');
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
   const init: RequestInit & { next?: { revalidate: number } } = {};
   if (typeof options.revalidateSeconds === 'number') {
     init.next = { revalidate: Math.max(0, options.revalidateSeconds) };
   }
-  const resp = await fetchFn(
-    `${base}/v1/public/widgets/${encodeURIComponent(options.shareId)}/${type}`,
-    init,
-  );
-  if (!resp.ok) return null;
-  return (await resp.json()) as T;
+  try {
+    const resp = await fetchWithTimeout(
+      fetchFn,
+      `${base}/v1/public/widgets/${encodeURIComponent(options.shareId)}/${type}`,
+      init,
+      timeoutMs,
+    );
+    if (!resp.ok) return null;
+    return (await resp.json()) as T;
+  } catch {
+    // Never crash SSR rendering when analytics telemetry is slow or unreachable.
+    return null;
+  }
 }
 
 export interface TrackdockProxyOptions {
@@ -392,6 +453,8 @@ export interface TrackdockProxyOptions {
    * When your app sits behind a custom proxy header (e.g. Caddy's `x-app-client-ip`), put it first.
    */
   trustedIpHeaders?: readonly string[];
+  /** Maximum ms to wait for upstream Trackdock responses before returning 504 (default 5000). */
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -443,6 +506,7 @@ export function createTrackdockRouteHandler(
   const base = options.apiUrl.replace(/\/+$/, '');
   const ipHeaders = options.trustedIpHeaders ?? DEFAULT_PROXY_IP_HEADERS;
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
 
   const handler = async function trackdockProxyHandler(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -454,7 +518,12 @@ export function createTrackdockRouteHandler(
       if (pathname.endsWith('/td.js') || pathname.endsWith('/op1.js')) {
         const scriptFile = pathname.endsWith('/op1.js') ? '/op1.js' : '/td.js';
         try {
-          const upstream = await fetchFn(`${base}${scriptFile}${search}`, { method: 'GET' });
+          const upstream = await fetchWithTimeout(
+            fetchFn,
+            `${base}${scriptFile}${search}`,
+            { method: 'GET' },
+            timeoutMs,
+          );
           const body = await upstream.text();
           return new Response(body, {
             status: upstream.status,
@@ -463,18 +532,26 @@ export function createTrackdockRouteHandler(
               'cache-control': 'public, max-age=86400, stale-while-revalidate=86400',
             },
           });
-        } catch {
-          return new Response(JSON.stringify({ error: 'Failed to proxy Trackdock script' }), {
-            status: 502,
-            headers: { 'content-type': 'application/json' },
-          });
+        } catch (err) {
+          return new Response(
+            JSON.stringify({ error: isTimeoutError(err) ? 'Trackdock script request timed out' : 'Failed to proxy Trackdock script' }),
+            {
+              status: isTimeoutError(err) ? 504 : 502,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
         }
       }
 
       const widgetMatch = pathname.match(PROXY_WIDGET_PATH_RE);
       if (widgetMatch) {
         try {
-          const upstream = await fetchFn(`${base}/${widgetMatch[1]}${search}`, { method: 'GET' });
+          const upstream = await fetchWithTimeout(
+            fetchFn,
+            `${base}/${widgetMatch[1]}${search}`,
+            { method: 'GET' },
+            timeoutMs,
+          );
           const body = await upstream.arrayBuffer();
           const outHeaders = new Headers();
           const ct = upstream.headers.get('content-type');
@@ -482,11 +559,14 @@ export function createTrackdockRouteHandler(
           const cc = upstream.headers.get('cache-control');
           if (cc) outHeaders.set('cache-control', cc);
           return new Response(body, { status: upstream.status, headers: outHeaders });
-        } catch {
-          return new Response(JSON.stringify({ error: 'Failed to proxy Trackdock widget' }), {
-            status: 502,
-            headers: { 'content-type': 'application/json' },
-          });
+        } catch (err) {
+          return new Response(
+            JSON.stringify({ error: isTimeoutError(err) ? 'Trackdock widget request timed out' : 'Failed to proxy Trackdock widget' }),
+            {
+              status: isTimeoutError(err) ? 504 : 502,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
         }
       }
 
@@ -533,11 +613,16 @@ export function createTrackdockRouteHandler(
 
       try {
         const rawBody = await req.arrayBuffer();
-        const upstream = await fetchFn(`${base}${targetPath}${search}`, {
-          method: 'POST',
-          headers: forwardHeaders,
-          body: rawBody,
-        });
+        const upstream = await fetchWithTimeout(
+          fetchFn,
+          `${base}${targetPath}${search}`,
+          {
+            method: 'POST',
+            headers: forwardHeaders,
+            body: rawBody,
+          },
+          timeoutMs,
+        );
         const respBody = await upstream.arrayBuffer();
         return new Response(respBody, {
           status: upstream.status,
@@ -545,11 +630,14 @@ export function createTrackdockRouteHandler(
             'content-type': upstream.headers.get('content-type') ?? 'application/json',
           },
         });
-      } catch {
-        return new Response(JSON.stringify({ error: 'Failed to proxy Trackdock event' }), {
-          status: 502,
-          headers: { 'content-type': 'application/json' },
-        });
+      } catch (err) {
+        return new Response(
+          JSON.stringify({ error: isTimeoutError(err) ? 'Trackdock ingest request timed out' : 'Failed to proxy Trackdock event' }),
+          {
+            status: isTimeoutError(err) ? 504 : 502,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
       }
     }
 

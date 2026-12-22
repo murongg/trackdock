@@ -125,3 +125,24 @@ test('desktop associates counters and AI usage with the active profile until log
   assert.equal(welcome.profileId, undefined);
   assert.equal(welcome.properties.channel, undefined);
 });
+
+test('desktop SDK aborts hung flush on timeout and never throws on circular properties', async () => {
+  const td = createTrackdockDesktop({
+    clientId: 'td_pub_desk_timeout',
+    apiUrl: 'https://analytics.example.test',
+    flushIntervalMs: 0,
+    timeoutMs: 30,
+    fetchImpl: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('desktop timeout')));
+      }),
+  });
+  const circular = { view: 'main' };
+  circular.self = circular;
+  assert.doesNotThrow(() => td.track('circular_click', circular));
+  td.track('normal_click');
+  const started = Date.now();
+  await td.flush();
+  assert.ok(Date.now() - started < 500, 'desktop flush should abort promptly on timeout');
+  assert.ok(td.pendingCount() >= 1);
+});

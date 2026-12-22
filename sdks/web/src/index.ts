@@ -312,25 +312,30 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
   }
 
   private enqueue(envelope: TrackEnvelope): void {
-    if (this.options.disabled) return;
-    const { payload } = envelope;
-    if (typeof window !== 'undefined' && this.excludesPath(window.location.pathname)) return;
-    if (typeof payload.path === 'string') {
-      if (this.excludesPath(payload.path)) return;
-      payload.path = this.redactUrl(payload.path);
-    }
-    if (typeof payload.referrer === 'string') payload.referrer = this.redactUrl(payload.referrer);
-    if (this.options.filter && !this.options.filter(envelope)) {
-      return;
-    }
-    const maxBatch = Math.max(1, this.options.maxBatchSize ?? 1);
-    if (maxBatch === 1) {
-      this.transmit(envelope);
-      return;
-    }
-    this.queue.push(envelope);
-    if (this.queue.length >= maxBatch) {
-      this.flush();
+    try {
+      if (this.options.disabled) return;
+      const { payload } = envelope;
+      if (typeof window !== 'undefined' && this.excludesPath(window.location.pathname)) return;
+      if (typeof payload.path === 'string') {
+        if (this.excludesPath(payload.path)) return;
+        payload.path = this.redactUrl(payload.path);
+      }
+      if (typeof payload.referrer === 'string') payload.referrer = this.redactUrl(payload.referrer);
+      if (this.options.filter && !this.options.filter(envelope)) {
+        return;
+      }
+      const maxBatch = Math.max(1, this.options.maxBatchSize ?? 1);
+      if (maxBatch === 1) {
+        this.transmit(envelope);
+        return;
+      }
+      this.queue.push(envelope);
+      if (this.queue.length >= maxBatch) {
+        this.flush();
+      }
+    } catch {
+      // Analytics must never throw synchronously into host app code (e.g. throwing filter hooks
+      // or malformed URLs/properties).
     }
   }
 
@@ -356,28 +361,38 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
   }
 
   private transmit(body: TrackEnvelope | TrackEnvelope[], useBeacon = false): void {
-    const serialized = JSON.stringify(body);
-
-    // Use sendBeacon only during page unload/hide (where async fetch retries cannot run) or when
-    // fetch is unavailable. During normal activity, prefer fetch(keepalive: true) with text/plain
-    // to avoid both CORS preflight OPTIONS and browser privacy extensions that block Ping beacons.
-    if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      const blob = new Blob([serialized], { type: 'text/plain;charset=UTF-8' });
-      if (navigator.sendBeacon(this.endpoint, blob)) {
-        return;
-      }
-    }
-
-    if (typeof fetch === 'function') {
-      const maxRetries = Math.max(0, this.options.maxRetries ?? 2);
-      const baseDelay = Math.max(0, this.options.initialRetryDelayMs ?? 500);
-      this.sendWithRetry(serialized, 0, maxRetries, baseDelay);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(body);
+    } catch {
+      // Drop unserializable payloads (circular refs / BigInt) silently so business logic never crashes.
       return;
     }
 
-    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      const blob = new Blob([serialized], { type: 'text/plain;charset=UTF-8' });
-      navigator.sendBeacon(this.endpoint, blob);
+    try {
+      // Use sendBeacon only during page unload/hide (where async fetch retries cannot run) or when
+      // fetch is unavailable. During normal activity, prefer fetch(keepalive: true) with text/plain
+      // to avoid both CORS preflight OPTIONS and browser privacy extensions that block Ping beacons.
+      if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([serialized], { type: 'text/plain;charset=UTF-8' });
+        if (navigator.sendBeacon(this.endpoint, blob)) {
+          return;
+        }
+      }
+
+      if (typeof fetch === 'function') {
+        const maxRetries = Math.max(0, this.options.maxRetries ?? 2);
+        const baseDelay = Math.max(0, this.options.initialRetryDelayMs ?? 500);
+        this.sendWithRetry(serialized, 0, maxRetries, baseDelay);
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([serialized], { type: 'text/plain;charset=UTF-8' });
+        navigator.sendBeacon(this.endpoint, blob);
+      }
+    } catch {
+      // Never propagate synchronous browser transport/sandbox errors to host callers.
     }
   }
 
@@ -387,12 +402,20 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
     maxRetries: number,
     baseDelay: number,
   ): void {
-    void fetch(this.endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body: serialized,
-      keepalive: true,
-    })
+    let req: Promise<Response>;
+    try {
+      req = fetch(this.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: serialized,
+        keepalive: true,
+      });
+    } catch {
+      this.scheduleRetry(serialized, attempt, maxRetries, baseDelay);
+      return;
+    }
+
+    void req
       .then((res) => {
         if (!res || res.ok || res.status === 200 || res.status === 202) return;
         // Never retry permanent 4xx errors (auth/validation/CORS); retry 429 and 5xx only.
@@ -457,67 +480,83 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
 
   private installScreenViewTracking(): void {
     const emitIfChanged = () => {
-      const current = window.location.pathname;
-      if (current !== this.lastTrackedPath) {
-        this.screenView(current);
+      try {
+        const current = window.location.pathname;
+        if (current !== this.lastTrackedPath) {
+          this.screenView(current);
+        }
+      } catch {
+        // Never interrupt host SPA routing if reading location or tracking fails.
       }
     };
 
     emitIfChanged();
-    const origPush = window.history.pushState.bind(window.history);
-    const origReplace = window.history.replaceState.bind(window.history);
+    try {
+      const origPush = window.history.pushState.bind(window.history);
+      const origReplace = window.history.replaceState.bind(window.history);
 
-    window.history.pushState = (...args) => {
-      origPush(...args);
-      emitIfChanged();
-    };
-    window.history.replaceState = (...args) => {
-      origReplace(...args);
-      emitIfChanged();
-    };
-    window.addEventListener('popstate', emitIfChanged);
+      window.history.pushState = (...args) => {
+        origPush(...args);
+        emitIfChanged();
+      };
+      window.history.replaceState = (...args) => {
+        origReplace(...args);
+        emitIfChanged();
+      };
+      window.addEventListener('popstate', emitIfChanged);
 
-    this.cleanups.push(() => {
-      window.history.pushState = origPush;
-      window.history.replaceState = origReplace;
-      window.removeEventListener('popstate', emitIfChanged);
-    });
+      this.cleanups.push(() => {
+        try {
+          window.history.pushState = origPush;
+          window.history.replaceState = origReplace;
+        } catch {
+          // Ignore read-only history descriptors in locked-down sandboxes.
+        }
+        window.removeEventListener('popstate', emitIfChanged);
+      });
+    } catch {
+      // Ignore if window.history methods are non-writable.
+    }
   }
 
   private installClickTracking(): void {
     const onClick = (ev: MouseEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (!target || typeof target.closest !== 'function') return;
+      try {
+        const target = ev.target as HTMLElement | null;
+        if (!target || typeof target.closest !== 'function') return;
 
-      if (this.options.trackAttributes) {
-        const trackedEl = target.closest('[data-track]') as HTMLElement | null;
-        if (trackedEl) {
-          const eventName = trackedEl.getAttribute('data-track');
-          if (eventName) {
-            const props: EventProperties = {};
-            for (const attr of Array.from(trackedEl.attributes)) {
-              if (attr.name.startsWith('data-track-')) {
-                const key = attr.name.slice('data-track-'.length);
-                props[key] = attr.value;
+        if (this.options.trackAttributes) {
+          const trackedEl = target.closest('[data-track]') as HTMLElement | null;
+          if (trackedEl) {
+            const eventName = trackedEl.getAttribute('data-track');
+            if (eventName) {
+              const props: EventProperties = {};
+              for (const attr of Array.from(trackedEl.attributes)) {
+                if (attr.name.startsWith('data-track-')) {
+                  const key = attr.name.slice('data-track-'.length);
+                  props[key] = attr.value;
+                }
               }
+              this.trackEvent(eventName, props);
             }
-            this.trackEvent(eventName, props);
           }
         }
-      }
 
-      if (this.options.trackOutgoingLinks) {
-        const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
-        if (anchor && anchor.href) {
-          try {
-            const url = new URL(anchor.href, window.location.href);
-            if (url.origin !== window.location.origin && /^https?:/.test(url.protocol)) {
-              this.trackEvent('link_out', { href: this.redactUrl(url.href), host: url.hostname });
+        if (this.options.trackOutgoingLinks) {
+          const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
+          if (anchor && anchor.href) {
+            try {
+              const url = new URL(anchor.href, window.location.href);
+              if (url.origin !== window.location.origin && /^https?:/.test(url.protocol)) {
+                this.trackEvent('link_out', { href: this.redactUrl(url.href), host: url.hostname });
+              }
+            } catch {
+              // ignore malformed href
             }
-          } catch {
-            // ignore malformed href
           }
         }
+      } catch {
+        // Capture-phase click listener must never throw into host UI interactions.
       }
     };
 

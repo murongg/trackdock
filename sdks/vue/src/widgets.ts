@@ -19,6 +19,7 @@ import {
   renderCounterWidgetHtml,
   renderRealtimeWidgetHtml,
   resolveWidgetTheme,
+  startWidgetPolling,
   type TrackdockBadgeTheme,
   type TrackdockBadgeWidgetData,
   type TrackdockCounterVariant,
@@ -60,42 +61,29 @@ export const TrackdockCounter = defineComponent({
   setup(props) {
     const resolvedTheme = useVueWidgetTheme(() => props.theme);
     const data = ref<TrackdockCounterWidgetData | null>(null);
-    let timer: ReturnType<typeof setInterval> | undefined;
-
-    const load = async () => {
-      if (!props.apiUrl || !props.shareId) return;
-      try {
-        const res = await fetchCounterWidget(props.apiUrl, props.shareId);
-        if (res) data.value = res;
-      } catch {
-        // Keep last value on transient errors.
-      }
-    };
-
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
+    let stopPoll: (() => void) | undefined;
 
     const start = () => {
-      if (timer) clearInterval(timer);
-      void load();
-      timer = setInterval(() => {
-        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-          void load();
+      stopPoll?.();
+      stopPoll = undefined;
+      if (!props.apiUrl || !props.shareId) return;
+      stopPoll = startWidgetPolling(async () => {
+        try {
+          const res = await fetchCounterWidget(props.apiUrl, props.shareId);
+          if (!res) return false;
+          data.value = res;
+          return true;
+        } catch {
+          // Keep last value on transient errors.
+          return false;
         }
-      }, Math.max(5_000, props.pollIntervalMs));
+      }, props.pollIntervalMs);
     };
 
-    onMounted(() => {
-      start();
-      document.addEventListener('visibilitychange', onVis);
-    });
+    onMounted(start);
     watch(() => [props.apiUrl, props.shareId, props.pollIntervalMs], start);
     onBeforeUnmount(() => {
-      if (timer) clearInterval(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVis);
-      }
+      stopPoll?.();
     });
 
     const html = computed(() =>
@@ -178,42 +166,29 @@ export const TrackdockRealtime = defineComponent({
   setup(props) {
     const resolvedTheme = useVueWidgetTheme(() => props.theme);
     const data = ref<TrackdockRealtimeWidgetData | null>(null);
-    let timer: ReturnType<typeof setInterval> | undefined;
-
-    const load = async () => {
-      if (!props.apiUrl || !props.shareId) return;
-      try {
-        const res = await fetchRealtimeWidget(props.apiUrl, props.shareId);
-        if (res) data.value = res;
-      } catch {
-        // Keep last value on transient errors.
-      }
-    };
-
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
+    let stopPoll: (() => void) | undefined;
 
     const start = () => {
-      if (timer) clearInterval(timer);
-      void load();
-      timer = setInterval(() => {
-        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-          void load();
+      stopPoll?.();
+      stopPoll = undefined;
+      if (!props.apiUrl || !props.shareId) return;
+      stopPoll = startWidgetPolling(async () => {
+        try {
+          const res = await fetchRealtimeWidget(props.apiUrl, props.shareId);
+          if (!res) return false;
+          data.value = res;
+          return true;
+        } catch {
+          // Keep last value on transient errors.
+          return false;
         }
-      }, Math.max(5_000, props.pollIntervalMs));
+      }, props.pollIntervalMs);
     };
 
-    onMounted(() => {
-      start();
-      document.addEventListener('visibilitychange', onVis);
-    });
+    onMounted(start);
     watch(() => [props.apiUrl, props.shareId, props.pollIntervalMs], start);
     onBeforeUnmount(() => {
-      if (timer) clearInterval(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVis);
-      }
+      stopPoll?.();
     });
 
     const html = computed(() =>

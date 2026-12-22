@@ -210,3 +210,37 @@ test('createTrackdockProxyHandler proxies ingest, scripts, and widgets across Fe
   assert.equal(blockedRes.status, 404);
   assert.equal(calls.length, 3);
 });
+
+test('Node SDK client and proxy handler abort hung upstreams on timeout', async () => {
+  const hangingFetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        reject(err);
+      });
+    });
+
+  const proxy = createTrackdockProxyHandler({
+    apiUrl: 'https://analytics.example.test',
+    timeoutMs: 30,
+    fetchImpl: hangingFetch,
+  });
+  const res = await proxy.POST(
+    new Request('https://app.example.test/api/t/e', {
+      method: 'POST',
+      body: JSON.stringify({ clientId: 'td_pub_demo', type: 'track', payload: { name: 'screen_view' } }),
+    }),
+  );
+  assert.equal(res.status, 504);
+
+  const client = createTrackdockServer({
+    clientId: 'td_pub_demo',
+    apiUrl: 'https://analytics.example.test',
+    flushIntervalMs: 0,
+    timeoutMs: 30,
+    fetchImpl: hangingFetch,
+  });
+  client.track('synth_timeout_event');
+  await assert.rejects(() => client.flush(), /aborted|timeout/i);
+});

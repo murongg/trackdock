@@ -78,3 +78,16 @@ test('Embeddable widget components render SSR-safe markup for light, dark, and a
   assert.ok(realtimeHtml.includes('Live · Last 30 minutes'));
   assert.ok(realtimeHtml.includes('30m ago'));
 });
+
+test('Trackdock component does not throw during render when globalProperties are unserializable', () => {
+  const circular = { plan: 'pro' };
+  circular.self = circular;
+  assert.doesNotThrow(() =>
+    renderToString(
+      createElement(sdk.Trackdock, {
+        clientId: 'td_pub_synth',
+        globalProperties: circular,
+      }),
+    ),
+  );
+});

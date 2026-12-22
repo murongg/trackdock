@@ -164,14 +164,37 @@ export function buildWidgetApiEndpoint(
   return `${apiUrl.replace(/\/+$/, '')}/v1/public/widgets/${encodeURIComponent(shareId)}/${type}`;
 }
 
+const DEFAULT_WIDGET_FETCH_TIMEOUT_MS = 5_000;
+
+async function fetchWidgetJson<T>(
+  url: string,
+  fetchImpl: typeof fetch = globalThis.fetch,
+  timeoutMs = DEFAULT_WIDGET_FETCH_TIMEOUT_MS,
+): Promise<T | null> {
+  if (typeof fetchImpl !== 'function') return null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+  const timer =
+    controller && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : undefined;
+  try {
+    const res = await fetchImpl(url, controller ? { signal: controller.signal } : undefined);
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export async function fetchCounterWidget(
   apiUrl: string,
   shareId: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<TrackdockCounterWidgetData | null> {
-  const res = await fetchImpl(buildWidgetApiEndpoint(apiUrl, shareId, 'counter'));
-  if (!res.ok) return null;
-  return (await res.json()) as TrackdockCounterWidgetData;
+  return fetchWidgetJson<TrackdockCounterWidgetData>(
+    buildWidgetApiEndpoint(apiUrl, shareId, 'counter'),
+    fetchImpl,
+  );
 }
 
 export async function fetchBadgeWidget(
@@ -179,9 +202,10 @@ export async function fetchBadgeWidget(
   shareId: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<TrackdockBadgeWidgetData | null> {
-  const res = await fetchImpl(buildWidgetApiEndpoint(apiUrl, shareId, 'badge'));
-  if (!res.ok) return null;
-  return (await res.json()) as TrackdockBadgeWidgetData;
+  return fetchWidgetJson<TrackdockBadgeWidgetData>(
+    buildWidgetApiEndpoint(apiUrl, shareId, 'badge'),
+    fetchImpl,
+  );
 }
 
 export async function fetchRealtimeWidget(
@@ -189,9 +213,10 @@ export async function fetchRealtimeWidget(
   shareId: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<TrackdockRealtimeWidgetData | null> {
-  const res = await fetchImpl(buildWidgetApiEndpoint(apiUrl, shareId, 'realtime'));
-  if (!res.ok) return null;
-  return (await res.json()) as TrackdockRealtimeWidgetData;
+  return fetchWidgetJson<TrackdockRealtimeWidgetData>(
+    buildWidgetApiEndpoint(apiUrl, shareId, 'realtime'),
+    fetchImpl,
+  );
 }
 
 function renderRadarSvg(
@@ -323,22 +348,76 @@ export function renderRealtimeWidgetHtml(
   return `<section style="display:flex;flex-direction:column;border-radius:14px;overflow:hidden;font-family:${FONT_SANS};color:${fg};background:${bg};border:${border};"><div style="padding:16px 20px 14px;border-bottom:1px solid ${borderColor};"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;"><span style="display:inline-flex;align-items:center;gap:8px;font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;opacity:0.7;"><span aria-hidden="true" style="width:8px;height:8px;border-radius:9999px;background:${accent};box-shadow:0 0 0 3px ${accent}33;"></span>Live · Last 30 minutes</span>${domainText ? `<span style="font-size:11px;opacity:0.6;">${domainText}</span>` : ''}</div><div role="status" aria-atomic="true" style="display:flex;align-items:baseline;gap:10px;margin:10px 0 12px;"><span style="font-family:${FONT_MONO};font-size:36px;font-weight:700;line-height:1;letter-spacing:-0.03em;font-variant-numeric:tabular-nums;">${countText}</span><span style="font-size:12px;opacity:0.6;">active visitors</span></div><div style="display:grid;grid-template-columns:repeat(30,1fr);align-items:end;gap:3px;height:52px;">${barsHtml}</div><div style="display:flex;justify-content:space-between;margin-top:6px;font-family:${FONT_MONO};font-size:10px;opacity:0.45;"><span>30m ago</span><span>15m ago</span><span>Now</span></div></div>${colsHtml}</section>`;
 }
 
-function startPolling(load: () => Promise<void>, intervalMs: number): () => void {
-  void load();
-  const ms = Math.max(5_000, intervalMs);
-  const timer = setInterval(() => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-      void load();
-    }
-  }, ms);
-  const onVis = () => {
-    if (document.visibilityState === 'visible') void load();
+export interface WidgetPollingOptions {
+  /** Maximum exponential backoff delay in ms after consecutive failures (default 120000). */
+  maxBackoffMs?: number;
+  /** Minimum base polling interval in ms (default 5000). */
+  minIntervalMs?: number;
+}
+
+/**
+ * Polls a widget loader while the tab is visible, applying exponential backoff on failures
+ * (capped at `maxBackoffMs`) so a down analytics backend never floods host proxies or consoles.
+ */
+export function startWidgetPolling(
+  load: () => Promise<boolean>,
+  intervalMs: number,
+  options: WidgetPollingOptions = {},
+): () => void {
+  const minMs = Math.max(1, options.minIntervalMs ?? 5_000);
+  const baseMs = Math.max(minMs, intervalMs);
+  const maxBackoffMs = Math.max(baseMs, options.maxBackoffMs ?? 120_000);
+  let stopped = false;
+  let failures = 0;
+  let running = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const scheduleNext = () => {
+    if (stopped) return;
+    if (timer !== undefined) clearTimeout(timer);
+    const delay = failures === 0 ? baseMs : Math.min(maxBackoffMs, baseMs * 2 ** failures);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void tick();
+      } else {
+        scheduleNext();
+      }
+    }, delay);
   };
+
+  const tick = async () => {
+    if (stopped || running) return;
+    running = true;
+    try {
+      const ok = await load();
+      failures = ok ? 0 : Math.min(failures + 1, 10);
+    } catch {
+      failures = Math.min(failures + 1, 10);
+    } finally {
+      running = false;
+      scheduleNext();
+    }
+  };
+
+  const onVis = () => {
+    if (!stopped && document.visibilityState === 'visible') {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      void tick();
+    }
+  };
+
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVis);
   }
+  void tick();
+
   return () => {
-    clearInterval(timer);
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', onVis);
     }
@@ -359,15 +438,18 @@ export function mountTrackdockCounter(
     resolved = next;
     render();
   });
-  const stopPoll = startPolling(async () => {
+  const stopPoll = startWidgetPolling(async () => {
     try {
       const next = await fetchCounterWidget(options.apiUrl, options.shareId);
       if (next) {
         data = next;
         render();
+        return true;
       }
+      return false;
     } catch {
       // Keep last known count on transient errors.
+      return false;
     }
   }, options.pollIntervalMs ?? 15_000);
   return {
@@ -425,15 +507,18 @@ export function mountTrackdockRealtime(
     resolved = next;
     render();
   });
-  const stopPoll = startPolling(async () => {
+  const stopPoll = startWidgetPolling(async () => {
     try {
       const next = await fetchRealtimeWidget(options.apiUrl, options.shareId);
       if (next) {
         data = next;
         render();
+        return true;
       }
+      return false;
     } catch {
       // Keep last known state on transient errors.
+      return false;
     }
   }, options.pollIntervalMs ?? 15_000);
   return {

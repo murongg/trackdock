@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestCrawlerIPPerHit(t *testing.T) {
@@ -81,5 +82,39 @@ func TestClientFlushTrackRevenueAndAiGeneration(t *testing.T) {
 	aiPayload := gotBatch[2]["payload"].(map[string]any)
 	if aiPayload["name"] != "$ai_generation" || aiPayload["source"] != "server" {
 		t.Fatalf("unexpected ai payload: %+v", aiPayload)
+	}
+}
+
+func TestTrackAutoFlushIsNonBlockingAndShutdownWaits(t *testing.T) {
+	release := make(chan struct{})
+	delivered := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		delivered <- struct{}{}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	td := New(Config{
+		ClientID:  "td_pub_go_async",
+		APIURL:    srv.URL,
+		BatchSize: 1,
+	})
+
+	start := time.Now()
+	td.Track("synth_nonblocking", "user_1", "/pricing", nil)
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		close(release)
+		t.Fatalf("Track blocked caller for %v", elapsed)
+	}
+
+	close(release)
+	if _, err := td.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown failed: %v", err)
+	}
+	select {
+	case <-delivered:
+	default:
+		t.Fatal("expected background flush to complete before Shutdown returned")
 	}
 }

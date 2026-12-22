@@ -89,16 +89,16 @@
   }
 
   function send(envelope, context) {
-    if (!cfg.clientId || excludesPath(context.path)) return;
-    var payload = envelope.payload;
-    if (typeof payload.path === 'string') {
-      if (excludesPath(payload.path)) return;
-      payload.path = redactUrl(payload.path);
-    }
-    envelope.clientId = cfg.clientId;
-    var url = (cfg.apiUrl || defaultEndpoint()).replace(/\/$/, '');
-    var body = JSON.stringify(envelope);
     try {
+      if (!cfg.clientId || excludesPath(context.path)) return;
+      var payload = envelope.payload;
+      if (typeof payload.path === 'string') {
+        if (excludesPath(payload.path)) return;
+        payload.path = redactUrl(payload.path);
+      }
+      envelope.clientId = cfg.clientId;
+      var url = (cfg.apiUrl || defaultEndpoint()).replace(/\/$/, '');
+      var body = JSON.stringify(envelope);
       // Prefer fetch(keepalive: true) with text/plain to avoid both CORS preflight and browser
       // privacy filters that block Ping beacons; fall back to sendBeacon if fetch is unavailable.
       if (typeof fetch === 'function') {
@@ -192,17 +192,21 @@
 
     if (cfg.trackScreenViews) {
       var check = function () {
-        var context = snapshot();
-        if (context.path !== lastPath) screenView(context.path, undefined, context);
+        try {
+          var context = snapshot();
+          if (context.path !== lastPath) screenView(context.path, undefined, context);
+        } catch (_) {}
       };
       check();
       ['pushState', 'replaceState'].forEach(function (method) {
-        if (!w.history || !w.history[method]) return;
-        var original = w.history[method].bind(w.history);
-        w.history[method] = function () {
-          original.apply(null, arguments);
-          check();
-        };
+        try {
+          if (!w.history || !w.history[method]) return;
+          var original = w.history[method].bind(w.history);
+          w.history[method] = function () {
+            original.apply(null, arguments);
+            check();
+          };
+        } catch (_) {}
       });
       w.addEventListener('popstate', check);
     }
@@ -313,7 +317,11 @@
   }
 
   var prevTd = w.td && w.td.q ? w.td.q.slice() : [];
-  w.td = function () { run(arguments); };
+  w.td = function () {
+    try {
+      run(arguments);
+    } catch (_) {}
+  };
 
   var s = scriptEl();
   if (s && s.getAttribute('data-client-id')) {

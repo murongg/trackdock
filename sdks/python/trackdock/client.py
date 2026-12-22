@@ -19,14 +19,18 @@ class TrackdockClient:
         client_secret: Optional[str] = None,
         batch_size: int = 25,
         timeout_seconds: float = 5.0,
+        fail_silently: bool = False,
     ) -> None:
         self.client_id = client_id
         self.api_url = api_url.rstrip("/")
         self.client_secret = client_secret
         self.batch_size = max(1, min(batch_size, 100))
         self.timeout_seconds = timeout_seconds
+        self.fail_silently = fail_silently
         self._lock = threading.Lock()
         self._queue: List[Dict[str, Any]] = []
+        self._bg_flushing = False
+        self._bg_thread: Optional[threading.Thread] = None
 
     def __enter__(self) -> "TrackdockClient":
         return self
@@ -35,7 +39,11 @@ class TrackdockClient:
         self.close()
 
     def close(self) -> int:
-        """Drains all queued events across multiple 100-item batches."""
+        """Waits for any background flush and drains queued events across 100-item batches."""
+        with self._lock:
+            thread = self._bg_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=max(1.0, self.timeout_seconds + 1.0))
         total = 0
         while True:
             flushed = self.flush()
@@ -64,14 +72,28 @@ class TrackdockClient:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw else {}
 
+    def _bg_flush_worker(self) -> None:
+        try:
+            self.flush()
+        except Exception:
+            # Auto-flush triggered by track()/identify() must never crash host threads.
+            pass
+        finally:
+            with self._lock:
+                self._bg_flushing = False
+
     def _enqueue(self, envelope: Dict[str, Any]) -> None:
-        should_flush = False
+        thread: Optional[threading.Thread] = None
         with self._lock:
             self._queue.append(envelope)
-            if len(self._queue) >= self.batch_size:
-                should_flush = True
-        if should_flush:
-            self.flush()
+            if len(self._queue) > 1000:
+                self._queue = self._queue[-1000:]
+            if len(self._queue) >= self.batch_size and not self._bg_flushing:
+                self._bg_flushing = True
+                thread = threading.Thread(target=self._bg_flush_worker, daemon=True)
+                self._bg_thread = thread
+        if thread is not None:
+            thread.start()
 
     @staticmethod
     def _now_ms() -> int:
@@ -235,7 +257,12 @@ class TrackdockClient:
             except ValueError:
                 continue
             hit["client_ip"] = ip
-        return self._post_json("/v1/ingest/crawlers", {"hits": batch})
+        try:
+            return self._post_json("/v1/ingest/crawlers", {"hits": batch})
+        except Exception:
+            if self.fail_silently:
+                return {"accepted": 0, "ignored": 0}
+            raise
 
     def flush(self) -> int:
         with self._lock:
@@ -252,5 +279,7 @@ class TrackdockClient:
             if should_requeue:
                 with self._lock:
                     self._queue = (batch + self._queue)[:1000]
+            if self.fail_silently:
+                return 0
             raise
         return len(batch)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
-import { createTrackdockServer } from '../dist/index.js';
+import { createTrackdockProxyHandler, createTrackdockServer } from '../dist/index.js';
 
 test('batches track, revenue, aiGeneration and sends crawler hits with client headers', async () => {
   const received = [];
@@ -139,4 +139,74 @@ test('shutdown waits for remaining requests on failure and preserves the retry b
   await done;
   await client.shutdown();
   assert.equal(calls, 3);
+});
+
+test('createTrackdockProxyHandler proxies ingest, scripts, and widgets across Fetch runtimes while preserving visitor IP and bot-check headers', async () => {
+  const calls = [];
+  const proxy = createTrackdockProxyHandler({
+    apiUrl: 'https://analytics.example.test/',
+    trustedIpHeaders: ['x-edge-client-ip', 'cf-connecting-ip', 'x-forwarded-for'],
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), init });
+      if (String(url).endsWith('/td.js')) {
+        return new Response('window.td=window.td||function(){};', {
+          status: 200,
+          headers: { 'content-type': 'application/javascript; charset=utf-8' },
+        });
+      }
+      if (String(url).includes('/v1/public/widgets/')) {
+        return new Response(JSON.stringify({ online_visitors: 8 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ accepted: 1 }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  const ingestRes = await proxy(
+    new Request('https://app.example.test/api/t/e', {
+      method: 'POST',
+      headers: {
+        'content-type': 'text/plain;charset=UTF-8',
+        'user-agent': 'SyntheticChrome/131',
+        'accept-language': 'en-US,en;q=0.9',
+        'sec-ch-ua': '"Chromium";v="131"',
+        'sec-fetch-mode': 'cors',
+        'sec-fetch-site': 'same-origin',
+        origin: 'https://app.example.test',
+        'x-edge-client-ip': '203.0.113.88',
+        cookie: 'session=must_not_forward',
+        authorization: 'Bearer must_not_forward',
+      },
+      body: JSON.stringify({ clientId: 'td_pub_demo', type: 'track', payload: { name: 'screen_view', path: '/' } }),
+    }),
+  );
+  assert.equal(ingestRes.status, 202);
+  assert.equal(calls[0].url, 'https://analytics.example.test/e');
+  const fwd = new Headers(calls[0].init.headers);
+  assert.equal(fwd.get('trackdock-client-ip'), '203.0.113.88');
+  assert.equal(fwd.get('sec-fetch-mode'), 'cors');
+  assert.equal(fwd.get('sec-fetch-site'), 'same-origin');
+  assert.equal(fwd.get('sec-ch-ua'), '"Chromium";v="131"');
+  assert.equal(fwd.get('accept-language'), 'en-US,en;q=0.9');
+  assert.equal(fwd.get('cookie'), null);
+  assert.equal(fwd.get('authorization'), null);
+
+  const scriptRes = await proxy.GET(new Request('https://app.example.test/api/t/td.js'));
+  assert.equal(scriptRes.status, 200);
+  assert.equal(calls[1].url, 'https://analytics.example.test/td.js');
+
+  const widgetRes = await proxy.GET(
+    new Request('https://app.example.test/api/t/v1/public/widgets/wgt_demo/counter'),
+  );
+  assert.equal(widgetRes.status, 200);
+  assert.deepEqual(await widgetRes.json(), { online_visitors: 8 });
+
+  const blockedRes = await proxy.GET(new Request('https://app.example.test/api/t/v1/admin/users'));
+  assert.equal(blockedRes.status, 404);
+  assert.equal(calls.length, 3);
 });

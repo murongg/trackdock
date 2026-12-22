@@ -6,10 +6,19 @@ import * as sdk from '../dist/index.js';
 
 const { createTrackdock, TrackdockProvider, useTrackdock } = sdk;
 
-test('Trackdock can be rendered on the server with browser privacy options', () => {
+test('Trackdock can be rendered on the server with browser privacy and retry options', () => {
   assert.equal(typeof sdk.Trackdock, 'function');
   assert.equal(renderToString(createElement(sdk.Trackdock, {
-    clientId: 'td_pub_synth', excludePaths: ['/admin/*'], redactParams: ['invite'], trackScreenViews: true,
+    clientId: 'td_pub_synth',
+    apiUrl: '/api/t/e',
+    excludePaths: ['/admin/*'],
+    redactParams: ['invite'],
+    trackScreenViews: true,
+    cookieless: true,
+    disabled: false,
+    globalProperties: { plan: 'pro' },
+    maxRetries: 2,
+    initialRetryDelayMs: 500,
   })), '');
 });
 

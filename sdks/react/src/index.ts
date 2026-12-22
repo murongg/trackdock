@@ -16,14 +16,37 @@ export {
 } from './widgets.js';
 
 export type TrackdockProps = Pick<TrackdockOptions,
-  'clientId' | 'apiUrl' | 'trackScreenViews' | 'trackOutgoingLinks' | 'trackAttributes' | 'excludePaths' | 'redactParams'
+  | 'clientId'
+  | 'apiUrl'
+  | 'trackScreenViews'
+  | 'trackOutgoingLinks'
+  | 'trackAttributes'
+  | 'excludePaths'
+  | 'redactParams'
+  | 'cookieless'
+  | 'disabled'
+  | 'globalProperties'
+  | 'maxRetries'
+  | 'initialRetryDelayMs'
 >;
 
 export function Trackdock({
-  clientId, apiUrl, trackScreenViews, trackOutgoingLinks, trackAttributes, excludePaths, redactParams,
+  clientId,
+  apiUrl,
+  trackScreenViews,
+  trackOutgoingLinks,
+  trackAttributes,
+  excludePaths,
+  redactParams,
+  cookieless,
+  disabled,
+  globalProperties,
+  maxRetries,
+  initialRetryDelayMs,
 }: TrackdockProps): null {
   const paths = JSON.stringify(excludePaths ?? []);
   const params = JSON.stringify(redactParams ?? []);
+  const serializedGlobalProps = globalProperties ? JSON.stringify(globalProperties) : '';
   useEffect(() => {
     let dispose: (() => void) | undefined;
     let cancelled = false;
@@ -31,8 +54,18 @@ export function Trackdock({
     queueMicrotask(() => {
       if (cancelled) return;
       const client = createTrackdock({
-        clientId, apiUrl, trackScreenViews, trackOutgoingLinks, trackAttributes,
-        excludePaths: JSON.parse(paths), redactParams: JSON.parse(params),
+        clientId,
+        apiUrl,
+        trackScreenViews,
+        trackOutgoingLinks,
+        trackAttributes,
+        excludePaths: JSON.parse(paths),
+        redactParams: JSON.parse(params),
+        cookieless,
+        disabled,
+        ...(serializedGlobalProps ? { globalProperties: JSON.parse(serializedGlobalProps) } : {}),
+        maxRetries,
+        initialRetryDelayMs,
       });
       dispose = () => client.destroy();
     });
@@ -40,7 +73,20 @@ export function Trackdock({
       cancelled = true;
       dispose?.();
     };
-  }, [clientId, apiUrl, trackScreenViews, trackOutgoingLinks, trackAttributes, paths, params]);
+  }, [
+    clientId,
+    apiUrl,
+    trackScreenViews,
+    trackOutgoingLinks,
+    trackAttributes,
+    paths,
+    params,
+    cookieless,
+    disabled,
+    serializedGlobalProps,
+    maxRetries,
+    initialRetryDelayMs,
+  ]);
   return null;
 }
 

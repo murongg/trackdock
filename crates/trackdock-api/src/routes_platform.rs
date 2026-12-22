@@ -640,10 +640,15 @@ pub async fn view_public_share(
         end_ms: aligned_end_ms,
         timezone: timezone.clone(),
     };
+    let bot_exclude_filter = vec![trackdock_core::FilterRule {
+        field: trackdock_core::FieldRef::Prop(trackdock_ingest::BOT_PROP_KEY.to_string()),
+        op: trackdock_core::FilterOp::IsNotSet,
+        value: None,
+    }];
     let metrics_q = MetricsQuery {
         project_id: share.project_id,
         range: range.clone(),
-        filters: vec![],
+        filters: bot_exclude_filter.clone(),
         compare_previous: true,
     };
     let trends_q = TrendQuery {
@@ -660,14 +665,14 @@ pub async fn view_public_share(
                 event_name: None,
                 agg: MetricAgg::UniqueUsers,
                 agg_field: None,
-                filters: vec![],
+                filters: bot_exclude_filter.clone(),
             },
             SeriesSpec {
                 id: "events".into(),
                 event_name: None,
                 agg: MetricAgg::Count,
                 agg_field: None,
-                filters: vec![],
+                filters: bot_exclude_filter,
             },
         ],
         breakdown: None,

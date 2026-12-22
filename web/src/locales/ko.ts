@@ -223,6 +223,13 @@ export const koApp: AppDictionary = {
   'onboarding.journeySentToast': '샘플 5개 이벤트가 전송되었습니다. 개요 및 퍼널을 채우는 중...',
 
   'overview.onlineNow': '{count}명 온라인',
+  'overview.botFilter.exclude': '봇 제외됨',
+  'overview.botFilter.include': '전체 트래픽',
+  'overview.botFilter.only': '의심 봇만',
+  'overview.botFilter.excludeDesc': '데이터센터 + 헤더 이상 봇 숨김 (기본값)',
+  'overview.botFilter.includeDesc': '일반 방문자와 의심 봇 함께 표시',
+  'overview.botFilter.onlyDesc': '의심 봇으로 표시된 이벤트만 확인',
+  'events.suspectedBot': '의심 봇',
   'overview.aiShare': 'AI 검색',
   'overview.revenueOverlay': '매출 오버레이',
   'overview.comparePeriod': '이전 기간 비교',

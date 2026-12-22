@@ -715,7 +715,8 @@ impl EventStore for SqliteStore {
                 COUNT(DISTINCT {RESOLVED_PROFILE_EXPR}) AS online_visitors, \
                 COUNT(DISTINCT CASE WHEN channel = 'ai_search' THEN {RESOLVED_PROFILE_EXPR} END) AS ai_online, \
                 COUNT(DISTINCT NULLIF(session_id, '')) AS active_sessions \
-             FROM events WHERE project_id = ?1 AND created_at >= ?2 AND created_at <= ?3"
+             FROM events WHERE project_id = ?1 AND created_at >= ?2 AND created_at <= ?3 \
+               AND COALESCE(json_extract(properties, '$.__bot'), '') != '1'"
         ))
         .bind(&pid)
         .bind(five_min_ago)
@@ -727,6 +728,7 @@ impl EventStore for SqliteStore {
         let bucket_rows = sqlx::query(
             "SELECT ((created_at / 60000) * 60000) AS b_ms, COUNT(*) AS cnt \
              FROM events WHERE project_id = ?1 AND created_at >= ?2 AND created_at <= ?3 \
+               AND COALESCE(json_extract(properties, '$.__bot'), '') != '1' \
              GROUP BY b_ms ORDER BY b_ms ASC",
         )
         .bind(&pid)

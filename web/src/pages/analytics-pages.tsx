@@ -1,5 +1,6 @@
 import { projectDate, useProjectTimezone } from '@/lib/timezone';
 import { buildHeatCalendarMatrix } from '@/lib/date-range';
+import { withBotFilterRules, type BotFilterMode } from '@/lib/toolbar-preferences';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -62,11 +63,13 @@ function formatAgo(ts: number): string {
 export function EventsPage({
   clientId,
   range = '7d',
+  botFilter = 'exclude',
   refreshTick,
   onOpenProfile,
 }: {
   clientId: string;
   range?: TimeRangeKey;
+  botFilter?: BotFilterMode;
   refreshTick: number;
   onOpenProfile: (profileId: string) => void;
 }) {
@@ -86,10 +89,11 @@ export function EventsPage({
     if (!clientId) return;
     try {
       const dateRange = buildDateRange(range, Date.now(), timezone);
-      const filters =
+      const baseFilters =
         filterTab === 'ai_search'
           ? [{ field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' }]
           : [];
+      const filters = withBotFilterRules(baseFilters, botFilter);
       const eventName =
         filterTab === 'revenue'
           ? '$revenue'
@@ -106,7 +110,7 @@ export function EventsPage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to query events');
     }
-  }, [timezone, clientId, range, filterTab]);
+  }, [timezone, clientId, range, filterTab, botFilter]);
 
   useEffect(() => {
     setEvents([]);
@@ -197,15 +201,30 @@ export function EventsPage({
       key: 'name',
       header: t('events.col.event'),
       sortable: true,
-      cell: (r) => (
-        <button
-          type="button"
-          onClick={() => setSelectedEvent(r)}
-          className="cursor-pointer font-mono text-xs font-semibold text-foreground hover:text-blue-400"
-        >
-          {r.name}
-        </button>
-      ),
+      cell: (r) => {
+        const isBotSuspect = r.properties?.__bot === '1';
+        const botReasons =
+          typeof r.properties?.__bot_reasons === 'string' ? r.properties.__bot_reasons : '';
+        return (
+          <span className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedEvent(r)}
+              className="cursor-pointer font-mono text-xs font-semibold text-foreground hover:text-blue-400"
+            >
+              {r.name}
+            </button>
+            {isBotSuspect && (
+              <span
+                title={botReasons || t('events.suspectedBot')}
+                className="inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-500"
+              >
+                {t('events.suspectedBot')}
+              </span>
+            )}
+          </span>
+        );
+      },
     },
     {
       key: 'profile_id',

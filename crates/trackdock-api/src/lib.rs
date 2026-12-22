@@ -798,6 +798,18 @@ async fn ingest_track(
                     EventSource::Server | EventSource::Webhook => Default::default(),
                     _ => network.clone().unwrap_or_default(),
                 };
+                // Always strip client-supplied `__bot*` keys; only annotate non-server browser/app
+                // events using multi-category (datacenter ASN + header anomaly) bot suspicion.
+                trackdock_ingest::strip_bot_properties(&mut props);
+                if !verified_sender && !matches!(source, EventSource::Server | EventSource::Webhook)
+                {
+                    let suspicion = trackdock_ingest::evaluate_bot_suspicion(
+                        &asn,
+                        &network_provider,
+                        |k| headers.get(k)?.to_str().ok(),
+                    );
+                    trackdock_ingest::apply_bot_suspicion(&mut props, &suspicion);
+                }
                 let receipt = p.event_id.as_deref().map(|id| {
                     // A payload's `source` can be set by the browser, so only the verified header changes scope.
                     let hash = blake3::Hasher::new()

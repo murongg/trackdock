@@ -223,6 +223,13 @@ export const zhCnApp: AppDictionary = {
   'onboarding.journeySentToast': '已发送 5 条示例旅程事件，正在填充概览、漏斗与用户画像...',
 
   'overview.onlineNow': '{count} 人在线',
+  'overview.botFilter.exclude': '已过滤爬虫',
+  'overview.botFilter.include': '含疑似爬虫',
+  'overview.botFilter.only': '仅看疑似爬虫',
+  'overview.botFilter.excludeDesc': '隐藏云机房 + 请求头异常流量（默认）',
+  'overview.botFilter.includeDesc': '同时统计真人与疑似机房爬虫',
+  'overview.botFilter.onlyDesc': '仅查看被标记的疑似机房爬虫',
+  'events.suspectedBot': '疑似爬虫',
   'overview.aiShare': 'AI 搜索',
   'overview.revenueOverlay': '叠加收入',
   'overview.comparePeriod': '对比上周期',

@@ -223,6 +223,13 @@ export const zhTwApp: AppDictionary = {
   'onboarding.journeySentToast': '已送出 5 筆範例旅程事件，正在填充總覽、漏斗與輪廓...',
 
   'overview.onlineNow': '{count} 人在線',
+  'overview.botFilter.exclude': '已過濾爬蟲',
+  'overview.botFilter.include': '含疑似爬蟲',
+  'overview.botFilter.only': '僅看疑似爬蟲',
+  'overview.botFilter.excludeDesc': '隱藏雲機房 + 請求頭異常流量（預設）',
+  'overview.botFilter.includeDesc': '同時統計真人與疑似機房爬蟲',
+  'overview.botFilter.onlyDesc': '僅查看被標記的疑似機房爬蟲',
+  'events.suspectedBot': '疑似爬蟲',
   'overview.aiShare': 'AI 搜尋',
   'overview.revenueOverlay': '疊加營收',
   'overview.comparePeriod': '對比上週期',

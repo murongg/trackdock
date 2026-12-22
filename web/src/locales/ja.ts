@@ -223,6 +223,13 @@ export const jaApp: AppDictionary = {
   'onboarding.journeySentToast': '5件のサンプルイベントを送信しました。概要・ファネルを更新中...',
 
   'overview.onlineNow': '{count} オンライン',
+  'overview.botFilter.exclude': 'ボット除外',
+  'overview.botFilter.include': 'すべての通信',
+  'overview.botFilter.only': 'ボット疑いのみ',
+  'overview.botFilter.excludeDesc': 'データセンター＋ヘッダー異常を除外（既定）',
+  'overview.botFilter.includeDesc': '通常ユーザーとボット疑いを両方表示',
+  'overview.botFilter.onlyDesc': 'ボット疑いと判定されたイベントのみ表示',
+  'events.suspectedBot': 'ボット疑い',
   'overview.aiShare': 'AI 検索',
   'overview.revenueOverlay': '収益を重ね表示',
   'overview.comparePeriod': '前期間と比較',

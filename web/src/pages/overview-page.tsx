@@ -5,6 +5,8 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
+  Bot,
+  Check,
   ChevronDown,
   Clock,
   DollarSign,
@@ -18,6 +20,7 @@ import {
   Radio,
   Search,
   Server,
+  ShieldCheck,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -43,6 +46,12 @@ import { Sparkline } from '@/components/charts/sparkline';
 import { toast } from '@/components/motion/animated-toast-stack';
 import { Button } from '@/components/motion/button/base';
 import { CopyButton } from '@/components/motion/copy-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu';
 import { Input } from '@/components/motion/input';
 import { NumberTicker } from '@/components/motion/number-ticker';
 import { RefreshButton } from '@/components/motion/refresh-button';
@@ -95,6 +104,7 @@ import {
   normalizeProjectType,
   type OverviewMetricKey,
 } from '@/lib/project-type-profile';
+import { withBotFilterRules, type BotFilterMode } from '@/lib/toolbar-preferences';
 import { cn } from '@/lib/utils';
 
 type MetricTabKey = Exclude<OverviewMetricKey, 'ai_geo'>;
@@ -112,6 +122,8 @@ interface OverviewPageProps {
   onChangeFilters: (
     next: OverviewFilterRule[] | ((prev: OverviewFilterRule[]) => OverviewFilterRule[]),
   ) => void;
+  botFilter?: BotFilterMode;
+  onChangeBotFilter?: (mode: BotFilterMode) => void;
   refreshTick: number;
   onRefresh: () => Promise<void>;
   onNavigate: (page: 'geo' | 'pages' | 'events' | 'realtime' | 'studio') => void;
@@ -211,6 +223,8 @@ export function OverviewPage({
   onChangeGranularity: setIntervalMode,
   filters,
   onChangeFilters: setFilters,
+  botFilter = 'exclude',
+  onChangeBotFilter,
   refreshTick,
   onRefresh,
   onNavigate,
@@ -290,9 +304,11 @@ export function OverviewPage({
     setTechTab(profile.overview.defaultTechTab);
   }, [clientId, profile]);
 
+  const effectiveBotFilter: BotFilterMode =
+    normalizedType === 'backend' ? 'include' : botFilter;
   const filterRules = useMemo<FilterRuleDto[]>(
-    () => toBackendFilterRules(filters),
-    [filters],
+    () => withBotFilterRules(toBackendFilterRules(filters), effectiveBotFilter),
+    [filters, effectiveBotFilter],
   );
   const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
   // Combine manual and automatic ticks into one monotonic key so all range-scoped widgets
@@ -1461,6 +1477,55 @@ export function OverviewPage({
                 </span>
               )}
             </Button>
+
+            {normalizedType !== 'backend' && onChangeBotFilter && (
+              <DropdownMenu>
+                <DropdownMenuTrigger>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={cn(
+                      'h-8 gap-1.5 text-xs',
+                      botFilter === 'only' &&
+                        'border-amber-500/50 bg-amber-500/10 text-amber-500 hover:bg-amber-500/15 hover:text-amber-400',
+                      botFilter === 'include' &&
+                        'border-border/80 text-muted-foreground',
+                    )}
+                  >
+                    {botFilter === 'only' ? (
+                      <Bot className="size-3.5" />
+                    ) : botFilter === 'include' ? (
+                      <Users className="size-3.5" />
+                    ) : (
+                      <ShieldCheck className="size-3.5 text-emerald-500" />
+                    )}
+                    <span>{t(`overview.botFilter.${botFilter}`)}</span>
+                    <ChevronDown className="size-3 opacity-60" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-64">
+                  {(['exclude', 'include', 'only'] as const).map((mode) => (
+                    <DropdownMenuItem
+                      key={mode}
+                      onSelect={() => onChangeBotFilter(mode)}
+                      className="flex items-start justify-between gap-2 py-2"
+                    >
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-xs font-medium">
+                          {t(`overview.botFilter.${mode}`)}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground">
+                          {t(`overview.botFilter.${mode}Desc`)}
+                        </span>
+                      </div>
+                      {botFilter === mode && (
+                        <Check className="mt-0.5 size-3.5 shrink-0 text-blue-500" />
+                      )}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1538,7 +1603,7 @@ export function OverviewPage({
 
       {/* 2. Exact OpenPanel 6-Column Grid (`grid grid-cols-6 gap-4 p-4`) */}
       <div className="grid grid-cols-6 gap-4 p-4">
-        {!loading && metrics && metrics.total_events === 0 && filters.length === 0 && clientId && (
+        {!loading && metrics && metrics.total_events === 0 && filters.length === 0 && botFilter !== 'only' && clientId && (
           <div className="col-span-6">
             <ProjectOnboardingCard
               clientId={clientId}

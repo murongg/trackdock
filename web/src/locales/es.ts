@@ -223,6 +223,13 @@ export const esApp: AppDictionary = {
   'onboarding.journeySentToast': 'Recorrido de 5 eventos enviado — poblando resumen, embudo y perfil...',
 
   'overview.onlineNow': '{count} en línea',
+  'overview.botFilter.exclude': 'Bots filtrados',
+  'overview.botFilter.include': 'Todo el tráfico',
+  'overview.botFilter.only': 'Posibles bots',
+  'overview.botFilter.excludeDesc': 'Ocultar bots de centros de datos y cabeceras anómalas (predeterminado)',
+  'overview.botFilter.includeDesc': 'Mostrar tráfico humano y posibles bots juntos',
+  'overview.botFilter.onlyDesc': 'Inspeccionar eventos marcados como posibles bots',
+  'events.suspectedBot': 'Posible bot',
   'overview.aiShare': 'Búsqueda IA',
   'overview.revenueOverlay': 'Superponer ingresos',
   'overview.comparePeriod': 'Comparar período ant.',

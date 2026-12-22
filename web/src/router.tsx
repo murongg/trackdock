@@ -111,6 +111,7 @@ import {
   loadProjectToolbarPreferences,
   resolveGranularityForRangeChange,
   saveProjectToolbarPreferences,
+  type BotFilterMode,
   type ToolbarPreferences,
 } from '@/lib/toolbar-preferences';
 import type { CustomChartSpec } from '@/pages/custom-analytics-pages';
@@ -247,6 +248,8 @@ interface WorkspaceContextValue {
   setFilters: (
     next: OverviewFilterRule[] | ((prev: OverviewFilterRule[]) => OverviewFilterRule[]),
   ) => void;
+  botFilter: BotFilterMode;
+  setBotFilter: (mode: BotFilterMode) => void;
   refreshTick: number;
   bumpRefresh: () => void;
   liveEngine: string;
@@ -689,6 +692,7 @@ function OrgLayoutShell() {
       range: initialRange,
       granularity: getDefaultBucket(initialRange, Date.now(), 'UTC'),
       filters: [],
+      botFilter: 'exclude',
     };
   });
   const [refreshTick, setRefreshTick] = useState(0);
@@ -820,6 +824,17 @@ function OrgLayoutShell() {
         const nextFilters =
           typeof updater === 'function' ? updater(prev.filters) : updater;
         const next: ToolbarPreferences = { ...prev, filters: nextFilters };
+        saveProjectToolbarPreferences(clientId, next);
+        return next;
+      });
+    },
+    [clientId],
+  );
+
+  const setBotFilter = useCallback(
+    (nextMode: BotFilterMode) => {
+      setToolbarPrefs((prev) => {
+        const next: ToolbarPreferences = { ...prev, botFilter: nextMode };
         saveProjectToolbarPreferences(clientId, next);
         return next;
       });
@@ -962,6 +977,8 @@ function OrgLayoutShell() {
     setGranularity,
     filters: toolbarPrefs.filters,
     setFilters,
+    botFilter: toolbarPrefs.botFilter,
+    setBotFilter,
     refreshTick,
     bumpRefresh: () => {
       setRefreshTick((t) => t + 1);
@@ -1841,6 +1858,8 @@ function ProjectOverviewView() {
       onChangeGranularity={ws.setGranularity}
       filters={ws.filters}
       onChangeFilters={ws.setFilters}
+      botFilter={ws.botFilter}
+      onChangeBotFilter={ws.setBotFilter}
       refreshTick={ws.refreshTick}
       onRefresh={async () => {
         await ws.refreshProjects();
@@ -2141,6 +2160,7 @@ const projectRealtimeRoute = createRoute({
       <RealtimePage
         clientId={ws.clientId}
         projectType={activeProj?.project_type}
+        botFilter={ws.botFilter}
         onOpenProfile={(profileId) =>
           void navigate({
             to: '/$orgSlug/$projectSlug/profiles',
@@ -2283,6 +2303,7 @@ const projectEventsRoute = createRoute({
         <EventsPage
           clientId={ws.clientId}
           range={ws.range}
+          botFilter={ws.botFilter}
           refreshTick={ws.refreshTick}
           onOpenProfile={(profileId) =>
             void navigate({

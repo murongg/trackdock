@@ -223,6 +223,13 @@ export const frApp: AppDictionary = {
   'onboarding.journeySentToast': 'Parcours de 5 événements envoyé — remplissage de la vue et de l’entonnoir...',
 
   'overview.onlineNow': '{count} en ligne',
+  'overview.botFilter.exclude': 'Bots filtrés',
+  'overview.botFilter.include': 'Tout le trafic',
+  'overview.botFilter.only': 'Bots suspects',
+  'overview.botFilter.excludeDesc': 'Masquer les bots datacenter + en-têtes anormaux (par défaut)',
+  'overview.botFilter.includeDesc': 'Afficher le trafic humain et les bots suspects ensemble',
+  'overview.botFilter.onlyDesc': 'Inspecter les événements marqués comme bots suspects',
+  'events.suspectedBot': 'Bot suspect',
   'overview.aiShare': 'Recherche IA',
   'overview.revenueOverlay': 'Superposer revenus',
   'overview.comparePeriod': 'Comparer période préc.',

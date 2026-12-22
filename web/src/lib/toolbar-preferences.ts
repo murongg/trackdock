@@ -16,16 +16,40 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
+export type BotFilterMode = 'exclude' | 'include' | 'only';
+
 export interface ToolbarPreferences {
   range: TimeRangeKey;
   granularity: TimeBucketKey;
   filters: OverviewFilterRule[];
+  botFilter: BotFilterMode;
 }
 
 const LAST_RANGE_STORAGE_KEY = 'trackdock.toolbar.range.v1';
 const PROJECT_PREFS_PREFIX = 'trackdock.toolbar.project.v1:';
 const MAX_STORED_FILTERS = 50;
 const VALID_BUCKETS = new Set<string>(['minute', 'hour', 'day', 'week', 'month']);
+const VALID_BOT_FILTERS = new Set<string>(['exclude', 'include', 'only']);
+
+export function isValidBotFilterMode(raw: unknown): raw is BotFilterMode {
+  return typeof raw === 'string' && VALID_BOT_FILTERS.has(raw);
+}
+
+/**
+ * Appends the server-authoritative `__bot` property filter matching the user's dashboard toggle.
+ * Uses `is_not_set` / `is_set` so ClickHouse, PostgreSQL, and SQLite evaluate NULL/absent keys
+ * identically without any schema migration.
+ */
+export function withBotFilterRules<
+  T extends { field: { kind: 'column' | 'prop'; name: string }; op: string; value?: unknown },
+>(rules: T[], mode: BotFilterMode): T[] {
+  if (mode === 'include') return rules;
+  const botRule = {
+    field: { kind: 'prop' as const, name: '__bot' },
+    op: mode === 'exclude' ? 'is_not_set' : 'is_set',
+  } as T;
+  return [...rules, botRule];
+}
 
 export function getBrowserStorage(): StorageLike | null {
   if (typeof window === 'undefined') return null;
@@ -103,6 +127,7 @@ export function loadProjectToolbarPreferences(
       range: fallbackRange,
       granularity: getDefaultBucket(fallbackRange, nowMs, timezone),
       filters: [],
+      botFilter: 'exclude',
     };
   }
 
@@ -113,6 +138,7 @@ export function loadProjectToolbarPreferences(
         range: fallbackRange,
         granularity: getDefaultBucket(fallbackRange, nowMs, timezone),
         filters: [],
+        botFilter: 'exclude',
       };
     }
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -123,12 +149,16 @@ export function loadProjectToolbarPreferences(
         ? parsed.granularity
         : getDefaultBucket(range, nowMs, timezone);
     const filters = sanitizeStoredFilters(parsed?.filters);
-    return { range, granularity, filters };
+    const botFilter: BotFilterMode = isValidBotFilterMode(parsed?.botFilter)
+      ? parsed.botFilter
+      : 'exclude';
+    return { range, granularity, filters, botFilter };
   } catch {
     return {
       range: fallbackRange,
       granularity: getDefaultBucket(fallbackRange, nowMs, timezone),
       filters: [],
+      botFilter: 'exclude',
     };
   }
 }
@@ -148,6 +178,7 @@ export function saveProjectToolbarPreferences(
           range: prefs.range,
           granularity: prefs.granularity,
           filters: prefs.filters.slice(0, MAX_STORED_FILTERS),
+          botFilter: prefs.botFilter,
         }),
       );
     }

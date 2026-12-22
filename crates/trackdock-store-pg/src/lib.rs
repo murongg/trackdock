@@ -596,7 +596,8 @@ impl EventStore for PgStore {
                 COUNT(DISTINCT {RESOLVED_PROFILE_EXPR}) AS online_visitors, \
                 COUNT(DISTINCT CASE WHEN ai_engine != '' THEN {RESOLVED_PROFILE_EXPR} END) AS ai_online, \
                 COUNT(DISTINCT NULLIF(session_id, '')) AS active_sessions \
-             FROM events WHERE project_id = $1 AND created_at >= $2 AND created_at <= $3"
+             FROM events WHERE project_id = $1 AND created_at >= $2 AND created_at <= $3 \
+               AND COALESCE(properties->>'__bot', '') != '1'"
         ))
         .bind(project_id)
         .bind(online_since)
@@ -608,6 +609,7 @@ impl EventStore for PgStore {
         let bucket_rows = sqlx::query(
             "SELECT ((created_at - $1) / 60000)::BIGINT AS minute_idx, COUNT(*) AS cnt \
              FROM events WHERE project_id = $2 AND created_at >= $1 AND created_at < $3 \
+               AND COALESCE(properties->>'__bot', '') != '1' \
              GROUP BY minute_idx",
         )
         .bind(chart_since)

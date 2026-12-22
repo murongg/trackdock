@@ -709,6 +709,60 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
     assert!((row.bounce_rate - 50.0).abs() < 0.1);
     // Engaged avg duration excludes 0ms bounced sessions (OpenPanel parity).
     assert!((row.avg_duration_ms - 30_000.0).abs() < 1.0);
+
+    // Suspected datacenter bots (`properties.__bot = "1"`) are excluded from live stats and
+    // cleanly toggleable via `IsNotSet` / `IsSet` filters on `FieldRef::Prop("__bot")`.
+    let bot_pid = Uuid::now_v7();
+    let bot_now = 1_766_095_000_000_i64;
+    let human_ev = synthetic_event(bot_pid, "screen_view", "u_human", "s_human", bot_now - 30_000, None);
+    let mut bot_ev = synthetic_event(bot_pid, "screen_view", "u_bot", "s_bot", bot_now - 20_000, None);
+    bot_ev.properties = json!({
+        "__bot": "1",
+        "__bot_reasons": "datacenter_ip:AS45102,header:missing_sec_fetch"
+    });
+    store.insert_events(&[human_ev, bot_ev], true).await.unwrap();
+
+    let live = store.query_live_stats(bot_pid, bot_now).await.unwrap();
+    assert_eq!(live.online_visitors, 1);
+    assert_eq!(live.active_sessions, 1);
+    assert_eq!(live.per_minute.iter().sum::<u64>(), 1);
+
+    let bot_range = DateRange {
+        start_ms: bot_now - 60_000,
+        end_ms: bot_now + 60_000,
+        timezone: "UTC".into(),
+    };
+    let clean_metrics = store
+        .query_metrics(&MetricsQuery {
+            project_id: bot_pid,
+            range: bot_range.clone(),
+            filters: vec![FilterRule {
+                field: FieldRef::Prop("__bot".into()),
+                op: FilterOp::IsNotSet,
+                value: None,
+            }],
+            compare_previous: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(clean_metrics.unique_visitors, 1);
+    assert_eq!(clean_metrics.pageviews, 1);
+
+    let only_bots = store
+        .query_metrics(&MetricsQuery {
+            project_id: bot_pid,
+            range: bot_range,
+            filters: vec![FilterRule {
+                field: FieldRef::Prop("__bot".into()),
+                op: FilterOp::IsSet,
+                value: None,
+            }],
+            compare_previous: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(only_bots.unique_visitors, 1);
+    assert_eq!(only_bots.pageviews, 1);
 }
 
 async fn test_crawler_summary_and_gdpr_delete<S: EventStore>(store: &S) {

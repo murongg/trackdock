@@ -5406,3 +5406,57 @@ async fn proxied_client_ip_separates_visitors_ignores_proxy_cf_country_and_keeps
         StatusCode::TOO_MANY_REQUESTS
     );
 }
+
+#[tokio::test]
+async fn ingest_strips_client_spoofed_bot_properties() {
+    let (app, cid, _) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/e")
+        .header("trackdock-client-id", &cid)
+        .header(header::CONTENT_TYPE, "text/plain;charset=UTF-8")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        )
+        .header("sec-ch-ua", "\"Chromium\";v=\"131\"")
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-site", "same-origin")
+        .header("accept-language", "en-US,en;q=0.9")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "clientId": cid,
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "path": "/clean",
+                    "timestamp": now,
+                    "properties": {
+                        "__bot": "1",
+                        "__bot_reasons": "forged",
+                        "plan": "pro"
+                    }
+                }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let (st, metrics) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 },
+            "filters": [{ "field": { "kind": "prop", "name": "__bot" }, "op": "is_not_set" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "metrics={metrics}");
+    assert_eq!(metrics["pageviews"], 1);
+}

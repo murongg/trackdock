@@ -306,6 +306,10 @@ test('createTrackdockRouteHandler proxies ingest, scripts, and widgets while for
     headers: {
       'content-type': 'text/plain;charset=UTF-8',
       'user-agent': 'SyntheticBrowser/1.0',
+      'accept-language': 'en-US,en;q=0.9',
+      'sec-ch-ua': '"Chromium";v="131"',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-site': 'same-origin',
       origin: 'https://app.example.test',
       'x-custom-edge-ip': '203.0.113.42',
       'x-forwarded-for': '198.51.100.7, 10.0.0.1',
@@ -319,6 +323,10 @@ test('createTrackdockRouteHandler proxies ingest, scripts, and widgets while for
   const forwardedHeaders = new Headers(calls[0].init.headers);
   assert.equal(forwardedHeaders.get('trackdock-client-ip'), '203.0.113.42');
   assert.equal(forwardedHeaders.get('user-agent'), 'SyntheticBrowser/1.0');
+  assert.equal(forwardedHeaders.get('accept-language'), 'en-US,en;q=0.9');
+  assert.equal(forwardedHeaders.get('sec-ch-ua'), '"Chromium";v="131"');
+  assert.equal(forwardedHeaders.get('sec-fetch-mode'), 'cors');
+  assert.equal(forwardedHeaders.get('sec-fetch-site'), 'same-origin');
   assert.equal(forwardedHeaders.get('origin'), 'https://app.example.test');
   assert.equal(forwardedHeaders.get('cookie'), null);
 

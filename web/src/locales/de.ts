@@ -223,6 +223,13 @@ export const deApp: AppDictionary = {
   'onboarding.journeySentToast': '5 Beispiel-Events gesendet — Übersicht, Funnel & Profil werden befüllt...',
 
   'overview.onlineNow': '{count} online',
+  'overview.botFilter.exclude': 'Bots gefiltert',
+  'overview.botFilter.include': 'Alle Zugriffe',
+  'overview.botFilter.only': 'Bot-Verdacht',
+  'overview.botFilter.excludeDesc': 'Rechenzentrums- & Header-Anomalie-Bots ausblenden (Standard)',
+  'overview.botFilter.includeDesc': 'Echte Besucher und verdächtige Bots zusammen anzeigen',
+  'overview.botFilter.onlyDesc': 'Nur als Bot-Verdacht markierte Ereignisse prüfen',
+  'events.suspectedBot': 'Bot-Verdacht',
   'overview.aiShare': 'KI-Suche',
   'overview.revenueOverlay': 'Umsatz einblenden',
   'overview.comparePeriod': 'Vorperiode vergleichen',

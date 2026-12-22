@@ -238,6 +238,13 @@ export const enApp = {
 
   // Overview Page
   'overview.onlineNow': '{count} online',
+  'overview.botFilter.exclude': 'Bots filtered',
+  'overview.botFilter.include': 'All traffic',
+  'overview.botFilter.only': 'Suspected bots',
+  'overview.botFilter.excludeDesc': 'Hide datacenter + header-anomaly bots (default)',
+  'overview.botFilter.includeDesc': 'Show human traffic and suspected bots together',
+  'overview.botFilter.onlyDesc': 'Inspect events flagged as suspected bots',
+  'events.suspectedBot': 'Suspected bot',
   'overview.aiShare': 'AI Search',
   'overview.revenueOverlay': 'Revenue overlay',
   'overview.comparePeriod': 'Compare previous',

@@ -39,6 +39,7 @@ import {
   normalizeProjectType,
   type RealtimeRightTabKey,
 } from '@/lib/project-type-profile';
+import { withBotFilterRules, type BotFilterMode } from '@/lib/toolbar-preferences';
 import { cn } from '@/lib/utils';
 
 interface LiveFeedItem {
@@ -81,10 +82,12 @@ function formatArrivalAge(createdAtMs: number, nowMs: number, justNowLabel: stri
 export function RealtimePage({
   clientId,
   projectType = 'web',
+  botFilter = 'exclude',
   onOpenProfile,
 }: {
   clientId: string;
   projectType?: ProjectType;
+  botFilter?: BotFilterMode;
   onOpenProfile: (profileId: string) => void;
 }) {
   const t = useT();
@@ -117,6 +120,10 @@ export function RealtimePage({
     if (!clientId) return;
     const now = Date.now();
     const range = { start_ms: now - 30 * 60_000, end_ms: now, timezone };
+    const botFilters = withBotFilterRules(
+      [],
+      normalizedType === 'backend' ? 'include' : botFilter,
+    );
     try {
       const [liveRes, pagesRes, secondRes, geoRes, recentRes] = await Promise.all([
         trackdockApi.liveStats(clientId),
@@ -124,6 +131,7 @@ export function RealtimePage({
           range,
           dimension: { kind: 'column', name: 'path' },
           agg: normalizedType === 'backend' ? 'count' : 'unique_users',
+          filters: botFilters,
           limit: 8,
         }),
         normalizedType === 'web'
@@ -131,21 +139,24 @@ export function RealtimePage({
               range,
               dimension: { kind: 'column', name: 'referrer' },
               agg: 'unique_users',
+              filters: botFilters,
               limit: 8,
             })
           : trackdockApi.queryBreakdown(clientId, {
               range,
               dimension: { kind: 'column', name: 'name' },
               agg: normalizedType === 'backend' ? 'count' : 'unique_users',
+              filters: botFilters,
               limit: 8,
             }),
         trackdockApi.queryBreakdown(clientId, {
           range,
           dimension: { kind: 'column', name: 'country' },
           agg: 'unique_users',
+          filters: botFilters,
           limit: 30,
         }),
-        trackdockApi.queryEvents(clientId, { range, limit: 40 }),
+        trackdockApi.queryEvents(clientId, { range, filters: botFilters, limit: 40 }),
       ]);
       setLive(liveRes);
       setActivePages(pagesRes.rows.filter((r) => r.value > 0));
@@ -162,7 +173,7 @@ export function RealtimePage({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load realtime snapshot');
     }
-  }, [timezone, clientId, normalizedType]);
+  }, [timezone, clientId, normalizedType, botFilter]);
 
   useEffect(() => {
     void loadSnapshot();

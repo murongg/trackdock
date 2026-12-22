@@ -119,7 +119,11 @@ async fn fetch_visitors_30d(
     let q = MetricsQuery {
         project_id,
         range: range.clone(),
-        filters: vec![],
+        filters: vec![FilterRule {
+            field: FieldRef::Prop(trackdock_ingest::BOT_PROP_KEY.to_string()),
+            op: FilterOp::IsNotSet,
+            value: None,
+        }],
         compare_previous: false,
     };
     let metrics = crate::cache::cached_query(
@@ -201,11 +205,18 @@ async fn query_widget_breakdown(
         event_name: None,
         agg: MetricAgg::UniqueUsers,
         agg_field: None,
-        filters: vec![FilterRule {
-            field: FieldRef::Column(column),
-            op: FilterOp::IsSet,
-            value: None,
-        }],
+        filters: vec![
+            FilterRule {
+                field: FieldRef::Column(column),
+                op: FilterOp::IsSet,
+                value: None,
+            },
+            FilterRule {
+                field: FieldRef::Prop(trackdock_ingest::BOT_PROP_KEY.to_string()),
+                op: FilterOp::IsNotSet,
+                value: None,
+            },
+        ],
         limit: 10,
     };
     let res = crate::cache::cached_query(

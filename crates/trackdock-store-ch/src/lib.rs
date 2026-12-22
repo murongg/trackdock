@@ -876,13 +876,16 @@ impl EventStore for ClickHouseStore {
              ON events.device_id = im.device_id"
         );
         let resolved_prof = "if(events.profile_id = events.device_id AND im.mapped_profile != '', im.mapped_profile, events.profile_id)";
+        let bot_prop =
+            compiler::field_text_expr_mode(&FieldRef::Prop("__bot".into()), self.native_json)?;
         let online_sql = format!(
             "SELECT \
                 uniqExact({resolved_prof}) AS online_visitors, \
                 uniqExactIf({resolved_prof}, events.ai_engine != '') AS ai_online, \
                 uniqExactIf(events.session_id, events.session_id != '') AS active_sessions \
              FROM events FINAL {im_join} \
-             WHERE events.project_id = toUUID({pid}) AND events.created_at >= {online_since} AND events.created_at <= {now_ms}"
+             WHERE events.project_id = toUUID({pid}) AND events.created_at >= {online_since} AND events.created_at <= {now_ms} \
+               AND {bot_prop} != '1'"
         );
         let online = self.query_json::<LiveRow>(&online_sql).await?.into_iter().next();
 
@@ -895,6 +898,7 @@ impl EventStore for ClickHouseStore {
             "SELECT intDiv(created_at - {chart_since}, 60000) AS minute_idx, count() AS cnt \
              FROM events FINAL \
              WHERE project_id = toUUID({pid}) AND created_at >= {chart_since} AND created_at < {now_ms} \
+               AND {bot_prop} != '1' \
              GROUP BY minute_idx"
         );
         let mut per_minute = vec![0u64; 30];

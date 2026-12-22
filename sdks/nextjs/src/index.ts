@@ -506,11 +506,19 @@ export function createTrackdockRouteHandler(
       const origin = req.headers.get('origin') ?? `${url.protocol}//${url.host}`;
       forwardHeaders.set('origin', origin);
 
-      // Forward only explicit analytics/client-hint headers; never forward site cookies or auth.
+      // Forward only explicit analytics, client-hint, and fetch-metadata headers (for server-side
+      // device parsing and multi-signal bot detection); never forward site cookies or auth.
       for (const h of [
         'user-agent',
+        'accept-language',
+        'sec-ch-ua',
+        'sec-ch-ua-mobile',
+        'sec-ch-ua-platform',
         'sec-ch-ua-model',
         'sec-ch-ua-platform-version',
+        'sec-fetch-dest',
+        'sec-fetch-mode',
+        'sec-fetch-site',
         'trackdock-client-id',
         'openpanel-client-id',
       ]) {

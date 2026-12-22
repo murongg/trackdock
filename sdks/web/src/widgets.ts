@@ -231,8 +231,8 @@ export function renderCounterWidgetHtml(
   const brandHtml = !showBranding
     ? ''
     : variant === 'minimal'
-      ? `<a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" title="Powered by Trackdock" aria-label="Powered by Trackdock" style="display:inline-flex;align-items:center;flex-shrink:0;opacity:0.75;text-decoration:none;">${renderRadarSvg(accent, resolvedTheme, undefined, 15)}</a>`
-      : `<span aria-hidden="true" style="width:1px;height:14px;background:currentColor;opacity:0.16;flex-shrink:0;"></span><a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" title="Powered by Trackdock" aria-label="Powered by Trackdock" style="display:inline-flex;align-items:center;flex-shrink:0;opacity:0.85;text-decoration:none;">${renderRadarSvg(accent, resolvedTheme, undefined, 16)}</a>`;
+      ? `<a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" title="Powered by Trackdock" aria-label="Powered by Trackdock" style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;opacity:0.75;color:inherit;text-decoration:none;">${renderRadarSvg(accent, resolvedTheme, undefined, 14)}<span style="font-size:11px;font-weight:600;letter-spacing:-0.01em;">Trackdock</span></a>`
+      : `<span aria-hidden="true" style="width:1px;height:14px;background:currentColor;opacity:0.16;flex-shrink:0;"></span><a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" title="Powered by Trackdock" aria-label="Powered by Trackdock" style="display:inline-flex;align-items:center;gap:5px;flex-shrink:0;opacity:0.82;color:inherit;text-decoration:none;">${renderRadarSvg(accent, resolvedTheme, undefined, 15)}<span style="font-size:11px;font-weight:600;letter-spacing:-0.01em;">Trackdock</span></a>`;
 
   return `<span role="status" aria-atomic="true" style="${containerStyle}"><span aria-hidden="true" style="width:8px;height:8px;border-radius:9999px;background:${accent};box-shadow:0 0 0 3px ${accent}33;flex-shrink:0;"></span><span style="font-family:${FONT_MONO};font-weight:600;font-variant-numeric:tabular-nums;">${count}</span><span style="opacity:0.68;">${label}</span>${brandHtml}</span>`;
 }

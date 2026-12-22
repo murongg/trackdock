@@ -230,9 +230,10 @@ export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearc
             rel="noopener noreferrer"
             title="Powered by Trackdock"
             aria-label="Powered by Trackdock"
-            className="inline-flex shrink-0 items-center opacity-70 transition-opacity hover:opacity-100"
+            className="inline-flex shrink-0 items-center gap-1.5 opacity-70 transition-opacity hover:opacity-100"
           >
-            <TrackdockRadarMark accent={accent} mode={resolvedTheme} size={15} />
+            <TrackdockRadarMark accent={accent} mode={resolvedTheme} size={14} />
+            <span className="text-[11px] font-semibold tracking-tight">Trackdock</span>
           </a>
         )}
       </div>
@@ -276,9 +277,10 @@ export function PublicCounterWidgetPage({ search }: { search: CounterWidgetSearc
             rel="noopener noreferrer"
             title="Powered by Trackdock"
             aria-label="Powered by Trackdock"
-            className="inline-flex shrink-0 items-center opacity-80 transition-opacity hover:opacity-100"
+            className="inline-flex shrink-0 items-center gap-1.5 opacity-80 transition-opacity hover:opacity-100"
           >
-            <TrackdockRadarMark accent={accent} mode={resolvedTheme} size={16} />
+            <TrackdockRadarMark accent={accent} mode={resolvedTheme} size={15} />
+            <span className="text-[11px] font-semibold tracking-tight">Trackdock</span>
           </a>
         </>
       )}

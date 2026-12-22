@@ -310,7 +310,7 @@ export function buildWidgetIframeProps(
   if (type === 'counter') {
     return {
       src,
-      width: 220,
+      width: 260,
       height: options.style === 'minimal' ? 28 : 36,
       loading: 'lazy',
       title: 'Trackdock Live Visitors',

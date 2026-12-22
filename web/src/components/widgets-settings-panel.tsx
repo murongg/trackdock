@@ -499,7 +499,7 @@ export function WidgetsSettingsPanel({ clientId, canWrite }: WidgetsSettingsPane
                 src={cntPreviewUrl}
                 title="Counter Widget Preview"
                 className="border-0 bg-transparent"
-                width={240}
+                width={280}
                 height={counterVariant === 'minimal' ? 28 : 36}
               />
             </div>

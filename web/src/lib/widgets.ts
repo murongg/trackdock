@@ -168,7 +168,7 @@ export function buildWidgetIframeSnippet(
 ): string {
   if (type === 'counter') {
     const height = opts.counterStyle === 'minimal' ? 28 : 36;
-    return `<iframe src="${embedUrl}" width="220" height="${height}" frameborder="0" style="border:none;overflow:hidden;background:transparent;" loading="lazy" title="Trackdock Live Visitors"></iframe>`;
+    return `<iframe src="${embedUrl}" width="260" height="${height}" frameborder="0" style="border:none;overflow:hidden;background:transparent;" loading="lazy" title="Trackdock Live Visitors"></iframe>`;
   }
   if (type === 'badge') {
     return `<a href="https://trackdock.dev" target="_blank" rel="noopener noreferrer" style="display:inline-block;line-height:0;border-radius:12px;overflow:hidden;">\n  <iframe src="${embedUrl}" width="252" height="52" frameborder="0" style="border:none;overflow:hidden;pointer-events:none;background:transparent;" loading="lazy" title="Trackdock Analytics Badge"></iframe>\n</a>`;

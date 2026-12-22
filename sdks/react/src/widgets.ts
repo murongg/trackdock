@@ -335,12 +335,19 @@ export function TrackdockCounter({
             style: {
               display: 'inline-flex',
               alignItems: 'center',
+              gap: 5,
               flexShrink: 0,
-              opacity: variant === 'minimal' ? 0.75 : 0.85,
+              opacity: variant === 'minimal' ? 0.75 : 0.82,
+              color: 'inherit',
               textDecoration: 'none',
             },
           },
-          radarMark(accent, resolved, undefined, variant === 'minimal' ? 15 : 16),
+          radarMark(accent, resolved, undefined, variant === 'minimal' ? 14 : 15),
+          createElement(
+            'span',
+            { style: { fontSize: 11, fontWeight: 600, letterSpacing: '-0.01em' } },
+            'Trackdock',
+          ),
         )
       : null,
   );

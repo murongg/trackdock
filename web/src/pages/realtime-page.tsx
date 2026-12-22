@@ -334,28 +334,48 @@ export function RealtimePage({
       <div className="space-y-4 p-4">
         {/* Hero Split Live Telemetry Card */}
         <section className="overflow-hidden rounded-2xl border border-border/80 bg-card">
-          <div className="grid divide-y divide-border/80 lg:grid-cols-[1.35fr_1fr] lg:divide-x lg:divide-y-0">
+          <div className="grid grid-cols-1 divide-y divide-border/80 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
             {/* Left Pane: Online Counter + 30-Min Capsule Equalizer + Dot-Matrix World Map */}
             <div className="flex flex-col justify-between gap-5 p-5 sm:p-6">
               <div className="space-y-4">
-                {/* Header Row: Right now + Live indicator */}
-                <div className="flex items-start justify-between gap-3">
-                  <div>
+                <div>
+                  <div className="flex items-start justify-between gap-3">
                     <div className="text-sm font-medium text-foreground/90">
                       {t('realtime.rightNow')}
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
-                      <span className="font-mono text-4xl leading-none font-semibold tracking-tight text-foreground tabular-nums">
-                        <NumberTicker value={live.online_visitors} />
+                    <div className="inline-flex items-center gap-2 pt-0.5 text-xs font-medium text-muted-foreground">
+                      <span className="relative flex size-2">
+                        {connected && (
+                          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                        )}
+                        <span
+                          className={cn(
+                            'relative inline-flex size-2 rounded-full',
+                            connected ? 'bg-emerald-400' : 'bg-zinc-500',
+                          )}
+                        />
                       </span>
-                      <span className="text-sm text-muted-foreground">
-                        {normalizedType === 'backend'
-                          ? t('realtime.profilesActive')
-                          : normalizedType === 'app'
-                            ? t('realtime.usersOnline')
-                            : t('realtime.visitorsOnline')}
+                      <span className={connected ? 'text-foreground/90' : 'text-muted-foreground'}>
+                        {connected ? t('realtime.liveStatus') : t('realtime.reconnecting')}
                       </span>
-                      {thirtyMinDeltaPct !== null && (
+                    </div>
+                  </div>
+                  <div className="mt-1.5 flex items-baseline gap-2.5">
+                    <span className="font-mono text-4xl leading-none font-semibold tracking-tight text-foreground tabular-nums">
+                      <NumberTicker value={live.online_visitors} />
+                    </span>
+                    <span className="text-sm text-muted-foreground">
+                      {normalizedType === 'backend'
+                        ? t('realtime.profilesActive')
+                        : normalizedType === 'app'
+                          ? t('realtime.usersOnline')
+                          : t('realtime.visitorsOnline')}
+                    </span>
+                  </div>
+                  {/* Keep the chart in place even when there is no comparison yet. */}
+                  <div className="mt-2 flex min-h-6 items-center gap-2.5">
+                    {thirtyMinDeltaPct !== null && (
+                      <>
                         <span
                           className={cn(
                             'inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 font-mono text-xs font-medium tabular-nums',
@@ -371,30 +391,11 @@ export function RealtimePage({
                           )}
                           {Math.abs(thirtyMinDeltaPct)}%
                         </span>
-                      )}
-                      {thirtyMinDeltaPct !== null && (
                         <span className="text-xs text-muted-foreground/80">
                           {t('realtime.vs30mAgo')}
                         </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="inline-flex items-center gap-2 pt-0.5 text-xs font-medium text-muted-foreground">
-                    <span className="relative flex size-2">
-                      {connected && (
-                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                      )}
-                      <span
-                        className={cn(
-                          'relative inline-flex size-2 rounded-full',
-                          connected ? 'bg-emerald-400' : 'bg-zinc-500',
-                        )}
-                      />
-                    </span>
-                    <span className={connected ? 'text-foreground/90' : 'text-muted-foreground'}>
-                      {connected ? t('realtime.liveStatus') : t('realtime.reconnecting')}
-                    </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -493,10 +494,10 @@ export function RealtimePage({
                   <span>{rightValueHeader}</span>
                 </div>
 
-                {/* Rounded Emerald Progress Bar Rows */}
-                <div className="space-y-2">
+                {/* Reserve all six rows so refreshes keep the arrivals section and map in place. */}
+                <div className="grid grid-cols-1 grid-rows-[repeat(6,2.25rem)] gap-2">
                   {activeRightRows.length === 0 ? (
-                    <div className="py-10 text-center text-xs text-muted-foreground">
+                    <div className="row-span-full self-center text-center text-xs text-muted-foreground">
                       {rightTab === 'pages'
                         ? t('realtime.noActivePages')
                         : rightTab === 'screens'
@@ -535,7 +536,7 @@ export function RealtimePage({
                             setSelectedCountry((prev) => (prev === code ? null : code));
                           }}
                           className={cn(
-                            'group relative flex w-full items-center justify-between overflow-hidden rounded-xl px-3.5 py-2.5 text-left text-xs transition-colors',
+                            'group relative flex w-full items-center justify-between overflow-hidden rounded-xl px-3.5 text-left text-xs transition-colors',
                             isIso ? 'cursor-pointer' : 'cursor-default',
                             isSelected
                               ? 'ring-1 ring-emerald-400/70'
@@ -584,13 +585,13 @@ export function RealtimePage({
                 <div className="mb-3 text-xs font-medium text-muted-foreground">
                   {t('realtime.latestArrivals')}
                 </div>
-                {visibleFeed.length === 0 ? (
-                  <div className="py-5 text-center text-xs text-muted-foreground">
-                    {t('realtime.waitingEvents')}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {visibleFeed.slice(0, 4).map((ev, idx) => {
+                <div className="grid grid-cols-1 grid-rows-[repeat(4,2.25rem)] gap-2.5">
+                  {visibleFeed.length === 0 ? (
+                    <div className="row-span-full self-center text-center text-xs text-muted-foreground">
+                      {t('realtime.waitingEvents')}
+                    </div>
+                  ) : (
+                    visibleFeed.slice(0, 4).map((ev, idx) => {
                       const network = formatNetwork(ev);
                       const code = ev.country?.trim().toUpperCase();
                       const isIso = Boolean(code && /^[A-Z]{2}$/.test(code));
@@ -624,7 +625,7 @@ export function RealtimePage({
                             <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border/80 bg-muted/40 font-mono text-[10px] font-medium text-muted-foreground">
                               {isIso ? code : '··'}
                             </span>
-                            <div className="min-w-0 truncate">
+                            <div className="min-h-8 min-w-0 truncate">
                               <span className="font-medium text-foreground group-hover:text-emerald-400">
                                 {locationName}
                               </span>{' '}
@@ -643,9 +644,9 @@ export function RealtimePage({
                           </span>
                         </button>
                       );
-                    })}
-                  </div>
-                )}
+                    })
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -673,7 +674,7 @@ export function RealtimePage({
                 {t('realtime.waitingEvents')}
               </div>
             ) : (
-              <div className="grid gap-1.5 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
                 {visibleFeed.slice(0, 20).map((ev) => {
                   const network = formatNetwork(ev);
                   const isAi = Boolean(ev.ai_engine) || ev.channel === 'ai_search';

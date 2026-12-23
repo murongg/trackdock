@@ -2298,6 +2298,466 @@ impl EventStore for ClickHouseStore {
         Ok(CrawlerSummaryResult::from_sources(by_source, top_paths))
     }
 
+    async fn query_geo_pages(
+        &self,
+        q: &trackdock_core::GeoPagesQuery,
+    ) -> TrackdockResult<trackdock_core::GeoPagesResult> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let events_src = self.events_from();
+        let start = q.range.start_ms;
+        let end = q.range.end_ms;
+
+        #[derive(Deserialize)]
+        struct CrawlRow {
+            p: String,
+            hits: Value,
+            si_hits: Value,
+            lf_hits: Value,
+            tr_hits: Value,
+            err_hits: Value,
+            avg_lat: Value,
+        }
+        #[derive(Deserialize)]
+        struct BotRow {
+            p: String,
+            bot_name: String,
+            hits: Value,
+        }
+        #[derive(Deserialize)]
+        struct SessRow {
+            p: String,
+            sessions: Value,
+            visitors: Value,
+            bounces: Value,
+            avg_dur: Value,
+        }
+        #[derive(Deserialize)]
+        struct EngRow {
+            p: String,
+            ai_engine: String,
+            sessions: Value,
+        }
+        #[derive(Deserialize)]
+        struct RevRow {
+            p: String,
+            cur: String,
+            ev_cnt: Value,
+            rev_sum: Value,
+        }
+
+        let crawl_sql = format!(
+            "SELECT if(path = '', '/', path) AS p, \
+                    toUInt64(count()) AS hits, \
+                    toUInt64(countIf(bot_category = 'search_index')) AS si_hits, \
+                    toUInt64(countIf(bot_category = 'live_fetch')) AS lf_hits, \
+                    toUInt64(countIf(bot_category = 'training')) AS tr_hits, \
+                    toUInt64(countIf(status_code >= 400)) AS err_hits, \
+                    toFloat64(ifNull(if(isNaN(avg(latency_ms)), 0.0, avg(latency_ms)), 0.0)) AS avg_lat \
+             FROM ai_crawler_hits FINAL \
+             WHERE project_id = toUUID({pid}) AND created_at >= {start} AND created_at < {end} \
+             GROUP BY p"
+        );
+        let bot_sql = format!(
+            "SELECT if(path = '', '/', path) AS p, bot_name, toUInt64(count()) AS hits \
+             FROM ai_crawler_hits FINAL \
+             WHERE project_id = toUUID({pid}) AND created_at >= {start} AND created_at < {end} \
+             GROUP BY p, bot_name"
+        );
+        let sess_sql = format!(
+            "SELECT if(entry_path = '', '/', entry_path) AS p, \
+                    toUInt64(count()) AS sessions, \
+                    toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
+                    toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
+                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0)) AS avg_dur \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND ai_engine != '' AND started_at >= {start} AND started_at < {end} \
+             GROUP BY p"
+        );
+        let eng_sql = format!(
+            "SELECT if(entry_path = '', '/', entry_path) AS p, ai_engine, toUInt64(count()) AS sessions \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND ai_engine != '' AND started_at >= {start} AND started_at < {end} \
+             GROUP BY p, ai_engine"
+        );
+        let rev_sql = format!(
+            "SELECT s.p AS p, \
+                    if(trimBoth(ifNull(e.currency, '')) = '', 'XXX', upper(trimBoth(ifNull(e.currency, '')))) AS cur, \
+                    toUInt64(count()) AS ev_cnt, \
+                    toFloat64(sum(ifNull(e.revenue, 0.0))) AS rev_sum \
+             FROM {events_src} AS e \
+             INNER JOIN ( \
+                 SELECT session_id, if(entry_path = '', '/', entry_path) AS p \
+                 FROM sessions FINAL \
+                 WHERE project_id = toUUID({pid}) AND ai_engine != '' AND started_at >= {start} AND started_at < {end} \
+             ) AS s ON e.session_id = s.session_id \
+             WHERE e.project_id = toUUID({pid}) AND e.session_id != '' \
+               AND e.created_at >= {start} AND e.created_at < {end} \
+               AND e.revenue IS NOT NULL AND e.revenue > 0 \
+             GROUP BY p, cur"
+        );
+
+        let (crawl_rows, bot_rows, sess_rows, eng_rows, rev_rows) = tokio::try_join!(
+            self.query_json::<CrawlRow>(&crawl_sql),
+            self.query_json::<BotRow>(&bot_sql),
+            self.query_json::<SessRow>(&sess_sql),
+            self.query_json::<EngRow>(&eng_sql),
+            self.query_json::<RevRow>(&rev_sql),
+        )?;
+
+        let mut asm = trackdock_core::GeoPagesAssembler::new();
+        for r in crawl_rows {
+            asm.record_crawl(
+                &r.p,
+                val_u64(&r.hits),
+                val_u64(&r.si_hits),
+                val_u64(&r.lf_hits),
+                val_u64(&r.tr_hits),
+                val_u64(&r.err_hits),
+                val_f64(&r.avg_lat),
+            );
+        }
+        for r in bot_rows {
+            asm.record_top_bot(&r.p, &r.bot_name, val_u64(&r.hits));
+        }
+        for r in sess_rows {
+            asm.record_ai_sessions(
+                &r.p,
+                val_u64(&r.sessions),
+                val_u64(&r.visitors),
+                val_u64(&r.bounces),
+                val_f64(&r.avg_dur),
+            );
+        }
+        for r in eng_rows {
+            asm.record_top_engine(&r.p, &r.ai_engine, val_u64(&r.sessions));
+        }
+        for r in rev_rows {
+            asm.record_revenue(&r.p, &r.cur, val_f64(&r.rev_sum), val_u64(&r.ev_cnt));
+        }
+        Ok(asm.finish(q.limit))
+    }
+
+    async fn query_geo_trends(
+        &self,
+        q: &trackdock_core::GeoTrendsQuery,
+    ) -> TrackdockResult<trackdock_core::GeoTrendsResult> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let start = q.range.start_ms;
+        let end = q.range.end_ms;
+        let effective_bucket = q.range.effective_bucket(q.bucket);
+        let bucket_ms = effective_bucket.duration_ms();
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, effective_bucket, q.range.end_ms)?;
+        let crawl_ts = buckets.local_expr("created_at");
+        let sess_ts = buckets.local_expr("started_at");
+
+        #[derive(Deserialize)]
+        struct CrawlBucketRow {
+            bucket_ms: Value,
+            si_hits: Value,
+            lf_hits: Value,
+            tr_hits: Value,
+            err_hits: Value,
+        }
+        #[derive(Deserialize)]
+        struct SessBucketRow {
+            bucket_ms: Value,
+            ai_sessions: Value,
+        }
+
+        let crawl_sql = format!(
+            "SELECT (intDiv({crawl_ts}, {bucket_ms}) * {bucket_ms}) AS bucket_ms, \
+                    toUInt64(countIf(bot_category = 'search_index')) AS si_hits, \
+                    toUInt64(countIf(bot_category = 'live_fetch')) AS lf_hits, \
+                    toUInt64(countIf(bot_category = 'training')) AS tr_hits, \
+                    toUInt64(countIf(status_code >= 400)) AS err_hits \
+             FROM ai_crawler_hits FINAL \
+             WHERE project_id = toUUID({pid}) AND created_at >= {start} AND created_at < {end} \
+             GROUP BY bucket_ms"
+        );
+        let sess_sql = format!(
+            "SELECT (intDiv({sess_ts}, {bucket_ms}) * {bucket_ms}) AS bucket_ms, \
+                    toUInt64(count()) AS ai_sessions \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND ai_engine != '' AND started_at >= {start} AND started_at < {end} \
+             GROUP BY bucket_ms"
+        );
+
+        let (crawl_rows, sess_rows) = tokio::try_join!(
+            self.query_json::<CrawlBucketRow>(&crawl_sql),
+            self.query_json::<SessBucketRow>(&sess_sql),
+        )?;
+
+        let mut si_map = HashMap::new();
+        let mut lf_map = HashMap::new();
+        let mut tr_map = HashMap::new();
+        let mut err_map = HashMap::new();
+        for r in crawl_rows {
+            let b = val_i64(&r.bucket_ms);
+            si_map.insert(b, val_u64(&r.si_hits) as f64);
+            lf_map.insert(b, val_u64(&r.lf_hits) as f64);
+            tr_map.insert(b, val_u64(&r.tr_hits) as f64);
+            err_map.insert(b, val_u64(&r.err_hits) as f64);
+        }
+        let mut ai_map = HashMap::new();
+        for r in sess_rows {
+            let b = val_i64(&r.bucket_ms);
+            ai_map.insert(b, val_u64(&r.ai_sessions) as f64);
+        }
+
+        Ok(trackdock_core::GeoTrendsResult {
+            search_index_hits: buckets.points(&q.range, &si_map)?,
+            live_fetch_hits: buckets.points(&q.range, &lf_map)?,
+            training_hits: buckets.points(&q.range, &tr_map)?,
+            crawler_error_hits: buckets.points(&q.range, &err_map)?,
+            ai_sessions: buckets.points(&q.range, &ai_map)?,
+        })
+    }
+
+    async fn query_geo_path_detail(
+        &self,
+        q: &trackdock_core::GeoPathDetailQuery,
+    ) -> TrackdockResult<trackdock_core::GeoPathDetailResult> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let events_src = self.events_from();
+        let start = q.range.start_ms;
+        let end = q.range.end_ms;
+        let target_path = trackdock_core::normalize_geo_path(&q.path);
+
+        let mut params = ChParams::new();
+        let path_param = params.bind_str(&target_path);
+
+        #[derive(Deserialize)]
+        struct BotRow {
+            bot_name: String,
+            bot_category: String,
+            verification: trackdock_core::CrawlerVerification,
+            network: String,
+            hits: Value,
+            errs: Value,
+        }
+        #[derive(Deserialize)]
+        struct CodeRow {
+            status_code: Value,
+            hits: Value,
+        }
+        #[derive(Deserialize)]
+        struct EngRow {
+            ai_engine: String,
+            sessions: Value,
+            visitors: Value,
+            bounces: Value,
+            avg_dur: Value,
+        }
+        #[derive(Deserialize)]
+        struct EvRow {
+            event_name: String,
+            cnt: Value,
+            uniq_users: Value,
+        }
+
+        let bot_sql = format!(
+            "SELECT bot_name, bot_category, verification, network, \
+                    toUInt64(count()) AS hits, toUInt64(countIf(status_code >= 400)) AS errs \
+             FROM ai_crawler_hits FINAL \
+             WHERE project_id = toUUID({pid}) AND created_at >= {start} AND created_at < {end} \
+               AND if(path = '', '/', path) = {path_param} \
+             GROUP BY bot_name, bot_category, verification, network \
+             ORDER BY hits DESC, bot_name ASC"
+        );
+        let code_sql = format!(
+            "SELECT status_code, toUInt64(count()) AS hits \
+             FROM ai_crawler_hits FINAL \
+             WHERE project_id = toUUID({pid}) AND created_at >= {start} AND created_at < {end} \
+               AND if(path = '', '/', path) = {path_param} \
+             GROUP BY status_code ORDER BY hits DESC, status_code ASC"
+        );
+        let eng_sql = format!(
+            "SELECT ai_engine, toUInt64(count()) AS sessions, \
+                    toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
+                    toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
+                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0)) AS avg_dur \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND ai_engine != '' \
+               AND started_at >= {start} AND started_at < {end} \
+               AND if(entry_path = '', '/', entry_path) = {path_param} \
+             GROUP BY ai_engine ORDER BY sessions DESC, ai_engine ASC"
+        );
+        let ev_sql = format!(
+            "SELECT e.name AS event_name, toUInt64(count()) AS cnt, \
+                    toUInt64(uniqExactIf(if(e.profile_id != '', e.profile_id, e.device_id), if(e.profile_id != '', e.profile_id, e.device_id) != '')) AS uniq_users \
+             FROM {events_src} AS e \
+             INNER JOIN ( \
+                 SELECT session_id \
+                 FROM sessions FINAL \
+                 WHERE project_id = toUUID({pid}) AND ai_engine != '' \
+                   AND started_at >= {start} AND started_at < {end} \
+                   AND if(entry_path = '', '/', entry_path) = {path_param} \
+             ) AS s ON e.session_id = s.session_id \
+             WHERE e.project_id = toUUID({pid}) AND e.session_id != '' \
+               AND e.created_at >= {start} AND e.created_at < {end} \
+               AND e.name != 'screen_view' \
+             GROUP BY event_name ORDER BY cnt DESC, event_name ASC LIMIT 20"
+        );
+
+        let (bot_rows, code_rows, eng_rows, ev_rows) = tokio::try_join!(
+            self.query_json_params::<BotRow>(&bot_sql, &params),
+            self.query_json_params::<CodeRow>(&code_sql, &params),
+            self.query_json_params::<EngRow>(&eng_sql, &params),
+            self.query_json_params::<EvRow>(&ev_sql, &params),
+        )?;
+
+        let bots = bot_rows
+            .into_iter()
+            .map(|r| CrawlerSourceStat {
+                bot_name: r.bot_name,
+                bot_category: r.bot_category,
+                verification: r.verification,
+                network: r.network,
+                hits: val_u64(&r.hits),
+                error_hits: val_u64(&r.errs),
+            })
+            .collect();
+
+        let status_codes = code_rows
+            .into_iter()
+            .map(|r| trackdock_core::GeoStatusCodeStat {
+                status_code: val_u64(&r.status_code).min(u16::MAX as u64) as u16,
+                hits: val_u64(&r.hits),
+            })
+            .collect();
+
+        let engines = eng_rows
+            .into_iter()
+            .map(|r| {
+                let sessions = val_u64(&r.sessions);
+                let bounces = val_u64(&r.bounces);
+                trackdock_core::GeoEngineStat {
+                    ai_engine: r.ai_engine,
+                    sessions,
+                    visitors: val_u64(&r.visitors),
+                    bounce_rate: if sessions > 0 {
+                        (bounces as f64 / sessions as f64) * 100.0
+                    } else {
+                        0.0
+                    },
+                    avg_duration_ms: val_f64(&r.avg_dur).max(0.0),
+                }
+            })
+            .collect();
+
+        let events = ev_rows
+            .into_iter()
+            .map(|r| trackdock_core::GeoPathEventStat {
+                event_name: r.event_name,
+                count: val_u64(&r.cnt),
+                unique_users: val_u64(&r.uniq_users),
+            })
+            .collect();
+
+        Ok(trackdock_core::GeoPathDetailResult {
+            path: target_path,
+            bots,
+            status_codes,
+            engines,
+            events,
+        })
+    }
+
+    async fn query_search_engines(
+        &self,
+        q: &trackdock_core::SearchEnginesQuery,
+    ) -> TrackdockResult<trackdock_core::SearchEnginesResult> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let events_src = self.events_from();
+        let start = q.range.start_ms;
+        let end = q.range.end_ms;
+
+        #[derive(Deserialize)]
+        struct SessRow {
+            ai_engine: String,
+            referrer: String,
+            channel: String,
+            sessions: Value,
+            visitors: Value,
+            bounces: Value,
+            dur_sum: Value,
+            dur_cnt: Value,
+        }
+        #[derive(Deserialize)]
+        struct RevRow {
+            ai_engine: String,
+            referrer: String,
+            channel: String,
+            cur: String,
+            ev_cnt: Value,
+            rev_sum: Value,
+        }
+
+        let sess_sql = format!(
+            "SELECT ai_engine, referrer, channel, \
+                    toUInt64(count()) AS sessions, \
+                    toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
+                    toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
+                    toFloat64(sumIf(duration_ms, duration_ms > 0)) AS dur_sum, \
+                    toUInt64(countIf(duration_ms > 0)) AS dur_cnt \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
+               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+             GROUP BY ai_engine, referrer, channel"
+        );
+        let rev_sql = format!(
+            "SELECT s.ai_engine AS ai_engine, s.referrer AS referrer, s.channel AS channel, \
+                    if(trimBoth(ifNull(e.currency, '')) = '', 'XXX', upper(trimBoth(ifNull(e.currency, '')))) AS cur, \
+                    toUInt64(count()) AS ev_cnt, \
+                    toFloat64(sum(ifNull(e.revenue, 0.0))) AS rev_sum \
+             FROM {events_src} AS e \
+             INNER JOIN ( \
+                 SELECT session_id, ai_engine, referrer, channel \
+                 FROM sessions FINAL \
+                 WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
+                   AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+             ) AS s ON e.session_id = s.session_id \
+             WHERE e.project_id = toUUID({pid}) AND e.session_id != '' \
+               AND e.created_at >= {start} AND e.created_at < {end} \
+               AND e.revenue IS NOT NULL AND e.revenue > 0 \
+             GROUP BY ai_engine, referrer, channel, cur"
+        );
+
+        let (sess_rows, rev_rows) = tokio::try_join!(
+            self.query_json::<SessRow>(&sess_sql),
+            self.query_json::<RevRow>(&rev_sql),
+        )?;
+
+        let mut asm = trackdock_core::SearchEnginesAssembler::new();
+        for r in sess_rows {
+            asm.record_sessions(
+                &r.ai_engine,
+                &r.referrer,
+                &r.channel,
+                val_u64(&r.sessions),
+                val_u64(&r.visitors),
+                val_u64(&r.bounces),
+                val_f64(&r.dur_sum),
+                val_u64(&r.dur_cnt),
+            );
+        }
+        for r in rev_rows {
+            asm.record_revenue(
+                &r.ai_engine,
+                &r.referrer,
+                &r.channel,
+                &r.cur,
+                val_f64(&r.rev_sum),
+                val_u64(&r.ev_cnt),
+            );
+        }
+        Ok(asm.finish(q.limit))
+    }
+
     async fn list_replay_sessions(
         &self,
         project_id: Uuid,

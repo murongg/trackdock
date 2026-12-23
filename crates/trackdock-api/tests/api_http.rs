@@ -502,6 +502,257 @@ async fn geo_crawler_ingest_and_summary_endpoint() {
 }
 
 #[tokio::test]
+async fn geo_pages_matrix_trends_and_path_detail_endpoints() {
+    let (app, cid, _pid) = setup_app().await;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    // 1. Ingest AI crawler hits on /docs/quickstart (ok) and /pricing (blocked 403)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/v1/ingest/crawlers",
+        &cid,
+        "application/json",
+        Some(json!({
+            "hits": [
+                {
+                    "path": "/docs/quickstart",
+                    "status_code": 200,
+                    "latency_ms": 35,
+                    "user_agent": "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)",
+                    "timestamp": now_ms - 30_000
+                },
+                {
+                    "path": "/pricing",
+                    "status_code": 403,
+                    "latency_ms": 15,
+                    "user_agent": "Mozilla/5.0 (compatible; PerplexityBot/1.0)",
+                    "timestamp": now_ms - 20_000
+                }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // 2. Track an AI-referred session landing on /docs/quickstart followed by a conversion & revenue
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!([
+            {
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "profileId": "synth_geo_buyer",
+                    "path": "/docs/quickstart",
+                    "referrer": "https://chatgpt.com/",
+                    "timestamp": now_ms - 15_000
+                }
+            },
+            {
+                "type": "track",
+                "payload": {
+                    "name": "signup",
+                    "profileId": "synth_geo_buyer",
+                    "path": "/signup",
+                    "referrer": "https://chatgpt.com/",
+                    "timestamp": now_ms - 10_000
+                }
+            },
+            {
+                "type": "revenue",
+                "payload": {
+                    "profileId": "synth_geo_buyer",
+                    "path": "/checkout",
+                    "revenue": 49.0,
+                    "currency": "USD",
+                    "timestamp": now_ms - 5_000
+                }
+            }
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(160)).await;
+
+    let range = json!({
+        "start_ms": now_ms - 3_600_000,
+        "end_ms": now_ms + 60_000,
+        "timezone": "UTC"
+    });
+
+    // 3. Query /v1/geo/pages
+    let (status, matrix) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/pages",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "limit": 20 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "matrix={matrix}");
+    let pages = matrix["pages"].as_array().expect("pages array");
+    let docs = pages
+        .iter()
+        .find(|p| p["path"] == "/docs/quickstart")
+        .expect("docs row");
+    assert_eq!(docs["crawler_hits"], 1);
+    assert_eq!(docs["ai_sessions"], 1);
+    assert_eq!(docs["status"], "performing");
+    assert_eq!(docs["ai_revenue_events"], 1);
+    assert_eq!(docs["ai_revenue"], 49.0);
+
+    let pricing = pages
+        .iter()
+        .find(|p| p["path"] == "/pricing")
+        .expect("pricing row");
+    assert_eq!(pricing["status"], "blocked");
+
+    // 4. Query /v1/geo/trends
+    let (status, trends) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/trends",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "bucket": "hour" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "trends={trends}");
+    let si_sum: f64 = trends["search_index_hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["value"].as_f64())
+        .sum();
+    let ai_sum: f64 = trends["ai_sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["value"].as_f64())
+        .sum();
+    assert_eq!(si_sum, 2.0);
+    assert_eq!(ai_sum, 1.0);
+
+    // 5. Query /v1/geo/pages/detail
+    let (status, detail) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/pages/detail",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "path": "/docs/quickstart" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "detail={detail}");
+    assert_eq!(detail["path"], "/docs/quickstart");
+    assert_eq!(detail["bots"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["engines"].as_array().unwrap().len(), 1);
+    assert!(detail["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["event_name"] == "signup"));
+
+    // 6. Query /v1/geo/search-engines (organic + AI engines)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!([{
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "profileId": "synth_seo_reader",
+                "path": "/docs/quickstart",
+                "referrer": "https://www.google.com/search?q=trackdock",
+                "timestamp": now_ms - 4_000
+            }
+        }])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let (status, se) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/search-engines",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "limit": 20 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search_engines={se}");
+    assert_eq!(se["total_organic_sessions"], 1);
+    assert_eq!(se["total_ai_sessions"], 1);
+    let engines = se["engines"].as_array().unwrap();
+    assert!(engines
+        .iter()
+        .any(|e| e["category"] == "organic_search" && e["engine"] == "google"));
+    assert!(engines
+        .iter()
+        .any(|e| e["category"] == "ai_search" && e["engine"] == "chatgpt"));
+
+    // 7. /v1/geo/audit rejects private/loopback SSRF targets
+    for bad_origin in [
+        "http://127.0.0.1:8080",
+        "http://169.254.169.254",
+        "http://localhost:3000",
+    ] {
+        let (status, err) = send_json(
+            &app,
+            Method::POST,
+            "/v1/geo/audit",
+            &cid,
+            "application/json",
+            Some(json!({ "range": range, "origin": bad_origin })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "expected SSRF reject for {bad_origin}, got {err}");
+    }
+
+    // 8. GEO/SEO anomaly alert kinds accepted by /v1/alerts
+    for (name, kind, cond) in [
+        (
+            "GEO Crawler Error Spike",
+            "geo_crawler_error_spike",
+            json!({ "threshold": 20, "min_hits": 5, "window_minutes": 60 }),
+        ),
+        (
+            "AI Search Traffic Drop",
+            "geo_referral_drop",
+            json!({ "channel": "ai_search", "threshold": 40, "min_previous_sessions": 5, "window_minutes": 1440 }),
+        ),
+    ] {
+        let (status, created) = send_json(
+            &app,
+            Method::POST,
+            "/v1/alerts",
+            &cid,
+            "application/json",
+            Some(json!({
+                "name": name,
+                "kind": kind,
+                "condition_spec": cond,
+                "channels_spec": [],
+                "cooldown_seconds": 300
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "alert={created}");
+        assert_eq!(created["kind"], kind);
+    }
+}
+
+#[tokio::test]
 async fn dashboards_and_custom_charts_crud_enforces_ownership() {
     let (app, cid, _pid) = setup_app().await;
 
@@ -2491,7 +2742,12 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     .await;
     assert_eq!(st, StatusCode::OK, "list_read={list_read}");
     let read_tools = list_read["result"]["tools"].as_array().unwrap();
-    assert_eq!(read_tools.len(), 31, "read client should expose exactly 31 read tools");
+    assert_eq!(read_tools.len(), 35, "read client should expose exactly 35 read tools");
+    assert!(read_tools.iter().any(|t| t["name"] == "query_geo_pages"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_geo_trends"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_geo_path_detail"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_search_engines"));
+    assert!(!read_tools.iter().any(|t| t["name"] == "run_geo_site_audit"));
     assert!(!read_tools.iter().any(|t| t["name"] == "create_dashboard"));
 
     // Read client attempting write tool directly -> denied
@@ -2543,7 +2799,7 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 41);
+    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 46);
 
     // Root client sees both projects and can query second project by project_slug
     let (_, lp_root) = call_mcp(

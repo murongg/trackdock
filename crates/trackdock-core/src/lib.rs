@@ -1,6 +1,7 @@
 mod buckets;
 pub mod config;
 pub mod error;
+pub mod geo_audit;
 pub mod model;
 pub mod ports;
 pub mod query;
@@ -12,6 +13,7 @@ pub use config::{
     QueueBackend, RunMode, StorageBackend, TrackdockConfig,
 };
 pub use error::{TrackdockError, TrackdockResult};
+pub use geo_audit::*;
 pub use model::*;
 pub use ports::*;
 pub use query::*;

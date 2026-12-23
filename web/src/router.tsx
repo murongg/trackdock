@@ -2403,10 +2403,13 @@ const projectGeoRoute = createRoute({
   component: function ProjectGeoView() {
     const t = useT();
     const ws = useWorkspace();
+    const activeProj = ws.projects.find((p) => p.id === ws.projectId);
     return (
       <ProjectPageFrame title={t('nav.aiGeo')} showRange>
         <GeoPage
           clientId={ws.clientId}
+          projectDomain={activeProj?.domain}
+          canWrite={ws.canWrite}
           range={ws.range}
           refreshTick={ws.refreshTick}
         />

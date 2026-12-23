@@ -1,5 +1,6 @@
 mod auth;
 pub mod cache;
+mod geo_audit;
 pub mod mcp;
 mod oauth;
 mod openpanel;
@@ -200,9 +201,14 @@ pub fn build_router(state: AppState) -> Router {
         // GDPR & Data Export
         .route("/v1/profiles/{profile_id}", delete(delete_profile))
         .route("/v1/export/events", get(export_events))
-        // GEO AI Crawler telemetry
+        // GEO AI Crawler telemetry & Crawl-to-Citation analytics
         .route("/v1/ingest/crawlers", post(ingest_crawlers))
         .route("/v1/geo/crawlers/summary", post(query_crawler_summary))
+        .route("/v1/geo/pages", post(query_geo_pages))
+        .route("/v1/geo/trends", post(query_geo_trends))
+        .route("/v1/geo/pages/detail", post(query_geo_path_detail))
+        .route("/v1/geo/search-engines", post(query_search_engines))
+        .route("/v1/geo/audit", post(run_geo_audit))
         // Payment Revenue Webhooks (Stripe / Polar / Dodo Payments)
         .route("/v1/webhooks/stripe", post(routes_platform::webhook_stripe))
         .route("/v1/webhooks/polar", post(routes_platform::webhook_polar))
@@ -1453,6 +1459,107 @@ async fn query_crawler_summary(
         &req.range,
         &req.range,
         || state.events.query_crawler_summary(project_id, &req.range),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_geo_pages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<trackdock_core::GeoPagesQuery>,
+) -> Result<Json<trackdock_core::GeoPagesResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "geo_pages",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_geo_pages(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_geo_trends(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<trackdock_core::GeoTrendsQuery>,
+) -> Result<Json<trackdock_core::GeoTrendsResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "geo_trends",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_geo_trends(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_geo_path_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<trackdock_core::GeoPathDetailQuery>,
+) -> Result<Json<trackdock_core::GeoPathDetailResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "geo_path_detail",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_geo_path_detail(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn query_search_engines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(mut q): Json<trackdock_core::SearchEnginesQuery>,
+) -> Result<Json<trackdock_core::SearchEnginesResult>, ApiError> {
+    q.project_id = resolve_read_project(&state, &headers).await?;
+    let range = q.range.clone();
+    let res = cache::cached_query(
+        &state.cache,
+        "geo_search_engines",
+        q.project_id,
+        &q,
+        &range,
+        || state.events.query_search_engines(&q),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct GeoAuditRequest {
+    range: DateRange,
+    #[serde(default)]
+    origin: Option<String>,
+}
+
+async fn run_geo_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<GeoAuditRequest>,
+) -> Result<Json<trackdock_core::GeoAuditResult>, ApiError> {
+    // Outbound SSRF-guarded site checks require Write+ membership or a non-public API key.
+    let project_id = resolve_write_project(&state, &headers).await?;
+    let res = geo_audit::run_site_geo_audit(
+        &state.meta,
+        &state.events,
+        project_id,
+        &req.range,
+        req.origin.as_deref(),
     )
     .await?;
     Ok(Json(res))

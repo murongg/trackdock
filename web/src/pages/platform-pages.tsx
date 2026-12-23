@@ -115,7 +115,14 @@ export function AlertsPage({
   const [alerts, setAlerts] = useState<AlertRuleDto[]>([]);
   const [deliveries, setDeliveries] = useState<AlertDeliveryDto[]>([]);
   const [newName, setNewName] = useState('');
-  const [newKind, setNewKind] = useState<'event_realtime' | 'metric_threshold' | 'funnel_drop' | 'digest'>('event_realtime');
+  const [newKind, setNewKind] = useState<
+    | 'event_realtime'
+    | 'metric_threshold'
+    | 'funnel_drop'
+    | 'digest'
+    | 'geo_crawler_error_spike'
+    | 'geo_referral_drop'
+  >('event_realtime');
   const [newEventName, setNewEventName] = useState('$revenue');
   const [newMinRev, setNewMinRev] = useState('29');
   const [newWebhookUrl, setNewWebhookUrl] = useState('');
@@ -154,7 +161,8 @@ export function AlertsPage({
         kind: newKind,
         condition_spec: cond,
         channels_spec: channels,
-        cooldown_seconds: newKind === 'digest' ? 86_400 : 120,
+        cooldown_seconds:
+          newKind === 'digest' || newKind === 'geo_referral_drop' ? 86_400 : 300,
       });
       setNewName('');
       setNewWebhookUrl('');
@@ -190,15 +198,54 @@ export function AlertsPage({
               <Input value={newName} onChange={setNewName} placeholder={t('alerts.ruleNamePlaceholder')} />
               <BeSelect
                 value={newKind}
-                onValueChange={(v) => setNewKind(v as typeof newKind)}
+                onValueChange={(v) => {
+                  const next = v as typeof newKind;
+                  setNewKind(next);
+                  if (next === 'geo_crawler_error_spike') {
+                    setNewEventName('$all');
+                    setNewMinRev('20');
+                  } else if (next === 'geo_referral_drop') {
+                    setNewEventName('ai_search');
+                    setNewMinRev('40');
+                  } else if (next === 'event_realtime') {
+                    setNewEventName('$revenue');
+                    setNewMinRev('29');
+                  }
+                }}
                 options={[
                   { value: 'event_realtime', label: t('alerts.kind.event_realtime') },
                   { value: 'metric_threshold', label: t('alerts.kind.metric_threshold') },
                   { value: 'funnel_drop', label: t('alerts.kind.funnel_drop') },
                   { value: 'digest', label: t('alerts.kind.digest') },
+                  { value: 'geo_crawler_error_spike', label: t('alerts.kind.geo_crawler_error_spike') },
+                  { value: 'geo_referral_drop', label: t('alerts.kind.geo_referral_drop') },
                 ]}
               />
-              {newKind !== 'digest' ? (
+              {newKind === 'geo_crawler_error_spike' ? (
+                <BeSelect
+                  value={newEventName}
+                  onValueChange={setNewEventName}
+                  triggerClassName="font-mono text-xs"
+                  options={[
+                    { value: '$all', label: t('alerts.geo.allBots') },
+                    { value: 'OAI-SearchBot', label: 'OAI-SearchBot' },
+                    { value: 'ChatGPT-User', label: 'ChatGPT-User' },
+                    { value: 'PerplexityBot', label: 'PerplexityBot' },
+                    { value: 'Claude-SearchBot', label: 'Claude-SearchBot' },
+                    { value: 'ClaudeBot', label: 'ClaudeBot' },
+                    { value: 'GPTBot', label: 'GPTBot' },
+                  ]}
+                />
+              ) : newKind === 'geo_referral_drop' ? (
+                <BeSelect
+                  value={newEventName}
+                  onValueChange={setNewEventName}
+                  options={[
+                    { value: 'ai_search', label: t('alerts.geo.channelAiSearch') },
+                    { value: 'organic_search', label: t('alerts.geo.channelOrganicSearch') },
+                  ]}
+                />
+              ) : newKind !== 'digest' ? (
                 <BeSelect
                   value={newEventName}
                   onValueChange={setNewEventName}
@@ -221,7 +268,11 @@ export function AlertsPage({
                         ? t('alerts.placeholder.threshold')
                         : newKind === 'funnel_drop'
                           ? t('alerts.placeholder.minPct')
-                          : t('alerts.placeholder.hours')
+                          : newKind === 'geo_crawler_error_spike'
+                            ? t('alerts.placeholder.errorPct')
+                            : newKind === 'geo_referral_drop'
+                              ? t('alerts.placeholder.dropPct')
+                              : t('alerts.placeholder.hours')
                   }
                 />
               ) : (

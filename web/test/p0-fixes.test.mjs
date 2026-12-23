@@ -63,4 +63,21 @@ test('buildAlertConditionSpec preserves distinct event_name for metric_threshold
   assert.equal('event_name' in allAlert, false);
   assert.equal(revAlert.metric, 'total_revenue');
   assert.equal(revAlert.event_name, '$revenue');
+
+  const crawlerSpike = buildAlertConditionSpec({
+    kind: 'geo_crawler_error_spike',
+    eventName: 'OAI-SearchBot',
+    thresholdValue: '25',
+  });
+  assert.equal(crawlerSpike.bot_name, 'OAI-SearchBot');
+  assert.equal(crawlerSpike.threshold, 25);
+  assert.equal(crawlerSpike.min_hits, 5);
+
+  const referralDrop = buildAlertConditionSpec({
+    kind: 'geo_referral_drop',
+    eventName: 'organic_search',
+    thresholdValue: '45',
+  });
+  assert.equal(referralDrop.channel, 'organic_search');
+  assert.equal(referralDrop.threshold, 45);
 });

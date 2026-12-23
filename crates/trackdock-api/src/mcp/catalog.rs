@@ -355,6 +355,50 @@ pub(crate) fn mcp_tool_definitions(can_write: bool) -> Value {
             &[],
         ),
         read_tool(
+            "query_geo_pages",
+            "Correlate per-path AI crawler hits/errors with AI search referral sessions, bounce rate, duration, revenue, and diagnostic status (performing, blocked, crawled_no_referrals, under_crawled).",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" },
+                "limit": { "type": "integer", "description": "Max paths to return (default 50, max 200)" }
+            }),
+            &[],
+        ),
+        read_tool(
+            "query_geo_trends",
+            "Query time-series GEO activity trends comparing AI search referral sessions against search_index, live_fetch, training crawler hits and 4xx/5xx crawler errors.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" },
+                "bucket": { "type": "string", "enum": ["hour", "day", "week"], "description": "Time bucket granularity (default day)" }
+            }),
+            &[],
+        ),
+        read_tool(
+            "query_geo_path_detail",
+            "Drill down into a single path's GEO telemetry: AI bots, HTTP status codes, AI referral engines, and downstream events triggered by AI-referred sessions.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "path": { "type": "string", "description": "Page path to inspect (e.g. /docs/quickstart)" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" }
+            }),
+            &["path"],
+        ),
+        read_tool(
+            "query_search_engines",
+            "Break down organic search engines (Google, Bing, DuckDuckGo, Baidu, Brave, Kagi, Yandex, Yahoo, etc.) alongside AI search engines (ChatGPT, Perplexity, Claude, Gemini, DeepSeek, Kimi) with sessions, bounce rate, duration, and attributed revenue.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" },
+                "limit": { "type": "integer", "description": "Max engines to return (default 25, max 100)" }
+            }),
+            &[],
+        ),
+        read_tool(
             "query_ai_observability",
             "Summarize LLM $ai_generation calls, token usage, cost_usd, average and P95 latency per model.",
             json!({
@@ -515,17 +559,29 @@ pub(crate) fn mcp_tool_definitions(can_write: bool) -> Value {
             ),
             write_tool(
                 "create_alert",
-                "Create a real-time alert rule (`event_realtime`, `metric_threshold`, `funnel_drop`, or `digest`) with optional validated Slack/Discord/Webhook channels.",
+                "Create a real-time or scheduled alert rule (`event_realtime`, `metric_threshold`, `funnel_drop`, `digest`, `geo_crawler_error_spike`, or `geo_referral_drop`) with optional validated Slack/Discord/Webhook channels.",
                 json!({
                     "project_id": { "type": "string" },
                     "project_slug": { "type": "string" },
                     "name": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["event_realtime", "metric_threshold", "funnel_drop", "digest"] },
-                    "condition_spec": { "type": "object", "description": "Condition JSON (e.g. {\"event_name\": \"$revenue\", \"min_revenue\": 50})" },
+                    "kind": { "type": "string", "enum": ["event_realtime", "metric_threshold", "funnel_drop", "digest", "geo_crawler_error_spike", "geo_referral_drop"] },
+                    "condition_spec": { "type": "object", "description": "Condition JSON (e.g. {\"event_name\": \"$revenue\", \"min_revenue\": 50} or {\"threshold\": 20, \"min_hits\": 5})" },
                     "channels_spec": { "type": "array", "description": "Optional webhook channels [{\"type\": \"slack\"|\"discord\"|\"webhook\", \"url\": \"https://...\"}]" },
                     "cooldown_seconds": { "type": "integer", "description": "Cooldown seconds (default 120)" }
                 }),
                 &["name", "kind", "condition_spec"],
+                false,
+            ),
+            write_tool(
+                "run_geo_site_audit",
+                "Audit a site's /robots.txt bot policies (and WAF conflicts), /llms.txt readiness, and /sitemap.xml AI crawler coverage against live telemetry (Root / Write+ permission required).",
+                json!({
+                    "project_id": { "type": "string" },
+                    "project_slug": { "type": "string" },
+                    "origin": { "type": "string", "description": "Optional target origin (defaults to the project's configured domain)" },
+                    "hours": { "type": "integer", "description": "Lookback hours for telemetry correlation (default 720 / 30d)" }
+                }),
+                &[],
                 false,
             ),
             write_tool(

@@ -9,12 +9,15 @@ use crate::{
     AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord, AttributionContext,
     BreakdownQuery, BreakdownResult, ChartReportRecord, ClientMode, ClientRecord,
     CrawlerSummaryResult, CreatedClient, DashboardRecord, DateRange, EnrichedEvent, EventListQuery,
-    EventPage, FunnelQuery, FunnelResult, InstanceSettings, LinkOAuthResult, LiveEventDto,
+    EventPage, FunnelQuery, FunnelResult, GeoPagesQuery, GeoPagesResult, GeoPathDetailQuery,
+    GeoPathDetailResult, GeoTrendsQuery, GeoTrendsResult, InstanceSettings, LinkOAuthResult,
+    LiveEventDto,
     LiveStatsResult, MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord,
     OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
     ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord,
     ProjectSettings, ProjectWidgetRecord, ReplaySegment, ReplaySessionSummary, RetentionQuery,
-    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery,
+    RetentionResult, SearchEnginesQuery, SearchEnginesResult, SessionBreakdownQuery, SessionDelta,
+    SessionListPage, SessionListQuery,
     ShareLinkRecord, TimelinePage, TrackdockResult, TrendQuery, TrendResult,
     UserOAuthAccountRecord, UserRecord, WidgetOptions, WidgetType,
 };
@@ -119,6 +122,24 @@ pub trait EventStore: Send + Sync {
         project_id: Uuid,
         range: &DateRange,
     ) -> TrackdockResult<CrawlerSummaryResult>;
+    async fn query_geo_pages(&self, _q: &GeoPagesQuery) -> TrackdockResult<GeoPagesResult> {
+        Ok(GeoPagesResult::default())
+    }
+    async fn query_geo_trends(&self, _q: &GeoTrendsQuery) -> TrackdockResult<GeoTrendsResult> {
+        Ok(GeoTrendsResult::default())
+    }
+    async fn query_geo_path_detail(
+        &self,
+        _q: &GeoPathDetailQuery,
+    ) -> TrackdockResult<GeoPathDetailResult> {
+        Ok(GeoPathDetailResult::default())
+    }
+    async fn query_search_engines(
+        &self,
+        _q: &SearchEnginesQuery,
+    ) -> TrackdockResult<SearchEnginesResult> {
+        Ok(SearchEnginesResult::default())
+    }
     /// Streams raw `ai_crawler_hits` rows with `(created_at_ms, hit_id)` keyset cursor pagination
     /// so cross-engine migrations (`migrate-store`) copy GEO crawler logs losslessly and idempotently.
     async fn query_crawler_hits(

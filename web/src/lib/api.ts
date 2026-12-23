@@ -221,6 +221,148 @@ export interface CrawlerSummaryDto {
   top_paths: [string, number][];
 }
 
+export type GeoPageStatusKey =
+  | 'blocked'
+  | 'performing'
+  | 'crawled_no_referrals'
+  | 'under_crawled'
+  | 'observed';
+
+export interface GeoPageRowDto {
+  path: string;
+  crawler_hits: number;
+  search_index_hits: number;
+  live_fetch_hits: number;
+  training_hits: number;
+  crawler_error_hits: number;
+  avg_crawler_latency_ms: number;
+  ai_sessions: number;
+  ai_visitors: number;
+  ai_bounce_rate: number;
+  ai_avg_duration_ms: number;
+  ai_revenue_events: number;
+  ai_revenue: number;
+  ai_revenue_by_currency: Record<string, number>;
+  top_ai_engine: string;
+  top_bot: string;
+  status: GeoPageStatusKey;
+}
+
+export interface GeoPagesResultDto {
+  pages: GeoPageRowDto[];
+}
+
+export interface GeoTrendsResultDto {
+  search_index_hits: TrendPointDto[];
+  live_fetch_hits: TrendPointDto[];
+  training_hits: TrendPointDto[];
+  crawler_error_hits: TrendPointDto[];
+  ai_sessions: TrendPointDto[];
+}
+
+export interface GeoStatusCodeStatDto {
+  status_code: number;
+  hits: number;
+}
+
+export interface GeoEngineStatDto {
+  ai_engine: string;
+  sessions: number;
+  visitors: number;
+  bounce_rate: number;
+  avg_duration_ms: number;
+}
+
+export interface GeoPathEventStatDto {
+  event_name: string;
+  count: number;
+  unique_users: number;
+}
+
+export interface GeoPathDetailDto {
+  path: string;
+  bots: CrawlerSourceStatDto[];
+  status_codes: GeoStatusCodeStatDto[];
+  engines: GeoEngineStatDto[];
+  events: GeoPathEventStatDto[];
+}
+
+export interface SearchEngineStatDto {
+  engine: string;
+  category: 'organic_search' | 'ai_search';
+  sessions: number;
+  visitors: number;
+  bounce_rate: number;
+  avg_duration_ms: number;
+  revenue_events: number;
+  revenue: number;
+  revenue_by_currency: Record<string, number>;
+}
+
+export interface SearchEnginesResultDto {
+  total_organic_sessions: number;
+  total_ai_sessions: number;
+  engines: SearchEngineStatDto[];
+}
+
+export interface RobotsBotPolicyDto {
+  bot_name: string;
+  bot_category: string;
+  verdict: 'allowed' | 'disallowed' | 'unspecified';
+  matched_agent: string | null;
+  observed_hits: number;
+  observed_error_hits: number;
+  waf_conflict: boolean;
+}
+
+export interface RobotsAuditDto {
+  url: string;
+  found: boolean;
+  status_code: number | null;
+  sitemaps: string[];
+  bot_policies: RobotsBotPolicyDto[];
+  waf_conflict_count: number;
+}
+
+export interface LlmsTxtAuditDto {
+  url: string;
+  found: boolean;
+  status_code: number | null;
+  bytes: number;
+  has_h1: boolean;
+  link_count: number;
+  full_found: boolean;
+  full_status_code: number | null;
+  observed_crawler_hits: number;
+}
+
+export interface SitemapAuditDto {
+  url: string;
+  found: boolean;
+  status_code: number | null;
+  total_urls: number;
+  crawled_urls: number;
+  search_indexed_urls: number;
+  coverage_pct: number;
+  uncrawled_sample: string[];
+}
+
+export interface GeoAuditFindingDto {
+  code: string;
+  severity: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface GeoAuditResultDto {
+  origin: string;
+  checked_at_ms: number;
+  score: number;
+  robots: RobotsAuditDto;
+  llms: LlmsTxtAuditDto;
+  sitemap: SitemapAuditDto;
+  findings: GeoAuditFindingDto[];
+}
+
 export interface AiModelStatDto {
   model: string;
   provider: string;
@@ -875,10 +1017,45 @@ export const trackdockApi = {
       { method: 'DELETE' },
     ),
 
-  crawlerSummary: (cid: string, range: DateRangeDto) =>
+  crawlerSummary: (cid: string, range: DateRangeDto, signal?: AbortSignal) =>
     apiFetch<CrawlerSummaryDto>('/v1/geo/crawlers/summary', cid, {
       method: 'POST',
       body: JSON.stringify({ range }),
+      signal,
+    }),
+
+  geoPages: (cid: string, range: DateRangeDto, limit = 50, signal?: AbortSignal) =>
+    apiFetch<GeoPagesResultDto>('/v1/geo/pages', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, limit }),
+      signal,
+    }),
+
+  geoTrends: (cid: string, range: DateRangeDto, bucket: TimeBucketKey, signal?: AbortSignal) =>
+    apiFetch<GeoTrendsResultDto>('/v1/geo/trends', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, bucket }),
+      signal,
+    }),
+
+  geoPathDetail: (cid: string, range: DateRangeDto, path: string, signal?: AbortSignal) =>
+    apiFetch<GeoPathDetailDto>('/v1/geo/pages/detail', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, path }),
+      signal,
+    }),
+
+  searchEngines: (cid: string, range: DateRangeDto, limit = 25, signal?: AbortSignal) =>
+    apiFetch<SearchEnginesResultDto>('/v1/geo/search-engines', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, limit }),
+      signal,
+    }),
+
+  runGeoAudit: (cid: string, range: DateRangeDto, origin?: string) =>
+    apiFetch<GeoAuditResultDto>('/v1/geo/audit', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, origin: origin?.trim() || undefined }),
     }),
 
   ingestCrawlerHit: (cid: string, hit: { path: string; status_code: number; user_agent: string }) =>

@@ -178,6 +178,16 @@ impl ClickHouseStore {
         }
     }
 
+    /// ClickHouse grammar requires the table alias BEFORE `FINAL` (`events AS e FINAL`), never
+    /// `events FINAL AS e` (which fails with Code 62 SYNTAX_ERROR).
+    fn events_from_alias(&self, alias: &str) -> String {
+        if self.select_final {
+            format!("events AS {alias} FINAL")
+        } else {
+            format!("events AS {alias}")
+        }
+    }
+
     async fn ensure_schema(&self) -> TrackdockResult<()> {
         let db = self.database.clone();
         if db != "default" {
@@ -2304,7 +2314,7 @@ impl EventStore for ClickHouseStore {
     ) -> TrackdockResult<trackdock_core::GeoPagesResult> {
         q.range.validate()?;
         let pid = escape_ch_str(&q.project_id.to_string());
-        let events_src = self.events_from();
+        let events_e = self.events_from_alias("e");
         let start = q.range.start_ms;
         let end = q.range.end_ms;
 
@@ -2385,7 +2395,7 @@ impl EventStore for ClickHouseStore {
                     if(trimBoth(ifNull(e.currency, '')) = '', 'XXX', upper(trimBoth(ifNull(e.currency, '')))) AS cur, \
                     toUInt64(count()) AS ev_cnt, \
                     toFloat64(sum(ifNull(e.revenue, 0.0))) AS rev_sum \
-             FROM {events_src} AS e \
+             FROM {events_e} \
              INNER JOIN ( \
                  SELECT session_id, if(entry_path = '', '/', entry_path) AS p \
                  FROM sessions FINAL \
@@ -2521,7 +2531,7 @@ impl EventStore for ClickHouseStore {
     ) -> TrackdockResult<trackdock_core::GeoPathDetailResult> {
         q.range.validate()?;
         let pid = escape_ch_str(&q.project_id.to_string());
-        let events_src = self.events_from();
+        let events_e = self.events_from_alias("e");
         let start = q.range.start_ms;
         let end = q.range.end_ms;
         let target_path = trackdock_core::normalize_geo_path(&q.path);
@@ -2588,7 +2598,7 @@ impl EventStore for ClickHouseStore {
         let ev_sql = format!(
             "SELECT e.name AS event_name, toUInt64(count()) AS cnt, \
                     toUInt64(uniqExactIf(if(e.profile_id != '', e.profile_id, e.device_id), if(e.profile_id != '', e.profile_id, e.device_id) != '')) AS uniq_users \
-             FROM {events_src} AS e \
+             FROM {events_e} \
              INNER JOIN ( \
                  SELECT session_id \
                  FROM sessions FINAL \
@@ -2672,7 +2682,7 @@ impl EventStore for ClickHouseStore {
     ) -> TrackdockResult<trackdock_core::SearchEnginesResult> {
         q.range.validate()?;
         let pid = escape_ch_str(&q.project_id.to_string());
-        let events_src = self.events_from();
+        let events_e = self.events_from_alias("e");
         let start = q.range.start_ms;
         let end = q.range.end_ms;
 
@@ -2714,7 +2724,7 @@ impl EventStore for ClickHouseStore {
                     if(trimBoth(ifNull(e.currency, '')) = '', 'XXX', upper(trimBoth(ifNull(e.currency, '')))) AS cur, \
                     toUInt64(count()) AS ev_cnt, \
                     toFloat64(sum(ifNull(e.revenue, 0.0))) AS rev_sum \
-             FROM {events_src} AS e \
+             FROM {events_e} \
              INNER JOIN ( \
                  SELECT session_id, ai_engine, referrer, channel \
                  FROM sessions FINAL \
@@ -3853,5 +3863,77 @@ mod tests {
         assert!(req3.contains("properties.`billing-tier`.`plan`"), "native_json=true must use subcolumn: {req3}");
         assert!(req3.contains("toFloat64(uniq("), ">30d span must use HyperLogLog++ uniq(): {req3}");
         assert_eq!(bd_prop.rows[0].key, "pro");
+    }
+
+    #[tokio::test]
+    async fn geo_pages_path_detail_and_search_engines_place_alias_before_final() {
+        // query_geo_pages (5 queries) + query_geo_path_detail (4 queries) + query_search_engines (2 queries) = 11 queries.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock = tokio::spawn(async move {
+            let mut reqs = Vec::new();
+            for _ in 0..11 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_request(&mut sock).await;
+                let body = r#"{"data":[]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                reqs.push(req);
+            }
+            reqs
+        });
+
+        let store = ClickHouseStore::from_url(&format!("http://{addr}/trackdock"))
+            .unwrap()
+            .with_select_final(true);
+        let project_id = Uuid::now_v7();
+        let range = DateRange {
+            start_ms: 1_766_000_000_000,
+            end_ms: 1_766_086_400_000,
+            timezone: "UTC".into(),
+        };
+
+        store
+            .query_geo_pages(&trackdock_core::GeoPagesQuery {
+                project_id,
+                range: range.clone(),
+                limit: 20,
+            })
+            .await
+            .unwrap();
+        store
+            .query_geo_path_detail(&trackdock_core::GeoPathDetailQuery {
+                project_id,
+                range: range.clone(),
+                path: "/pricing".into(),
+            })
+            .await
+            .unwrap();
+        store
+            .query_search_engines(&trackdock_core::SearchEnginesQuery {
+                project_id,
+                range,
+                limit: 20,
+            })
+            .await
+            .unwrap();
+
+        let reqs = mock.await.unwrap();
+        let joined_reqs: Vec<&String> = reqs.iter().filter(|r| r.contains("INNER JOIN")).collect();
+        assert_eq!(joined_reqs.len(), 3, "expected 3 JOIN queries across GEO endpoints");
+        for sql in joined_reqs {
+            assert!(
+                !sql.contains("FROM events FINAL AS e"),
+                "ClickHouse rejects `FROM events FINAL AS e`: {sql}"
+            );
+            assert!(
+                sql.contains("FROM events AS e FINAL"),
+                "ClickHouse requires alias before FINAL (`FROM events AS e FINAL`): {sql}"
+            );
+        }
     }
 }

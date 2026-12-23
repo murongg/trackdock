@@ -8,6 +8,7 @@ import {
 import { DropdownSearch, useDropdownSearch } from '@/components/dropdown-search';
 import { filterDropdown } from '@/lib/dropdown-search';
 import { ProjectTypeIcon } from '@/components/analytics-icons';
+import { useAnimatedSidebarPanel } from '@/components/motion/animated-sidebar/context';
 import { Button } from '@/components/motion/button/base';
 import {
   DropdownMenu,
@@ -20,6 +21,7 @@ import {
 } from '@/components/motion/dropdown-menu';
 import type { OrgMembershipDto, ProjectDto } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
+import { cn } from '@/lib/utils';
 
 interface ProjectSelectorProps {
   orgs: OrgMembershipDto[];
@@ -52,6 +54,7 @@ export function ProjectSelector({
   onCreateOrg,
 }: ProjectSelectorProps) {
   const t = useT();
+  const { collapsed } = useAnimatedSidebarPanel();
   const activeProject = activeProjectId
     ? projects.find((p) => p.id === activeProjectId)
     : undefined;
@@ -66,9 +69,14 @@ export function ProjectSelector({
     <DropdownMenu onOpenChange={() => setQuery('')}>
       <DropdownMenuTrigger>
         <Button
-          size="sm"
+          size={collapsed ? 'icon' : 'sm'}
           variant="outline"
-          className="h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2.5 text-xs font-medium"
+          aria-label={collapsed ? triggerLabel : undefined}
+          title={collapsed ? triggerLabel : undefined}
+          className={cn(
+            'rounded-md font-medium',
+            !collapsed && 'min-w-0 flex-1 justify-start gap-2 px-2.5',
+          )}
         >
           {activeProject ? (
             <ProjectTypeIcon
@@ -78,8 +86,12 @@ export function ProjectSelector({
           ) : (
             <Building2 className="size-3.5 shrink-0 text-muted-foreground" />
           )}
-          <span className="truncate">{triggerLabel}</span>
-          <ChevronsUpDown className="ml-auto size-3.5 shrink-0 opacity-50" />
+          {!collapsed && (
+            <>
+              <span className="truncate">{triggerLabel}</span>
+              <ChevronsUpDown className="ml-auto size-3.5 shrink-0 opacity-50" />
+            </>
+          )}
         </Button>
       </DropdownMenuTrigger>
 

@@ -627,6 +627,7 @@ export function GranularityControl({
         onValueChange={(v) => onChange(v as TimeBucketKey)}
         options={options}
         triggerClassName="h-7 rounded-full border-0 bg-transparent px-1.5 pr-2 text-xs shadow-none focus:outline-none focus-visible:outline-none focus-visible:ring-0"
+        contentClassName="left-auto w-max min-w-full [&_[role=option]]:px-2 [&_[role=option]]:text-xs"
       />
     </div>
   );

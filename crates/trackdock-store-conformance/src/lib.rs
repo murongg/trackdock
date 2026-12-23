@@ -1,10 +1,11 @@
 use serde_json::json;
 use trackdock_core::{
     AiCrawlerHit, BreakdownQuery, DateRange, EnrichedEvent, EventListQuery, EventSource,
-    EventStore, FieldRef, FilterOp, FilterRule, FunnelOrder, FunnelQuery, FunnelStep, MetricAgg,
-    MetricsQuery, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ReplaySegment,
-    RetentionQuery, SeriesSpec, SessionBreakdownQuery, SessionDelta, SessionDimension,
-    StandardColumn, TimeBucket, TrendQuery,
+    EventStore, FieldRef, FilterOp, FilterRule, FunnelOrder, FunnelQuery, FunnelStep,
+    GeoPageStatus, GeoPagesQuery, GeoPathDetailQuery, GeoTrendsQuery, MetricAgg, MetricsQuery,
+    ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ReplaySegment, RetentionQuery,
+    SeriesSpec, SessionBreakdownQuery, SessionDelta, SessionDimension, StandardColumn, TimeBucket,
+    TrendQuery,
 };
 use uuid::Uuid;
 
@@ -76,6 +77,7 @@ pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
     test_retention_cohorts(store).await;
     test_project_timezone(store).await;
     test_crawler_summary_and_gdpr_delete(store).await;
+    test_geo_pages_trends_and_path_detail(store).await;
     test_live_sessions_profiles_replay_and_ai_observability(store).await;
 }
 
@@ -1298,4 +1300,303 @@ async fn test_project_timezone<S: EventStore>(store: &S) {
         assert_eq!(result.cohorts[0].cohort_ms, start);
         assert_eq!(result.cohorts[0].retained, vec![1, 1]);
     }
+}
+
+async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
+    let project_id = Uuid::now_v7();
+    let day = 86_400_000_i64;
+    // Align to a clean UTC midnight so day buckets are exact.
+    let day0 = 20_500 * day;
+    let day1 = day0 + day;
+    let range = DateRange {
+        start_ms: day0,
+        end_ms: day1 + day,
+        timezone: "UTC".into(),
+    };
+
+    // Crawler hits across 3 paths:
+    // 1. /docs/quickstart: 3 ok hits (2 OAI-SearchBot search_index, 1 ChatGPT-User live_fetch) -> Performing
+    // 2. /blog/vs: 3 ok hits (GPTBot training) & 0 AI sessions -> CrawledNoReferrals
+    // 3. /pricing: 2 hits with 1x 403 error (50% error rate) -> Blocked
+    let hits = vec![
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "OAI-SearchBot".into(),
+            bot_category: "search_index".into(),
+            verification: trackdock_core::CrawlerVerification::Verified,
+            network: "AS64500 Synthetic".into(),
+            method: "GET".into(),
+            path: "/docs/quickstart".into(),
+            status_code: 200,
+            latency_ms: 40,
+            response_bytes: 2048,
+            user_agent: "OAI-SearchBot/1.0".into(),
+            created_at_ms: day0 + 1_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "OAI-SearchBot".into(),
+            bot_category: "search_index".into(),
+            verification: trackdock_core::CrawlerVerification::Verified,
+            network: "AS64500 Synthetic".into(),
+            method: "GET".into(),
+            path: "/docs/quickstart".into(),
+            status_code: 200,
+            latency_ms: 60,
+            response_bytes: 2048,
+            user_agent: "OAI-SearchBot/1.0".into(),
+            created_at_ms: day0 + 2_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "ChatGPT-User".into(),
+            bot_category: "live_fetch".into(),
+            verification: trackdock_core::CrawlerVerification::Unverified,
+            network: String::new(),
+            method: "GET".into(),
+            path: "/docs/quickstart".into(),
+            status_code: 200,
+            latency_ms: 50,
+            response_bytes: 1024,
+            user_agent: "ChatGPT-User/1.0".into(),
+            created_at_ms: day1 + 1_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "GPTBot".into(),
+            bot_category: "training".into(),
+            verification: trackdock_core::CrawlerVerification::Unverified,
+            network: String::new(),
+            method: "GET".into(),
+            path: "/blog/vs".into(),
+            status_code: 200,
+            latency_ms: 30,
+            response_bytes: 4096,
+            user_agent: "GPTBot/1.0".into(),
+            created_at_ms: day0 + 3_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "GPTBot".into(),
+            bot_category: "training".into(),
+            verification: trackdock_core::CrawlerVerification::Unverified,
+            network: String::new(),
+            method: "GET".into(),
+            path: "/blog/vs".into(),
+            status_code: 200,
+            latency_ms: 30,
+            response_bytes: 4096,
+            user_agent: "GPTBot/1.0".into(),
+            created_at_ms: day0 + 4_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "GPTBot".into(),
+            bot_category: "training".into(),
+            verification: trackdock_core::CrawlerVerification::Unverified,
+            network: String::new(),
+            method: "GET".into(),
+            path: "/blog/vs".into(),
+            status_code: 200,
+            latency_ms: 30,
+            response_bytes: 4096,
+            user_agent: "GPTBot/1.0".into(),
+            created_at_ms: day1 + 2_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "PerplexityBot".into(),
+            bot_category: "search_index".into(),
+            verification: trackdock_core::CrawlerVerification::Suspected,
+            network: "AS64501 Synthetic".into(),
+            method: "GET".into(),
+            path: "/pricing".into(),
+            status_code: 403,
+            latency_ms: 10,
+            response_bytes: 128,
+            user_agent: "PerplexityBot/1.0".into(),
+            created_at_ms: day1 + 3_000,
+        },
+        AiCrawlerHit {
+            hit_id: Uuid::now_v7(),
+            project_id,
+            bot_name: "PerplexityBot".into(),
+            bot_category: "search_index".into(),
+            verification: trackdock_core::CrawlerVerification::Verified,
+            network: "AS64500 Synthetic".into(),
+            method: "GET".into(),
+            path: "/pricing".into(),
+            status_code: 200,
+            latency_ms: 20,
+            response_bytes: 512,
+            user_agent: "PerplexityBot/1.0".into(),
+            created_at_ms: day1 + 4_000,
+        },
+    ];
+    store.insert_crawler_hits(&hits).await.expect("insert geo hits");
+
+    // AI-referred sessions:
+    // - 2 sessions landing on /docs/quickstart (chatgpt non-bounce + perplexity bounce)
+    // - 1 session landing on /guide/rust (chatgpt, 0 crawler hits -> UnderCrawled)
+    // - 1 non-AI organic session on /docs/quickstart (must NOT be counted as AI referral)
+    let make_session = |sid: &str,
+                        uid: &str,
+                        entry: &str,
+                        engine: &str,
+                        channel: &str,
+                        ts: i64,
+                        pvs: u32,
+                        dur: u64| SessionDelta {
+        project_id,
+        session_id: sid.into(),
+        profile_id: uid.into(),
+        device_id: format!("dev_{uid}"),
+        started_at_ms: ts,
+        ended_at_ms: ts + dur as i64,
+        duration_ms: dur,
+        event_count: pvs + 1,
+        pageview_count: pvs,
+        entry_path: entry.into(),
+        exit_path: "/checkout".into(),
+        referrer: String::new(),
+        channel: channel.into(),
+        ai_engine: engine.into(),
+        utm_source: String::new(),
+        utm_medium: String::new(),
+        utm_campaign: String::new(),
+        country: "US".into(),
+        device: "desktop".into(),
+        browser: "Chrome".into(),
+        os: "macOS".into(),
+        updated_at_ms: ts + dur as i64,
+    };
+    store
+        .upsert_sessions(&[
+            make_session("s_ai_1", "u_ai_1", "/docs/quickstart", "chatgpt", "ai_search", day0 + 5_000, 3, 120_000),
+            make_session("s_ai_2", "u_ai_2", "/docs/quickstart", "perplexity", "ai_search", day1 + 5_000, 1, 20_000),
+            make_session("s_ai_3", "u_ai_3", "/guide/rust", "chatgpt", "ai_search", day1 + 6_000, 2, 80_000),
+            make_session("s_org_1", "u_org_1", "/docs/quickstart", "", "organic_search", day0 + 6_000, 2, 60_000),
+        ])
+        .await
+        .expect("upsert geo sessions");
+
+    // Downstream events in AI session `s_ai_1` (landing on /docs/quickstart): signup + $revenue.
+    let mut ev_view = synthetic_event(project_id, "screen_view", "u_ai_1", "s_ai_1", day0 + 5_000, None);
+    ev_view.path = "/docs/quickstart".into();
+    let mut ev_signup = synthetic_event(project_id, "signup", "u_ai_1", "s_ai_1", day0 + 10_000, None);
+    ev_signup.path = "/signup".into();
+    let mut ev_rev = synthetic_event(project_id, "$revenue", "u_ai_1", "s_ai_1", day0 + 20_000, Some(79.0));
+    ev_rev.path = "/checkout".into();
+    // Revenue in non-AI session must not be credited to AI revenue.
+    let mut ev_org_rev = synthetic_event(project_id, "$revenue", "u_org_1", "s_org_1", day0 + 25_000, Some(199.0));
+    ev_org_rev.ai_engine = String::new();
+    ev_org_rev.channel = "organic_search".into();
+    store
+        .insert_events(&[ev_view, ev_signup, ev_rev, ev_org_rev], true)
+        .await
+        .expect("insert geo events");
+
+    // 1. Page Matrix
+    let matrix = store
+        .query_geo_pages(&GeoPagesQuery {
+            project_id,
+            range: range.clone(),
+            limit: 50,
+        })
+        .await
+        .expect("query_geo_pages");
+
+    assert_eq!(matrix.pages.len(), 4);
+    let docs = matrix.pages.iter().find(|r| r.path == "/docs/quickstart").expect("docs row");
+    assert_eq!(docs.crawler_hits, 3);
+    assert_eq!(docs.search_index_hits, 2);
+    assert_eq!(docs.live_fetch_hits, 1);
+    assert_eq!(docs.training_hits, 0);
+    assert_eq!(docs.crawler_error_hits, 0);
+    assert!((docs.avg_crawler_latency_ms - 50.0).abs() < 1e-6);
+    assert_eq!(docs.ai_sessions, 2);
+    assert_eq!(docs.ai_visitors, 2);
+    assert!((docs.ai_bounce_rate - 50.0).abs() < 1e-6);
+    assert!((docs.ai_avg_duration_ms - 70_000.0).abs() < 1e-6);
+    assert_eq!(docs.ai_revenue_events, 1);
+    assert!((docs.ai_revenue - 79.0).abs() < 1e-6);
+    assert_eq!(docs.ai_revenue_by_currency.get("USD"), Some(&79.0));
+    assert_eq!(docs.top_bot, "OAI-SearchBot");
+    assert_eq!(docs.status, GeoPageStatus::Performing);
+
+    let blog = matrix.pages.iter().find(|r| r.path == "/blog/vs").expect("blog row");
+    assert_eq!(blog.crawler_hits, 3);
+    assert_eq!(blog.ai_sessions, 0);
+    assert_eq!(blog.status, GeoPageStatus::CrawledNoReferrals);
+
+    let pricing = matrix.pages.iter().find(|r| r.path == "/pricing").expect("pricing row");
+    assert_eq!(pricing.crawler_hits, 2);
+    assert_eq!(pricing.crawler_error_hits, 1);
+    assert_eq!(pricing.status, GeoPageStatus::Blocked);
+
+    let guide = matrix.pages.iter().find(|r| r.path == "/guide/rust").expect("guide row");
+    assert_eq!(guide.crawler_hits, 0);
+    assert_eq!(guide.ai_sessions, 1);
+    assert_eq!(guide.top_ai_engine, "chatgpt");
+    assert_eq!(guide.status, GeoPageStatus::UnderCrawled);
+
+    // 2. GEO Trends (2 UTC days)
+    let trends = store
+        .query_geo_trends(&GeoTrendsQuery {
+            project_id,
+            range: range.clone(),
+            bucket: TimeBucket::Day,
+        })
+        .await
+        .expect("query_geo_trends");
+
+    assert_eq!(
+        trends.search_index_hits.iter().map(|p| (p.bucket_ms, p.value)).collect::<Vec<_>>(),
+        vec![(day0, 2.0), (day1, 2.0)]
+    );
+    assert_eq!(
+        trends.live_fetch_hits.iter().map(|p| (p.bucket_ms, p.value)).collect::<Vec<_>>(),
+        vec![(day0, 0.0), (day1, 1.0)]
+    );
+    assert_eq!(
+        trends.training_hits.iter().map(|p| (p.bucket_ms, p.value)).collect::<Vec<_>>(),
+        vec![(day0, 2.0), (day1, 1.0)]
+    );
+    assert_eq!(
+        trends.crawler_error_hits.iter().map(|p| (p.bucket_ms, p.value)).collect::<Vec<_>>(),
+        vec![(day0, 0.0), (day1, 1.0)]
+    );
+    assert_eq!(
+        trends.ai_sessions.iter().map(|p| (p.bucket_ms, p.value)).collect::<Vec<_>>(),
+        vec![(day0, 1.0), (day1, 2.0)]
+    );
+
+    // 3. Single-path Drill-Down
+    let detail = store
+        .query_geo_path_detail(&GeoPathDetailQuery {
+            project_id,
+            range,
+            path: "/docs/quickstart".into(),
+        })
+        .await
+        .expect("query_geo_path_detail");
+
+    assert_eq!(detail.path, "/docs/quickstart");
+    assert_eq!(detail.bots.len(), 2);
+    assert_eq!(detail.bots[0].bot_name, "OAI-SearchBot");
+    assert_eq!(detail.bots[0].hits, 2);
+    assert_eq!(detail.status_codes.len(), 1);
+    assert_eq!(detail.status_codes[0].status_code, 200);
+    assert_eq!(detail.status_codes[0].hits, 3);
+    assert_eq!(detail.engines.len(), 2);
+    assert!(detail.events.iter().any(|e| e.event_name == "signup" && e.count == 1));
+    assert!(detail.events.iter().any(|e| e.event_name == "$revenue" && e.count == 1));
+    assert!(!detail.events.iter().any(|e| e.event_name == "screen_view"));
 }

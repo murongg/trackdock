@@ -161,6 +161,27 @@ impl EventStore for DualEventStore {
         self.reader().query_crawler_summary(project_id, range).await
     }
 
+    async fn query_geo_pages(
+        &self,
+        q: &trackdock_core::GeoPagesQuery,
+    ) -> TrackdockResult<trackdock_core::GeoPagesResult> {
+        self.reader().query_geo_pages(q).await
+    }
+
+    async fn query_geo_trends(
+        &self,
+        q: &trackdock_core::GeoTrendsQuery,
+    ) -> TrackdockResult<trackdock_core::GeoTrendsResult> {
+        self.reader().query_geo_trends(q).await
+    }
+
+    async fn query_geo_path_detail(
+        &self,
+        q: &trackdock_core::GeoPathDetailQuery,
+    ) -> TrackdockResult<trackdock_core::GeoPathDetailResult> {
+        self.reader().query_geo_path_detail(q).await
+    }
+
     async fn query_crawler_hits(
         &self,
         project_id: Uuid,

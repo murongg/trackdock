@@ -355,6 +355,39 @@ pub(crate) fn mcp_tool_definitions(can_write: bool) -> Value {
             &[],
         ),
         read_tool(
+            "query_geo_pages",
+            "Correlate per-path AI crawler hits/errors with AI search referral sessions, bounce rate, duration, revenue, and diagnostic status (performing, blocked, crawled_no_referrals, under_crawled).",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" },
+                "limit": { "type": "integer", "description": "Max paths to return (default 50, max 200)" }
+            }),
+            &[],
+        ),
+        read_tool(
+            "query_geo_trends",
+            "Query time-series GEO activity trends comparing AI search referral sessions against search_index, live_fetch, training crawler hits and 4xx/5xx crawler errors.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" },
+                "bucket": { "type": "string", "enum": ["hour", "day", "week"], "description": "Time bucket granularity (default day)" }
+            }),
+            &[],
+        ),
+        read_tool(
+            "query_geo_path_detail",
+            "Drill down into a single path's GEO telemetry: AI bots, HTTP status codes, AI referral engines, and downstream events triggered by AI-referred sessions.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "path": { "type": "string", "description": "Page path to inspect (e.g. /docs/quickstart)" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 168 / 7d)" }
+            }),
+            &["path"],
+        ),
+        read_tool(
             "query_ai_observability",
             "Summarize LLM $ai_generation calls, token usage, cost_usd, average and P95 latency per model.",
             json!({

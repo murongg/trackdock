@@ -1861,6 +1861,331 @@ impl EventStore for PgStore {
         Ok(CrawlerSummaryResult::from_sources(by_source, top_paths))
     }
 
+    async fn query_geo_pages(
+        &self,
+        q: &trackdock_core::GeoPagesQuery,
+    ) -> TrackdockResult<trackdock_core::GeoPagesResult> {
+        q.range.validate()?;
+
+        let crawl_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, \
+                    COUNT(*)::BIGINT AS hits, \
+                    COALESCE(SUM(CASE WHEN bot_category = 'search_index' THEN 1 ELSE 0 END), 0)::BIGINT AS si_hits, \
+                    COALESCE(SUM(CASE WHEN bot_category = 'live_fetch' THEN 1 ELSE 0 END), 0)::BIGINT AS lf_hits, \
+                    COALESCE(SUM(CASE WHEN bot_category = 'training' THEN 1 ELSE 0 END), 0)::BIGINT AS tr_hits, \
+                    COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0)::BIGINT AS err_hits, \
+                    COALESCE(AVG(latency_ms)::DOUBLE PRECISION, 0.0) AS avg_lat \
+             FROM ai_crawler_hits \
+             WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+             GROUP BY p",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let bot_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(path, ''), '/') AS p, bot_name, COUNT(*)::BIGINT AS hits \
+             FROM ai_crawler_hits \
+             WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+             GROUP BY p, bot_name",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let sess_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, \
+                    COUNT(*)::BIGINT AS sessions, \
+                    COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
+                    COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
+                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur \
+             FROM sessions \
+             WHERE project_id = $1 AND ai_engine != '' AND started_at >= $2 AND started_at < $3 \
+             GROUP BY p",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let eng_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, ai_engine, COUNT(*)::BIGINT AS sessions \
+             FROM sessions \
+             WHERE project_id = $1 AND ai_engine != '' AND started_at >= $2 AND started_at < $3 \
+             GROUP BY p, ai_engine",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let rev_fut = sqlx::query(
+            "SELECT COALESCE(NULLIF(s.entry_path, ''), '/') AS p, \
+                    COALESCE(NULLIF(UPPER(BTRIM(e.currency)), ''), 'XXX') AS cur, \
+                    COUNT(*)::BIGINT AS ev_cnt, \
+                    COALESCE(SUM(e.revenue), 0.0)::DOUBLE PRECISION AS rev_sum \
+             FROM events e \
+             INNER JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id \
+             WHERE s.project_id = $1 AND s.ai_engine != '' \
+               AND s.started_at >= $2 AND s.started_at < $3 \
+               AND e.project_id = $1 AND e.session_id != '' \
+               AND e.created_at >= $2 AND e.created_at < $3 \
+               AND e.revenue IS NOT NULL AND e.revenue > 0 \
+             GROUP BY p, cur",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let (crawl_rows, bot_rows, sess_rows, eng_rows, rev_rows) =
+            tokio::try_join!(crawl_fut, bot_fut, sess_fut, eng_fut, rev_fut).map_err(map_sqlx)?;
+
+        let mut asm = trackdock_core::GeoPagesAssembler::new();
+        for r in crawl_rows {
+            asm.record_crawl(
+                &r.get::<String, _>("p"),
+                r.get::<i64, _>("hits").max(0) as u64,
+                r.get::<i64, _>("si_hits").max(0) as u64,
+                r.get::<i64, _>("lf_hits").max(0) as u64,
+                r.get::<i64, _>("tr_hits").max(0) as u64,
+                r.get::<i64, _>("err_hits").max(0) as u64,
+                r.get::<f64, _>("avg_lat"),
+            );
+        }
+        for r in bot_rows {
+            asm.record_top_bot(
+                &r.get::<String, _>("p"),
+                &r.get::<String, _>("bot_name"),
+                r.get::<i64, _>("hits").max(0) as u64,
+            );
+        }
+        for r in sess_rows {
+            asm.record_ai_sessions(
+                &r.get::<String, _>("p"),
+                r.get::<i64, _>("sessions").max(0) as u64,
+                r.get::<i64, _>("visitors").max(0) as u64,
+                r.get::<i64, _>("bounces").max(0) as u64,
+                r.get::<f64, _>("avg_dur"),
+            );
+        }
+        for r in eng_rows {
+            asm.record_top_engine(
+                &r.get::<String, _>("p"),
+                &r.get::<String, _>("ai_engine"),
+                r.get::<i64, _>("sessions").max(0) as u64,
+            );
+        }
+        for r in rev_rows {
+            asm.record_revenue(
+                &r.get::<String, _>("p"),
+                &r.get::<String, _>("cur"),
+                r.get::<f64, _>("rev_sum"),
+                r.get::<i64, _>("ev_cnt").max(0) as u64,
+            );
+        }
+        Ok(asm.finish(q.limit))
+    }
+
+    async fn query_geo_trends(
+        &self,
+        q: &trackdock_core::GeoTrendsQuery,
+    ) -> TrackdockResult<trackdock_core::GeoTrendsResult> {
+        q.range.validate()?;
+        let effective_bucket = q.range.effective_bucket(q.bucket);
+        let bucket_ms = effective_bucket.duration_ms();
+        let buckets = trackdock_core::TimeBuckets::new(&q.range, effective_bucket, q.range.end_ms)?;
+        let crawl_ts = buckets.local_expr("created_at");
+        let sess_ts = buckets.local_expr("started_at");
+
+        let crawl_sql = format!(
+            "SELECT (({crawl_ts} / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
+                    COALESCE(SUM(CASE WHEN bot_category = 'search_index' THEN 1 ELSE 0 END), 0)::BIGINT AS si_hits, \
+                    COALESCE(SUM(CASE WHEN bot_category = 'live_fetch' THEN 1 ELSE 0 END), 0)::BIGINT AS lf_hits, \
+                    COALESCE(SUM(CASE WHEN bot_category = 'training' THEN 1 ELSE 0 END), 0)::BIGINT AS tr_hits, \
+                    COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0)::BIGINT AS err_hits \
+             FROM ai_crawler_hits \
+             WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+             GROUP BY bucket_ms"
+        );
+        let sess_sql = format!(
+            "SELECT (({sess_ts} / {bucket_ms}) * {bucket_ms})::BIGINT AS bucket_ms, \
+                    COUNT(*)::BIGINT AS ai_sessions \
+             FROM sessions \
+             WHERE project_id = $1 AND ai_engine != '' AND started_at >= $2 AND started_at < $3 \
+             GROUP BY bucket_ms"
+        );
+
+        let crawl_fut = sqlx::query(&crawl_sql)
+            .bind(q.project_id)
+            .bind(q.range.start_ms)
+            .bind(q.range.end_ms)
+            .fetch_all(&self.pool);
+        let sess_fut = sqlx::query(&sess_sql)
+            .bind(q.project_id)
+            .bind(q.range.start_ms)
+            .bind(q.range.end_ms)
+            .fetch_all(&self.pool);
+        let (crawl_rows, sess_rows) = tokio::try_join!(crawl_fut, sess_fut).map_err(map_sqlx)?;
+
+        let mut si_map = HashMap::new();
+        let mut lf_map = HashMap::new();
+        let mut tr_map = HashMap::new();
+        let mut err_map = HashMap::new();
+        for r in crawl_rows {
+            let b: i64 = r.get("bucket_ms");
+            si_map.insert(b, r.get::<i64, _>("si_hits").max(0) as f64);
+            lf_map.insert(b, r.get::<i64, _>("lf_hits").max(0) as f64);
+            tr_map.insert(b, r.get::<i64, _>("tr_hits").max(0) as f64);
+            err_map.insert(b, r.get::<i64, _>("err_hits").max(0) as f64);
+        }
+        let mut ai_map = HashMap::new();
+        for r in sess_rows {
+            let b: i64 = r.get("bucket_ms");
+            ai_map.insert(b, r.get::<i64, _>("ai_sessions").max(0) as f64);
+        }
+
+        Ok(trackdock_core::GeoTrendsResult {
+            search_index_hits: buckets.points(&q.range, &si_map)?,
+            live_fetch_hits: buckets.points(&q.range, &lf_map)?,
+            training_hits: buckets.points(&q.range, &tr_map)?,
+            crawler_error_hits: buckets.points(&q.range, &err_map)?,
+            ai_sessions: buckets.points(&q.range, &ai_map)?,
+        })
+    }
+
+    async fn query_geo_path_detail(
+        &self,
+        q: &trackdock_core::GeoPathDetailQuery,
+    ) -> TrackdockResult<trackdock_core::GeoPathDetailResult> {
+        q.range.validate()?;
+        let target_path = trackdock_core::normalize_geo_path(&q.path);
+
+        let bot_fut = sqlx::query(
+            "SELECT bot_name, bot_category, verification, network, COUNT(*)::BIGINT AS hits, \
+                    COALESCE(SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END), 0)::BIGINT AS err_hits \
+             FROM ai_crawler_hits \
+             WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+               AND COALESCE(NULLIF(path, ''), '/') = $4 \
+             GROUP BY bot_name, bot_category, verification, network \
+             ORDER BY hits DESC, bot_name ASC",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .bind(&target_path)
+        .fetch_all(&self.pool);
+
+        let code_fut = sqlx::query(
+            "SELECT status_code, COUNT(*)::BIGINT AS hits \
+             FROM ai_crawler_hits \
+             WHERE project_id = $1 AND created_at >= $2 AND created_at < $3 \
+               AND COALESCE(NULLIF(path, ''), '/') = $4 \
+             GROUP BY status_code ORDER BY hits DESC, status_code ASC",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .bind(&target_path)
+        .fetch_all(&self.pool);
+
+        let eng_fut = sqlx::query(
+            "SELECT ai_engine, COUNT(*)::BIGINT AS sessions, \
+                    COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
+                    COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
+                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur \
+             FROM sessions \
+             WHERE project_id = $1 AND ai_engine != '' AND started_at >= $2 AND started_at < $3 \
+               AND COALESCE(NULLIF(entry_path, ''), '/') = $4 \
+             GROUP BY ai_engine ORDER BY sessions DESC, ai_engine ASC",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .bind(&target_path)
+        .fetch_all(&self.pool);
+
+        let ev_fut = sqlx::query(
+            "SELECT e.name AS event_name, COUNT(*)::BIGINT AS cnt, \
+                    COUNT(DISTINCT COALESCE(NULLIF(e.profile_id, ''), e.device_id))::BIGINT AS uniq_users \
+             FROM events e \
+             INNER JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id \
+             WHERE s.project_id = $1 AND s.ai_engine != '' \
+               AND s.started_at >= $2 AND s.started_at < $3 \
+               AND COALESCE(NULLIF(s.entry_path, ''), '/') = $4 \
+               AND e.project_id = $1 AND e.session_id != '' \
+               AND e.created_at >= $2 AND e.created_at < $3 \
+               AND e.name != 'screen_view' \
+             GROUP BY e.name ORDER BY cnt DESC, e.name ASC LIMIT 20",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .bind(&target_path)
+        .fetch_all(&self.pool);
+
+        let (bot_rows, code_rows, eng_rows, ev_rows) =
+            tokio::try_join!(bot_fut, code_fut, eng_fut, ev_fut).map_err(map_sqlx)?;
+
+        let bots = bot_rows
+            .into_iter()
+            .map(|r| CrawlerSourceStat {
+                bot_name: r.get("bot_name"),
+                bot_category: r.get("bot_category"),
+                verification: r.get::<&str, _>("verification").into(),
+                network: r.get("network"),
+                hits: r.get::<i64, _>("hits").max(0) as u64,
+                error_hits: r.get::<i64, _>("err_hits").max(0) as u64,
+            })
+            .collect();
+
+        let status_codes = code_rows
+            .into_iter()
+            .map(|r| trackdock_core::GeoStatusCodeStat {
+                status_code: r.get::<i32, _>("status_code").clamp(0, u16::MAX as i32) as u16,
+                hits: r.get::<i64, _>("hits").max(0) as u64,
+            })
+            .collect();
+
+        let engines = eng_rows
+            .into_iter()
+            .map(|r| {
+                let sessions = r.get::<i64, _>("sessions").max(0) as u64;
+                let bounces = r.get::<i64, _>("bounces").max(0) as u64;
+                trackdock_core::GeoEngineStat {
+                    ai_engine: r.get("ai_engine"),
+                    sessions,
+                    visitors: r.get::<i64, _>("visitors").max(0) as u64,
+                    bounce_rate: if sessions > 0 {
+                        (bounces as f64 / sessions as f64) * 100.0
+                    } else {
+                        0.0
+                    },
+                    avg_duration_ms: r.get::<f64, _>("avg_dur").max(0.0),
+                }
+            })
+            .collect();
+
+        let events = ev_rows
+            .into_iter()
+            .map(|r| trackdock_core::GeoPathEventStat {
+                event_name: r.get("event_name"),
+                count: r.get::<i64, _>("cnt").max(0) as u64,
+                unique_users: r.get::<i64, _>("uniq_users").max(0) as u64,
+            })
+            .collect();
+
+        Ok(trackdock_core::GeoPathDetailResult {
+            path: target_path,
+            bots,
+            status_codes,
+            engines,
+            events,
+        })
+    }
+
     async fn list_replay_sessions(
         &self,
         project_id: Uuid,

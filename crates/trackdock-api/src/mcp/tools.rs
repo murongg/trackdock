@@ -1057,6 +1057,52 @@ pub(crate) async fn execute_tool(
             let res = events.query_crawler_summary(project.id, &range).await?;
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
+        "query_geo_pages" => {
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 168)?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200) as u32;
+            let res = events
+                .query_geo_pages(&trackdock_core::GeoPagesQuery {
+                    project_id: project.id,
+                    range,
+                    limit,
+                })
+                .await?;
+            Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+        }
+        "query_geo_trends" => {
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 168)?;
+            let bucket = parse_time_bucket(args.get("bucket").and_then(Value::as_str), TimeBucket::Day);
+            let res = events
+                .query_geo_trends(&trackdock_core::GeoTrendsQuery {
+                    project_id: project.id,
+                    range,
+                    bucket,
+                })
+                .await?;
+            Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+        }
+        "query_geo_path_detail" => {
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 168)?;
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| TrackdockError::InvalidInput("missing required field: path".into()))?;
+            let res = events
+                .query_geo_path_detail(&trackdock_core::GeoPathDetailQuery {
+                    project_id: project.id,
+                    range,
+                    path: path.to_string(),
+                })
+                .await?;
+            Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+        }
         "query_ai_observability" => {
             let project = resolve_target_project(meta, ctx, &args).await?;
             let range = range_from_args(&args, 168)?;

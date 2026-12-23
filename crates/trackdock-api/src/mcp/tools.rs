@@ -1103,6 +1103,23 @@ pub(crate) async fn execute_tool(
                 .await?;
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
+        "query_search_engines" => {
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 168)?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(25)
+                .clamp(1, 100) as u32;
+            let res = events
+                .query_search_engines(&trackdock_core::SearchEnginesQuery {
+                    project_id: project.id,
+                    range,
+                    limit,
+                })
+                .await?;
+            Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+        }
         "query_ai_observability" => {
             let project = resolve_target_project(meta, ctx, &args).await?;
             let range = range_from_args(&args, 168)?;
@@ -1381,10 +1398,20 @@ pub(crate) async fn execute_tool(
             let kind = args
                 .get("kind")
                 .and_then(Value::as_str)
-                .filter(|k| matches!(*k, "event_realtime" | "metric_threshold" | "funnel_drop" | "digest"))
+                .filter(|k| {
+                    matches!(
+                        *k,
+                        "event_realtime"
+                            | "metric_threshold"
+                            | "funnel_drop"
+                            | "digest"
+                            | "geo_crawler_error_spike"
+                            | "geo_referral_drop"
+                    )
+                })
                 .ok_or_else(|| {
                     TrackdockError::InvalidInput(
-                        "kind must be one of event_realtime, metric_threshold, funnel_drop, digest".into(),
+                        "kind must be one of event_realtime, metric_threshold, funnel_drop, digest, geo_crawler_error_spike, geo_referral_drop".into(),
                     )
                 })?;
             let condition_spec = args
@@ -1418,6 +1445,15 @@ pub(crate) async fn execute_tool(
                 )
                 .await?;
             Ok(json!({ "alert": rec }))
+        }
+        "run_geo_site_audit" => {
+            require_write(ctx, name)?;
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 720)?;
+            let origin = args.get("origin").and_then(Value::as_str);
+            let res = crate::geo_audit::run_site_geo_audit(meta, events, project.id, &range, origin)
+                .await?;
+            Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
         "update_alert" => {
             require_write(ctx, name)?;

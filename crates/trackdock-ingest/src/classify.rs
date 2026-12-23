@@ -78,12 +78,17 @@ pub fn classify_traffic(referrer: &str, utm_source: &str) -> (&'static str, &'st
         ("perplexity", &["perplexity.ai"]),
         ("claude", &["claude.ai"]),
         ("gemini", &["gemini.google.com", "bard.google.com"]),
+        ("notebooklm", &["notebooklm.google.com"]),
         ("copilot", &["copilot.microsoft.com", "edgeservices.bing.com"]),
         ("grok", &["grok.com", "x.ai"]),
         ("deepseek", &["deepseek.com"]),
         ("kimi", &["kimi.moonshot.cn", "kimi.ai"]),
+        ("qwen", &["chat.qwen.ai", "qwen.ai"]),
+        ("zhipu", &["chatglm.cn", "chat.z.ai"]),
         ("doubao", &["doubao.com"]),
         ("yuanbao", &["yuanbao.tencent.com"]),
+        ("poe", &["poe.com"]),
+        ("phind", &["phind.com"]),
         ("meta_ai", &["meta.ai"]),
     ];
 
@@ -96,10 +101,7 @@ pub fn classify_traffic(referrer: &str, utm_source: &str) -> (&'static str, &'st
         }
     }
 
-    if ["google.", "bing.", "duckduckgo.", "baidu.", "yahoo.", "yandex."]
-        .iter()
-        .any(|s| ref_lc.contains(s))
-    {
+    if trackdock_core::classify_search_engine(referrer).is_some() {
         return ("organic_search", "");
     }
 

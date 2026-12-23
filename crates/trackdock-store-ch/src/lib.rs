@@ -2666,6 +2666,98 @@ impl EventStore for ClickHouseStore {
         })
     }
 
+    async fn query_search_engines(
+        &self,
+        q: &trackdock_core::SearchEnginesQuery,
+    ) -> TrackdockResult<trackdock_core::SearchEnginesResult> {
+        q.range.validate()?;
+        let pid = escape_ch_str(&q.project_id.to_string());
+        let events_src = self.events_from();
+        let start = q.range.start_ms;
+        let end = q.range.end_ms;
+
+        #[derive(Deserialize)]
+        struct SessRow {
+            ai_engine: String,
+            referrer: String,
+            channel: String,
+            sessions: Value,
+            visitors: Value,
+            bounces: Value,
+            dur_sum: Value,
+            dur_cnt: Value,
+        }
+        #[derive(Deserialize)]
+        struct RevRow {
+            ai_engine: String,
+            referrer: String,
+            channel: String,
+            cur: String,
+            ev_cnt: Value,
+            rev_sum: Value,
+        }
+
+        let sess_sql = format!(
+            "SELECT ai_engine, referrer, channel, \
+                    toUInt64(count()) AS sessions, \
+                    toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
+                    toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
+                    toFloat64(sumIf(duration_ms, duration_ms > 0)) AS dur_sum, \
+                    toUInt64(countIf(duration_ms > 0)) AS dur_cnt \
+             FROM sessions FINAL \
+             WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
+               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+             GROUP BY ai_engine, referrer, channel"
+        );
+        let rev_sql = format!(
+            "SELECT s.ai_engine AS ai_engine, s.referrer AS referrer, s.channel AS channel, \
+                    if(trimBoth(ifNull(e.currency, '')) = '', 'XXX', upper(trimBoth(ifNull(e.currency, '')))) AS cur, \
+                    toUInt64(count()) AS ev_cnt, \
+                    toFloat64(sum(ifNull(e.revenue, 0.0))) AS rev_sum \
+             FROM {events_src} AS e \
+             INNER JOIN ( \
+                 SELECT session_id, ai_engine, referrer, channel \
+                 FROM sessions FINAL \
+                 WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
+                   AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+             ) AS s ON e.session_id = s.session_id \
+             WHERE e.project_id = toUUID({pid}) AND e.session_id != '' \
+               AND e.created_at >= {start} AND e.created_at < {end} \
+               AND e.revenue IS NOT NULL AND e.revenue > 0 \
+             GROUP BY ai_engine, referrer, channel, cur"
+        );
+
+        let (sess_rows, rev_rows) = tokio::try_join!(
+            self.query_json::<SessRow>(&sess_sql),
+            self.query_json::<RevRow>(&rev_sql),
+        )?;
+
+        let mut asm = trackdock_core::SearchEnginesAssembler::new();
+        for r in sess_rows {
+            asm.record_sessions(
+                &r.ai_engine,
+                &r.referrer,
+                &r.channel,
+                val_u64(&r.sessions),
+                val_u64(&r.visitors),
+                val_u64(&r.bounces),
+                val_f64(&r.dur_sum),
+                val_u64(&r.dur_cnt),
+            );
+        }
+        for r in rev_rows {
+            asm.record_revenue(
+                &r.ai_engine,
+                &r.referrer,
+                &r.channel,
+                &r.cur,
+                val_f64(&r.rev_sum),
+                val_u64(&r.ev_cnt),
+            );
+        }
+        Ok(asm.finish(q.limit))
+    }
+
     async fn list_replay_sessions(
         &self,
         project_id: Uuid,

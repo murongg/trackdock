@@ -287,6 +287,82 @@ export interface GeoPathDetailDto {
   events: GeoPathEventStatDto[];
 }
 
+export interface SearchEngineStatDto {
+  engine: string;
+  category: 'organic_search' | 'ai_search';
+  sessions: number;
+  visitors: number;
+  bounce_rate: number;
+  avg_duration_ms: number;
+  revenue_events: number;
+  revenue: number;
+  revenue_by_currency: Record<string, number>;
+}
+
+export interface SearchEnginesResultDto {
+  total_organic_sessions: number;
+  total_ai_sessions: number;
+  engines: SearchEngineStatDto[];
+}
+
+export interface RobotsBotPolicyDto {
+  bot_name: string;
+  bot_category: string;
+  verdict: 'allowed' | 'disallowed' | 'unspecified';
+  matched_agent: string | null;
+  observed_hits: number;
+  observed_error_hits: number;
+  waf_conflict: boolean;
+}
+
+export interface RobotsAuditDto {
+  url: string;
+  found: boolean;
+  status_code: number | null;
+  sitemaps: string[];
+  bot_policies: RobotsBotPolicyDto[];
+  waf_conflict_count: number;
+}
+
+export interface LlmsTxtAuditDto {
+  url: string;
+  found: boolean;
+  status_code: number | null;
+  bytes: number;
+  has_h1: boolean;
+  link_count: number;
+  full_found: boolean;
+  full_status_code: number | null;
+  observed_crawler_hits: number;
+}
+
+export interface SitemapAuditDto {
+  url: string;
+  found: boolean;
+  status_code: number | null;
+  total_urls: number;
+  crawled_urls: number;
+  search_indexed_urls: number;
+  coverage_pct: number;
+  uncrawled_sample: string[];
+}
+
+export interface GeoAuditFindingDto {
+  code: string;
+  severity: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface GeoAuditResultDto {
+  origin: string;
+  checked_at_ms: number;
+  score: number;
+  robots: RobotsAuditDto;
+  llms: LlmsTxtAuditDto;
+  sitemap: SitemapAuditDto;
+  findings: GeoAuditFindingDto[];
+}
+
 export interface AiModelStatDto {
   model: string;
   provider: string;
@@ -967,6 +1043,19 @@ export const trackdockApi = {
       method: 'POST',
       body: JSON.stringify({ range, path }),
       signal,
+    }),
+
+  searchEngines: (cid: string, range: DateRangeDto, limit = 25, signal?: AbortSignal) =>
+    apiFetch<SearchEnginesResultDto>('/v1/geo/search-engines', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, limit }),
+      signal,
+    }),
+
+  runGeoAudit: (cid: string, range: DateRangeDto, origin?: string) =>
+    apiFetch<GeoAuditResultDto>('/v1/geo/audit', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, origin: origin?.trim() || undefined }),
     }),
 
   ingestCrawlerHit: (cid: string, hit: { path: string; status_code: number; user_agent: string }) =>

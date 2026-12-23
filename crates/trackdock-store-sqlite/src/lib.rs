@@ -2104,6 +2104,80 @@ impl EventStore for SqliteStore {
         })
     }
 
+    async fn query_search_engines(
+        &self,
+        q: &trackdock_core::SearchEnginesQuery,
+    ) -> TrackdockResult<trackdock_core::SearchEnginesResult> {
+        q.range.validate()?;
+        let pid = q.project_id.to_string();
+        let mut asm = trackdock_core::SearchEnginesAssembler::new();
+
+        let sess_rows = sqlx::query(
+            "SELECT ai_engine, referrer, channel, \
+                    COUNT(*) AS sessions, \
+                    COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id)) AS visitors, \
+                    SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END) AS bounces, \
+                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN CAST(duration_ms AS REAL) ELSE 0.0 END), 0.0) AS dur_sum, \
+                    SUM(CASE WHEN duration_ms > 0 THEN 1 ELSE 0 END) AS dur_cnt \
+             FROM sessions \
+             WHERE project_id = ?1 AND started_at >= ?2 AND started_at < ?3 \
+               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+             GROUP BY ai_engine, referrer, channel",
+        )
+        .bind(&pid)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.read_pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        for r in sess_rows {
+            asm.record_sessions(
+                &r.get::<String, _>("ai_engine"),
+                &r.get::<String, _>("referrer"),
+                &r.get::<String, _>("channel"),
+                r.get::<i64, _>("sessions").max(0) as u64,
+                r.get::<i64, _>("visitors").max(0) as u64,
+                r.get::<Option<i64>, _>("bounces").unwrap_or(0).max(0) as u64,
+                r.get::<f64, _>("dur_sum"),
+                r.get::<Option<i64>, _>("dur_cnt").unwrap_or(0).max(0) as u64,
+            );
+        }
+
+        let rev_rows = sqlx::query(
+            "SELECT s.ai_engine, s.referrer, s.channel, \
+                    COALESCE(NULLIF(UPPER(TRIM(e.currency)), ''), 'XXX') AS cur, \
+                    COUNT(*) AS ev_cnt, \
+                    COALESCE(SUM(e.revenue), 0.0) AS rev_sum \
+             FROM events e \
+             INNER JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id \
+             WHERE s.project_id = ?1 AND s.started_at >= ?2 AND s.started_at < ?3 \
+               AND (s.ai_engine != '' OR s.channel = 'organic_search' OR s.referrer != '') \
+               AND e.session_id != '' AND e.created_at >= ?2 AND e.created_at < ?3 \
+               AND e.revenue IS NOT NULL AND e.revenue > 0 \
+             GROUP BY s.ai_engine, s.referrer, s.channel, cur",
+        )
+        .bind(&pid)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.read_pool)
+        .await
+        .map_err(map_sqlx)?;
+
+        for r in rev_rows {
+            asm.record_revenue(
+                &r.get::<String, _>("ai_engine"),
+                &r.get::<String, _>("referrer"),
+                &r.get::<String, _>("channel"),
+                &r.get::<String, _>("cur"),
+                r.get::<f64, _>("rev_sum"),
+                r.get::<i64, _>("ev_cnt").max(0) as u64,
+            );
+        }
+
+        Ok(asm.finish(q.limit))
+    }
+
     async fn delete_profile_data(
         &self,
         project_id: Uuid,

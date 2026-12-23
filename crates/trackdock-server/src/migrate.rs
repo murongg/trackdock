@@ -182,6 +182,13 @@ impl EventStore for DualEventStore {
         self.reader().query_geo_path_detail(q).await
     }
 
+    async fn query_search_engines(
+        &self,
+        q: &trackdock_core::SearchEnginesQuery,
+    ) -> TrackdockResult<trackdock_core::SearchEnginesResult> {
+        self.reader().query_search_engines(q).await
+    }
+
     async fn query_crawler_hits(
         &self,
         project_id: Uuid,

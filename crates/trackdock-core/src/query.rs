@@ -718,6 +718,234 @@ pub struct GeoPathDetailResult {
     pub events: Vec<GeoPathEventStat>,
 }
 
+/// Maps an organic search engine referrer URL or host into its canonical engine key
+/// (`google`, `bing`, `duckduckgo`, `baidu`, `yahoo`, `yandex`, `brave`, `ecosia`,
+/// `kagi`, `naver`, `sogou`, `360`, `qwant`, `startpage`, `seznam`).
+pub fn classify_search_engine(referrer: &str) -> Option<&'static str> {
+    let lc = referrer.trim().to_ascii_lowercase();
+    if lc.is_empty() {
+        return None;
+    }
+    // Extract host portion so query params like `?q=google.com` never misclassify.
+    let without_scheme = lc
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .or_else(|| lc.strip_prefix("//"))
+        .unwrap_or(&lc);
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("").trim_end_matches('.');
+    if host.is_empty() {
+        return None;
+    }
+    let rules: &[(&str, &[&str])] = &[
+        ("google", &["google."]),
+        ("bing", &["bing.com", "bing."]),
+        ("duckduckgo", &["duckduckgo.com"]),
+        ("baidu", &["baidu.com"]),
+        ("yahoo", &["search.yahoo.", "yahoo.com", "yahoo.co."]),
+        ("yandex", &["yandex."]),
+        ("brave", &["search.brave.com"]),
+        ("ecosia", &["ecosia.org"]),
+        ("kagi", &["kagi.com"]),
+        ("naver", &["search.naver.com", "naver.com"]),
+        ("sogou", &["sogou.com"]),
+        ("360", &["so.com"]),
+        ("qwant", &["qwant.com"]),
+        ("startpage", &["startpage.com"]),
+        ("seznam", &["seznam.cz"]),
+    ];
+    for (engine, needles) in rules {
+        if needles.iter().any(|n| host.contains(n)) {
+            return Some(engine);
+        }
+    }
+    None
+}
+
+fn default_search_engines_limit() -> u32 {
+    25
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchEnginesQuery {
+    #[serde(default)]
+    pub project_id: Uuid,
+    pub range: DateRange,
+    #[serde(default = "default_search_engines_limit")]
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchEngineStat {
+    pub engine: String,
+    /// `"organic_search"` or `"ai_search"`.
+    pub category: String,
+    pub sessions: u64,
+    pub visitors: u64,
+    pub bounce_rate: f64,
+    pub avg_duration_ms: f64,
+    pub revenue_events: u64,
+    /// Compatibility scalar for a single currency only (0.0 when mixed currencies exist).
+    pub revenue: f64,
+    pub revenue_by_currency: std::collections::BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SearchEnginesResult {
+    pub total_organic_sessions: u64,
+    pub total_ai_sessions: u64,
+    pub engines: Vec<SearchEngineStat>,
+}
+
+/// Shared cross-engine assembler for [`SearchEnginesResult`] that folds `(ai_engine, referrer)`
+/// rows into canonical organic + AI search engine buckets with identical bounce, duration,
+/// multi-currency revenue scalar, and deterministic sorting across SQLite, PG, and ClickHouse.
+pub struct SearchEnginesAssembler {
+    rows: std::collections::HashMap<(String, String), SearchEngineAccum>,
+}
+
+#[derive(Default)]
+struct SearchEngineAccum {
+    sessions: u64,
+    visitors: u64,
+    bounces: u64,
+    dur_sum_ms: f64,
+    dur_count: u64,
+    revenue_events: u64,
+    revenue_by_currency: std::collections::BTreeMap<String, f64>,
+}
+
+impl Default for SearchEnginesAssembler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SearchEnginesAssembler {
+    pub fn new() -> Self {
+        Self {
+            rows: std::collections::HashMap::new(),
+        }
+    }
+
+    fn resolve_key(ai_engine: &str, referrer: &str, channel: &str) -> Option<(String, String)> {
+        let ai = ai_engine.trim().to_ascii_lowercase();
+        if !ai.is_empty() {
+            return Some(("ai_search".to_string(), ai));
+        }
+        if let Some(eng) = classify_search_engine(referrer) {
+            return Some(("organic_search".to_string(), eng.to_string()));
+        }
+        if channel == "organic_search" {
+            return Some(("organic_search".to_string(), "other".to_string()));
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_sessions(
+        &mut self,
+        ai_engine: &str,
+        referrer: &str,
+        channel: &str,
+        sessions: u64,
+        visitors: u64,
+        bounces: u64,
+        dur_sum_ms: f64,
+        dur_count: u64,
+    ) {
+        let Some(key) = Self::resolve_key(ai_engine, referrer, channel) else {
+            return;
+        };
+        let acc = self.rows.entry(key).or_default();
+        acc.sessions = acc.sessions.saturating_add(sessions);
+        acc.visitors = acc.visitors.saturating_add(visitors);
+        acc.bounces = acc.bounces.saturating_add(bounces);
+        acc.dur_sum_ms += dur_sum_ms.max(0.0);
+        acc.dur_count = acc.dur_count.saturating_add(dur_count);
+    }
+
+    pub fn record_revenue(
+        &mut self,
+        ai_engine: &str,
+        referrer: &str,
+        channel: &str,
+        currency: &str,
+        amount: f64,
+        events: u64,
+    ) {
+        if events == 0 && amount <= 0.0 {
+            return;
+        }
+        let Some(key) = Self::resolve_key(ai_engine, referrer, channel) else {
+            return;
+        };
+        let acc = self.rows.entry(key).or_default();
+        acc.revenue_events = acc.revenue_events.saturating_add(events);
+        let code = currency.trim().to_ascii_uppercase();
+        let code = if code.is_empty() {
+            "XXX".to_string()
+        } else {
+            code
+        };
+        *acc.revenue_by_currency.entry(code).or_insert(0.0) += amount;
+    }
+
+    pub fn finish(self, limit: u32) -> SearchEnginesResult {
+        let mut total_organic_sessions = 0u64;
+        let mut total_ai_sessions = 0u64;
+        let mut engines: Vec<SearchEngineStat> = self
+            .rows
+            .into_iter()
+            .map(|((category, engine), acc)| {
+                if category == "ai_search" {
+                    total_ai_sessions = total_ai_sessions.saturating_add(acc.sessions);
+                } else {
+                    total_organic_sessions = total_organic_sessions.saturating_add(acc.sessions);
+                }
+                let bounce_rate = if acc.sessions > 0 {
+                    (acc.bounces as f64 / acc.sessions as f64) * 100.0
+                } else {
+                    0.0
+                };
+                let avg_duration_ms = if acc.dur_count > 0 {
+                    acc.dur_sum_ms / acc.dur_count as f64
+                } else {
+                    0.0
+                };
+                let revenue = if acc.revenue_by_currency.len() == 1 {
+                    acc.revenue_by_currency.values().next().copied().unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                SearchEngineStat {
+                    engine,
+                    category,
+                    sessions: acc.sessions,
+                    visitors: acc.visitors,
+                    bounce_rate,
+                    avg_duration_ms,
+                    revenue_events: acc.revenue_events,
+                    revenue,
+                    revenue_by_currency: acc.revenue_by_currency,
+                }
+            })
+            .collect();
+        engines.sort_by(|a, b| {
+            b.sessions
+                .cmp(&a.sessions)
+                .then_with(|| a.category.cmp(&b.category))
+                .then_with(|| a.engine.cmp(&b.engine))
+        });
+        engines.truncate(limit.clamp(1, 100) as usize);
+        SearchEnginesResult {
+            total_organic_sessions,
+            total_ai_sessions,
+            engines,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventListQuery {
     #[serde(default)]
@@ -958,5 +1186,16 @@ mod tests {
         assert_eq!(out.pages[1].path, "/pricing");
         assert_eq!(out.pages[1].status, GeoPageStatus::Blocked);
         assert!((out.pages[1].ai_revenue - 99.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn classifies_organic_search_engines_from_host_only() {
+        assert_eq!(classify_search_engine("https://www.google.co.jp/search?q=rust"), Some("google"));
+        assert_eq!(classify_search_engine("https://www.bing.com/"), Some("bing"));
+        assert_eq!(classify_search_engine("https://search.brave.com/search?q=geo"), Some("brave"));
+        assert_eq!(classify_search_engine("https://www.baidu.com/link"), Some("baidu"));
+        assert_eq!(classify_search_engine("https://kagi.com/search"), Some("kagi"));
+        // Query string mentioning google.com on another host must not misclassify.
+        assert_eq!(classify_search_engine("https://news.example.test/?ref=google.com"), None);
     }
 }

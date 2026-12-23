@@ -4,8 +4,8 @@ use trackdock_core::{
     EventStore, FieldRef, FilterOp, FilterRule, FunnelOrder, FunnelQuery, FunnelStep,
     GeoPageStatus, GeoPagesQuery, GeoPathDetailQuery, GeoTrendsQuery, MetricAgg, MetricsQuery,
     ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ReplaySegment, RetentionQuery,
-    SeriesSpec, SessionBreakdownQuery, SessionDelta, SessionDimension, StandardColumn, TimeBucket,
-    TrendQuery,
+    SearchEnginesQuery, SeriesSpec, SessionBreakdownQuery, SessionDelta, SessionDimension,
+    StandardColumn, TimeBucket, TrendQuery,
 };
 use uuid::Uuid;
 
@@ -1465,7 +1465,11 @@ async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
         pageview_count: pvs,
         entry_path: entry.into(),
         exit_path: "/checkout".into(),
-        referrer: String::new(),
+        referrer: if channel == "organic_search" {
+            "https://www.google.com/search?q=analytics".into()
+        } else {
+            String::new()
+        },
         channel: channel.into(),
         ai_engine: engine.into(),
         utm_source: String::new(),
@@ -1582,7 +1586,7 @@ async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
     let detail = store
         .query_geo_path_detail(&GeoPathDetailQuery {
             project_id,
-            range,
+            range: range.clone(),
             path: "/docs/quickstart".into(),
         })
         .await
@@ -1599,4 +1603,34 @@ async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
     assert!(detail.events.iter().any(|e| e.event_name == "signup" && e.count == 1));
     assert!(detail.events.iter().any(|e| e.event_name == "$revenue" && e.count == 1));
     assert!(!detail.events.iter().any(|e| e.event_name == "screen_view"));
+
+    // 4. Search Engine Breakdown (Organic Search + AI Search)
+    let search_engines = store
+        .query_search_engines(&SearchEnginesQuery {
+            project_id,
+            range,
+            limit: 20,
+        })
+        .await
+        .expect("query_search_engines");
+
+    assert_eq!(search_engines.total_organic_sessions, 1);
+    assert_eq!(search_engines.total_ai_sessions, 3);
+    let google = search_engines
+        .engines
+        .iter()
+        .find(|e| e.category == "organic_search" && e.engine == "google")
+        .expect("google organic engine");
+    assert_eq!(google.sessions, 1);
+    assert_eq!(google.revenue_events, 1);
+    assert!((google.revenue - 199.0).abs() < 1e-6);
+
+    let chatgpt = search_engines
+        .engines
+        .iter()
+        .find(|e| e.category == "ai_search" && e.engine == "chatgpt")
+        .expect("chatgpt ai engine");
+    assert_eq!(chatgpt.sessions, 2);
+    assert_eq!(chatgpt.revenue_events, 1);
+    assert!((chatgpt.revenue - 79.0).abs() < 1e-6);
 }

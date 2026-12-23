@@ -6,9 +6,12 @@ import {
   ChevronRight,
   Cpu,
   ExternalLink,
+  FileSearch,
+  Globe,
   Layers,
   Radar,
   Search,
+  ShieldAlert,
   Sparkles,
   Zap,
 } from 'lucide-react';
@@ -51,8 +54,10 @@ import {
   trackdockApi,
   type AiModelStatDto,
   type CrawlerSourceStatDto,
+  type GeoAuditResultDto,
   type GeoPageRowDto,
   type GeoPageStatusKey,
+  type SearchEngineStatDto,
   type TimeBucketKey,
   type TimeRangeKey,
 } from '@/lib/api';
@@ -61,6 +66,7 @@ import { getAllowedBuckets, getDefaultBucket } from '@/lib/date-range';
 import { bucketLabels, useProjectTimezone } from '@/lib/timezone';
 
 type StatusFilter = 'all' | GeoPageStatusKey;
+type SearchEngineCategoryFilter = 'all' | 'organic_search' | 'ai_search';
 
 function formatDurationShort(ms: number): string {
   const totalSec = Math.max(0, Math.round(ms / 1000));
@@ -101,12 +107,34 @@ function totalRevenueSortKey(row: GeoPageRowDto): number {
   return Object.values(row.ai_revenue_by_currency).reduce((acc, v) => acc + v, 0);
 }
 
+function searchEngineRevenueSortKey(row: SearchEngineStatDto): number {
+  return Object.values(row.revenue_by_currency).reduce((acc, v) => acc + v, 0);
+}
+
+function findingTone(severity: 'pass' | 'warn' | 'fail'): AnimatedBadgeStatus {
+  if (severity === 'pass') return 'success';
+  if (severity === 'fail') return 'danger';
+  return 'warning';
+}
+
+function robotsVerdictTone(
+  verdict: 'allowed' | 'disallowed' | 'unspecified',
+): AnimatedBadgeStatus {
+  if (verdict === 'allowed') return 'success';
+  if (verdict === 'disallowed') return 'danger';
+  return 'neutral';
+}
+
 export function GeoPage({
   clientId,
+  projectDomain = '',
+  canWrite = true,
   range = '30d',
   refreshTick,
 }: {
   clientId: string;
+  projectDomain?: string;
+  canWrite?: boolean;
   range?: TimeRangeKey;
   refreshTick: number;
 }) {
@@ -119,9 +147,18 @@ export function GeoPage({
   );
   const [pathSearch, setPathSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [engineCategory, setEngineCategory] = useState<SearchEngineCategoryFilter>('all');
   const [selectedRow, setSelectedRow] = useState<GeoPageRowDto | null>(null);
+  const [auditOrigin, setAuditOrigin] = useState(projectDomain);
+  const [auditResult, setAuditResult] = useState<GeoAuditResultDto | null>(null);
+  const [auditing, setAuditing] = useState(false);
   const [simulating, setSimulating] = useState(false);
   const [sendingLlm, setSendingLlm] = useState(false);
+
+  useEffect(() => {
+    setAuditOrigin(projectDomain);
+    setAuditResult(null);
+  }, [clientId, projectDomain]);
 
   // Keep granularity within the allowed options whenever range or timezone changes.
   useEffect(() => {
@@ -177,6 +214,12 @@ export function GeoPage({
     queryFn: ({ signal }) => trackdockApi.geoTrends(clientId, dateRange, bucket, signal),
   });
 
+  const searchEnginesQuery = useQuery({
+    queryKey: ['geo-search-engines', clientId, timezone, range, refreshTick] as const,
+    enabled: Boolean(clientId),
+    queryFn: ({ signal }) => trackdockApi.searchEngines(clientId, dateRange, 30, signal),
+  });
+
   const detailQuery = useQuery({
     queryKey: [
       'geo-path-detail',
@@ -215,7 +258,22 @@ export function GeoPage({
     void queryClient.invalidateQueries({ queryKey: ['geo-pages', clientId] });
     void queryClient.invalidateQueries({ queryKey: ['geo-trends', clientId] });
     void queryClient.invalidateQueries({ queryKey: ['geo-path-detail', clientId] });
+    void queryClient.invalidateQueries({ queryKey: ['geo-search-engines', clientId] });
   }, [queryClient, clientId]);
+
+  const handleRunAudit = async () => {
+    if (!clientId || !canWrite) return;
+    setAuditing(true);
+    try {
+      const res = await trackdockApi.runGeoAudit(clientId, dateRange, auditOrigin);
+      setAuditResult(res);
+      toast.success(t('geo.audit.completed', { score: res.score }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('geo.audit.failed'));
+    } finally {
+      setAuditing(false);
+    }
+  };
 
   const simulateCrawler = async () => {
     if (!clientId) return;
@@ -254,6 +312,13 @@ export function GeoPage({
   const aiObs = llmQuery.data ?? null;
   const matrixPages = pagesQuery.data?.pages ?? [];
   const trends = trendsQuery.data ?? null;
+  const searchEnginesData = searchEnginesQuery.data ?? null;
+
+  const filteredSearchEngines = useMemo(() => {
+    const list = searchEnginesData?.engines ?? [];
+    if (engineCategory === 'all') return list;
+    return list.filter((e) => e.category === engineCategory);
+  }, [searchEnginesData, engineCategory]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<StatusFilter, number> = {
@@ -506,6 +571,83 @@ export function GeoPage({
           <ChevronRight className="size-3.5 text-muted-foreground" />
         </Button>
       ),
+    },
+  ];
+
+  const searchEngineCols: TableColumn<SearchEngineStatDto>[] = [
+    {
+      key: 'engine',
+      header: t('geo.searchEngines.engine'),
+      sortable: true,
+      cell: (r) => <span className="font-mono text-xs font-semibold capitalize">{r.engine}</span>,
+    },
+    {
+      key: 'category',
+      header: t('geo.searchEngines.channel'),
+      width: '140px',
+      sortable: true,
+      cell: (r) => (
+        <AnimatedBadge
+          status={r.category === 'ai_search' ? 'info' : 'success'}
+          size="sm"
+          showIcon={false}
+        >
+          {r.category === 'ai_search'
+            ? t('geo.searchEngines.aiSearch')
+            : t('geo.searchEngines.organicSearch')}
+        </AnimatedBadge>
+      ),
+    },
+    {
+      key: 'sessions',
+      header: t('geo.matrix.aiSessions').replace('AI ', ''),
+      width: '120px',
+      align: 'right',
+      sortable: true,
+      cell: (r) => (
+        <div className="font-mono text-xs tabular-nums">
+          <div className="font-semibold">{r.sessions.toLocaleString()}</div>
+          <div className="text-[10px] text-muted-foreground">
+            {r.visitors.toLocaleString()} {t('common.visitors')}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'bounce_rate',
+      header: t('geo.matrix.engagement'),
+      width: '130px',
+      align: 'right',
+      sortable: true,
+      cell: (r) => (
+        <div className="font-mono text-xs tabular-nums">
+          <div>{Math.round(r.bounce_rate)}%</div>
+          <div className="text-[10px] text-muted-foreground">
+            {formatDurationShort(r.avg_duration_ms)}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'revenue',
+      header: t('geo.searchEngines.revenue'),
+      width: '130px',
+      align: 'right',
+      sortable: true,
+      sortValue: (r) => searchEngineRevenueSortKey(r),
+      cell: (r) =>
+        Object.keys(r.revenue_by_currency).length > 0 ? (
+          <div className="font-mono text-xs tabular-nums">
+            <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+              {formatRevenue(r.revenue_by_currency)}
+            </div>
+            <div className="text-[10px] text-muted-foreground">
+              {t('geo.matrix.orders', { count: r.revenue_events })}
+            </div>
+          </div>
+        ) : (
+          <span className="font-mono text-xs text-muted-foreground">—</span>
+        ),
     },
   ];
 
@@ -798,6 +940,256 @@ export function GeoPage({
             emptyState={
               <div className="py-10 text-center text-xs text-muted-foreground">
                 {t('geo.matrix.empty')}
+              </div>
+            }
+          />
+        </CardContent>
+      </Card>
+
+      {/* Site GEO Readiness Audit (robots.txt / llms.txt / sitemap.xml AI Coverage) */}
+      <Card size="compact">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <FileSearch className="size-4 text-muted-foreground" />
+            {t('geo.audit.title')}
+          </CardTitle>
+          <CardDescription>{t('geo.audit.desc')}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="min-w-[220px] flex-1 max-w-md">
+              <Input
+                size="sm"
+                value={auditOrigin}
+                onChange={setAuditOrigin}
+                placeholder={t('geo.audit.originPlaceholder')}
+                leftIcon={<Globe className="size-3.5 text-muted-foreground" />}
+              />
+            </div>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!canWrite || auditing || !auditOrigin.trim()}
+              onClick={handleRunAudit}
+            >
+              <FileSearch className="size-3.5" />
+              {auditing ? t('geo.audit.running') : t('geo.audit.run')}
+            </Button>
+          </div>
+
+          {auditResult ? (
+            <div className="space-y-4">
+              {/* Audit KPI Summary */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-border/70 bg-muted/20 p-3">
+                  <div className="text-[11px] text-muted-foreground">{t('geo.audit.score')}</div>
+                  <div className="mt-1 flex items-baseline gap-1.5 font-mono">
+                    <span className="text-2xl font-semibold tabular-nums">{auditResult.score}</span>
+                    <span className="text-xs text-muted-foreground">/ 100</span>
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
+                    {auditResult.origin}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-muted/20 p-3">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>robots.txt</span>
+                    <AnimatedBadge
+                      status={auditResult.robots.found ? 'success' : 'warning'}
+                      size="sm"
+                      showIcon={false}
+                    >
+                      {auditResult.robots.status_code ?? 'ERR'}
+                    </AnimatedBadge>
+                  </div>
+                  <div className="mt-1.5 font-mono text-sm font-semibold tabular-nums">
+                    {auditResult.robots.waf_conflict_count > 0 ? (
+                      <span className="text-rose-500">
+                        {t('geo.audit.wafConflicts', {
+                          count: auditResult.robots.waf_conflict_count,
+                        })}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-600 dark:text-emerald-400">
+                        {t('geo.audit.noWafConflicts')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-muted/20 p-3">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>llms.txt</span>
+                    <AnimatedBadge
+                      status={auditResult.llms.found ? 'success' : 'warning'}
+                      size="sm"
+                      showIcon={false}
+                    >
+                      {auditResult.llms.found
+                        ? `${auditResult.llms.link_count} ${t('geo.audit.links')}`
+                        : t('geo.audit.missing')}
+                    </AnimatedBadge>
+                  </div>
+                  <div className="mt-1.5 font-mono text-xs text-muted-foreground tabular-nums">
+                    {auditResult.llms.found
+                      ? `${auditResult.llms.bytes.toLocaleString()} B · ${auditResult.llms.observed_crawler_hits} ${t('geo.hits')}`
+                      : t('geo.audit.llmsHint')}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border/70 bg-muted/20 p-3">
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>{t('geo.audit.sitemapCoverage')}</span>
+                    <span className="font-mono font-semibold text-foreground tabular-nums">
+                      {auditResult.sitemap.coverage_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-blue-500"
+                      style={{ width: `${Math.min(100, Math.max(2, auditResult.sitemap.coverage_pct))}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                    {auditResult.sitemap.crawled_urls.toLocaleString()} /{' '}
+                    {auditResult.sitemap.total_urls.toLocaleString()} URLs
+                  </div>
+                </div>
+              </div>
+
+              {/* Actionable Findings */}
+              {auditResult.findings.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {auditResult.findings.map((f) => (
+                    <AnimatedBadge
+                      key={f.code}
+                      status={findingTone(f.severity)}
+                      size="sm"
+                      showIcon={false}
+                    >
+                      {f.detail}
+                    </AnimatedBadge>
+                  ))}
+                </div>
+              )}
+
+              {/* Detailed Robots Bot Policies + Uncrawled Sitemap URLs */}
+              <div className="grid gap-3.5 lg:grid-cols-2">
+                <div className="rounded-xl border border-border/70 p-3.5">
+                  <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold">
+                    <ShieldAlert className="size-3.5 text-muted-foreground" />
+                    {t('geo.audit.robotsPolicies')}
+                  </div>
+                  <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                    {auditResult.robots.bot_policies.map((p) => (
+                      <div
+                        key={p.bot_name}
+                        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-xs hover:bg-muted/30"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono font-medium">{p.bot_name}</span>
+                          <AnimatedBadge
+                            status={robotsVerdictTone(p.verdict)}
+                            size="sm"
+                            showIcon={false}
+                          >
+                            {t(`geo.audit.verdict.${p.verdict}`)}
+                          </AnimatedBadge>
+                          {p.waf_conflict && (
+                            <AnimatedBadge status="danger" size="sm" showIcon={false}>
+                              {t('geo.audit.wafConflictBadge')}
+                            </AnimatedBadge>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {p.observed_hits} {t('geo.hits')}
+                          {p.observed_error_hits > 0 && (
+                            <span className="ml-1 text-rose-500">({p.observed_error_hits} err)</span>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-border/70 p-3.5">
+                  <div className="mb-2.5 flex items-center justify-between text-xs font-semibold">
+                    <span>{t('geo.audit.uncrawledTitle')}</span>
+                    <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
+                      {auditResult.sitemap.uncrawled_sample.length}
+                    </span>
+                  </div>
+                  {auditResult.sitemap.uncrawled_sample.length > 0 ? (
+                    <div className="max-h-60 space-y-1 overflow-y-auto pr-1 font-mono text-xs">
+                      {auditResult.sitemap.uncrawled_sample.map((path) => (
+                        <div
+                          key={path}
+                          className="truncate rounded-md bg-muted/25 px-2.5 py-1 text-muted-foreground"
+                          title={path}
+                        >
+                          {path}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-6 text-center text-xs text-muted-foreground">
+                      {auditResult.sitemap.found
+                        ? t('geo.audit.allCrawled')
+                        : t('geo.audit.noSitemap')}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-border/70 py-7 text-center text-xs text-muted-foreground">
+              {t('geo.audit.emptyPrompt')}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Organic Search & AI Search Engine Breakdown */}
+      <Card size="compact">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-sm">
+            <Globe className="size-4 text-muted-foreground" />
+            {t('geo.searchEngines.title')}
+          </CardTitle>
+          <CardDescription>{t('geo.searchEngines.desc')}</CardDescription>
+          <CardAction>
+            <Tabs
+              value={engineCategory}
+              onValueChange={(v) => setEngineCategory(v as SearchEngineCategoryFilter)}
+              variant="pill"
+            >
+              <TabsList>
+                <TabsTrigger value="all">
+                  {t('geo.filter.all')} (
+                  {(searchEnginesData?.total_organic_sessions ?? 0) +
+                    (searchEnginesData?.total_ai_sessions ?? 0)}
+                  )
+                </TabsTrigger>
+                <TabsTrigger value="organic_search">
+                  {t('geo.searchEngines.organicSearch')} (
+                  {searchEnginesData?.total_organic_sessions ?? 0})
+                </TabsTrigger>
+                <TabsTrigger value="ai_search">
+                  {t('geo.searchEngines.aiSearch')} ({searchEnginesData?.total_ai_sessions ?? 0})
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          <Table
+            data={filteredSearchEngines}
+            columns={searchEngineCols}
+            getRowId={(r) => `${r.category}:${r.engine}`}
+            height={260}
+            rowHeight={48}
+            loading={searchEnginesQuery.isLoading && filteredSearchEngines.length === 0}
+            emptyState={
+              <div className="py-8 text-center text-xs text-muted-foreground">
+                {t('geo.searchEngines.empty')}
               </div>
             }
           />

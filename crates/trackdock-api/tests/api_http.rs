@@ -658,6 +658,98 @@ async fn geo_pages_matrix_trends_and_path_detail_endpoints() {
         .unwrap()
         .iter()
         .any(|e| e["event_name"] == "signup"));
+
+    // 6. Query /v1/geo/search-engines (organic + AI engines)
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!([{
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "profileId": "synth_seo_reader",
+                "path": "/docs/quickstart",
+                "referrer": "https://www.google.com/search?q=trackdock",
+                "timestamp": now_ms - 4_000
+            }
+        }])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    let (status, se) = send_json(
+        &app,
+        Method::POST,
+        "/v1/geo/search-engines",
+        &cid,
+        "application/json",
+        Some(json!({ "range": range, "limit": 20 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "search_engines={se}");
+    assert_eq!(se["total_organic_sessions"], 1);
+    assert_eq!(se["total_ai_sessions"], 1);
+    let engines = se["engines"].as_array().unwrap();
+    assert!(engines
+        .iter()
+        .any(|e| e["category"] == "organic_search" && e["engine"] == "google"));
+    assert!(engines
+        .iter()
+        .any(|e| e["category"] == "ai_search" && e["engine"] == "chatgpt"));
+
+    // 7. /v1/geo/audit rejects private/loopback SSRF targets
+    for bad_origin in [
+        "http://127.0.0.1:8080",
+        "http://169.254.169.254",
+        "http://localhost:3000",
+    ] {
+        let (status, err) = send_json(
+            &app,
+            Method::POST,
+            "/v1/geo/audit",
+            &cid,
+            "application/json",
+            Some(json!({ "range": range, "origin": bad_origin })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "expected SSRF reject for {bad_origin}, got {err}");
+    }
+
+    // 8. GEO/SEO anomaly alert kinds accepted by /v1/alerts
+    for (name, kind, cond) in [
+        (
+            "GEO Crawler Error Spike",
+            "geo_crawler_error_spike",
+            json!({ "threshold": 20, "min_hits": 5, "window_minutes": 60 }),
+        ),
+        (
+            "AI Search Traffic Drop",
+            "geo_referral_drop",
+            json!({ "channel": "ai_search", "threshold": 40, "min_previous_sessions": 5, "window_minutes": 1440 }),
+        ),
+    ] {
+        let (status, created) = send_json(
+            &app,
+            Method::POST,
+            "/v1/alerts",
+            &cid,
+            "application/json",
+            Some(json!({
+                "name": name,
+                "kind": kind,
+                "condition_spec": cond,
+                "channels_spec": [],
+                "cooldown_seconds": 300
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "alert={created}");
+        assert_eq!(created["kind"], kind);
+    }
 }
 
 #[tokio::test]
@@ -2650,10 +2742,12 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     .await;
     assert_eq!(st, StatusCode::OK, "list_read={list_read}");
     let read_tools = list_read["result"]["tools"].as_array().unwrap();
-    assert_eq!(read_tools.len(), 34, "read client should expose exactly 34 read tools");
+    assert_eq!(read_tools.len(), 35, "read client should expose exactly 35 read tools");
     assert!(read_tools.iter().any(|t| t["name"] == "query_geo_pages"));
     assert!(read_tools.iter().any(|t| t["name"] == "query_geo_trends"));
     assert!(read_tools.iter().any(|t| t["name"] == "query_geo_path_detail"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_search_engines"));
+    assert!(!read_tools.iter().any(|t| t["name"] == "run_geo_site_audit"));
     assert!(!read_tools.iter().any(|t| t["name"] == "create_dashboard"));
 
     // Read client attempting write tool directly -> denied
@@ -2705,7 +2799,7 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 44);
+    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 46);
 
     // Root client sees both projects and can query second project by project_slug
     let (_, lp_root) = call_mcp(

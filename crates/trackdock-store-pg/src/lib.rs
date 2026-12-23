@@ -2186,6 +2186,75 @@ impl EventStore for PgStore {
         })
     }
 
+    async fn query_search_engines(
+        &self,
+        q: &trackdock_core::SearchEnginesQuery,
+    ) -> TrackdockResult<trackdock_core::SearchEnginesResult> {
+        q.range.validate()?;
+
+        let sess_fut = sqlx::query(
+            "SELECT ai_engine, referrer, channel, \
+                    COUNT(*)::BIGINT AS sessions, \
+                    COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
+                    COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
+                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0)::DOUBLE PRECISION AS dur_sum, \
+                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN 1 ELSE 0 END), 0)::BIGINT AS dur_cnt \
+             FROM sessions \
+             WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
+               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+             GROUP BY ai_engine, referrer, channel",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let rev_fut = sqlx::query(
+            "SELECT s.ai_engine, s.referrer, s.channel, \
+                    COALESCE(NULLIF(UPPER(BTRIM(e.currency)), ''), 'XXX') AS cur, \
+                    COUNT(*)::BIGINT AS ev_cnt, \
+                    COALESCE(SUM(e.revenue), 0.0)::DOUBLE PRECISION AS rev_sum \
+             FROM events e \
+             INNER JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id \
+             WHERE s.project_id = $1 AND s.started_at >= $2 AND s.started_at < $3 \
+               AND (s.ai_engine != '' OR s.channel = 'organic_search' OR s.referrer != '') \
+               AND e.project_id = $1 AND e.session_id != '' \
+               AND e.created_at >= $2 AND e.created_at < $3 \
+               AND e.revenue IS NOT NULL AND e.revenue > 0 \
+             GROUP BY s.ai_engine, s.referrer, s.channel, cur",
+        )
+        .bind(q.project_id)
+        .bind(q.range.start_ms)
+        .bind(q.range.end_ms)
+        .fetch_all(&self.pool);
+
+        let (sess_rows, rev_rows) = tokio::try_join!(sess_fut, rev_fut).map_err(map_sqlx)?;
+        let mut asm = trackdock_core::SearchEnginesAssembler::new();
+        for r in sess_rows {
+            asm.record_sessions(
+                &r.get::<String, _>("ai_engine"),
+                &r.get::<String, _>("referrer"),
+                &r.get::<String, _>("channel"),
+                r.get::<i64, _>("sessions").max(0) as u64,
+                r.get::<i64, _>("visitors").max(0) as u64,
+                r.get::<i64, _>("bounces").max(0) as u64,
+                r.get::<f64, _>("dur_sum"),
+                r.get::<i64, _>("dur_cnt").max(0) as u64,
+            );
+        }
+        for r in rev_rows {
+            asm.record_revenue(
+                &r.get::<String, _>("ai_engine"),
+                &r.get::<String, _>("referrer"),
+                &r.get::<String, _>("channel"),
+                &r.get::<String, _>("cur"),
+                r.get::<f64, _>("rev_sum"),
+                r.get::<i64, _>("ev_cnt").max(0) as u64,
+            );
+        }
+        Ok(asm.finish(q.limit))
+    }
+
     async fn list_replay_sessions(
         &self,
         project_id: Uuid,

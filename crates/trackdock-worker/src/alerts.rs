@@ -107,6 +107,95 @@ impl AlertEngine {
     }
 }
 
+/// Evaluates a `geo_crawler_error_spike` rule against a crawler summary snapshot.
+pub fn evaluate_geo_crawler_error_spike(
+    rule_name: &str,
+    cond: &Value,
+    summary: &trackdock_core::CrawlerSummaryResult,
+    window_minutes: i64,
+) -> Option<String> {
+    let bot_filter = cond
+        .get("bot_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "*" && *s != "$all");
+    let (hits, error_hits, label) = if let Some(target_bot) = bot_filter {
+        let mut h = 0u64;
+        let mut e = 0u64;
+        for b in &summary.by_bot {
+            if b.bot_name.eq_ignore_ascii_case(target_bot) {
+                h = h.saturating_add(b.hits);
+                e = e.saturating_add(b.error_hits);
+            }
+        }
+        (h, e, target_bot.to_string())
+    } else {
+        (summary.total_hits, summary.error_hits, "all AI crawlers".to_string())
+    };
+    let min_hits = cond
+        .get("min_hits")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .max(1);
+    if hits < min_hits {
+        return None;
+    }
+    let threshold_pct = cond
+        .get("max_error_rate_pct")
+        .or_else(|| cond.get("threshold"))
+        .and_then(Value::as_f64)
+        .unwrap_or(20.0)
+        .clamp(1.0, 100.0);
+    let actual_pct = (error_hits as f64 / hits as f64) * 100.0;
+    if actual_pct >= threshold_pct {
+        Some(format!(
+            "GEO crawler error spike '{}': {} error rate reached {:.1}% ({}/{} hits >= {:.1}%) over last {}m",
+            rule_name, label, actual_pct, error_hits, hits, threshold_pct, window_minutes
+        ))
+    } else {
+        None
+    }
+}
+
+/// Evaluates a `geo_referral_drop` rule comparing current vs previous sessions for
+/// `ai_search` or `organic_search`.
+pub fn evaluate_geo_referral_drop(
+    rule_name: &str,
+    cond: &Value,
+    channel: &str,
+    metrics: &trackdock_core::MetricsResult,
+    window_minutes: i64,
+) -> Option<String> {
+    let prev_sessions = metrics.previous.as_ref().map(|p| p.total_sessions).unwrap_or(0);
+    let min_prev = cond
+        .get("min_previous_sessions")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .max(1);
+    if prev_sessions < min_prev {
+        return None;
+    }
+    let curr_sessions = metrics.total_sessions;
+    if curr_sessions >= prev_sessions {
+        return None;
+    }
+    let drop_pct = ((prev_sessions - curr_sessions) as f64 / prev_sessions as f64) * 100.0;
+    let threshold_pct = cond
+        .get("drop_pct")
+        .or_else(|| cond.get("threshold"))
+        .and_then(Value::as_f64)
+        .unwrap_or(40.0)
+        .clamp(1.0, 100.0);
+    if drop_pct >= threshold_pct {
+        Some(format!(
+            "GEO/SEO traffic drop '{}': {} sessions fell {:.1}% ({} vs {} previous) over last {}m",
+            rule_name, channel, drop_pct, curr_sessions, prev_sessions, window_minutes
+        ))
+    } else {
+        None
+    }
+}
+
 /// Builds an HTTP client safe for outbound alert webhooks (no redirects to prevent SSRF bypasses).
 pub fn build_safe_webhook_client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -311,6 +400,35 @@ pub async fn evaluate_scheduled_alerts(
                     "Scheduled digest '{}': {} visitors, {} events, {} sessions, {} revenue ({}m window)",
                     rule.name, m.unique_visitors, m.total_events, m.total_sessions, if m.revenue_by_currency.is_empty() {"0".to_string()} else {m.revenue_by_currency.iter().map(|(unit,amount)|format!("{unit} {amount:.2}")).collect::<Vec<_>>().join(", ")}, window_minutes
                 ))
+            }
+            "geo_crawler_error_spike" => {
+                let Ok(summary) = events.query_crawler_summary(rule.project_id, &range).await else {
+                    continue;
+                };
+                evaluate_geo_crawler_error_spike(&rule.name, cond, &summary, window_minutes)
+            }
+            "geo_referral_drop" => {
+                let channel = cond
+                    .get("channel")
+                    .and_then(Value::as_str)
+                    .filter(|c| matches!(*c, "ai_search" | "organic_search"))
+                    .unwrap_or("ai_search");
+                let Ok(m) = events
+                    .query_metrics(&MetricsQuery {
+                        project_id: rule.project_id,
+                        range,
+                        filters: vec![FilterRule {
+                            field: FieldRef::Column(StandardColumn::Channel),
+                            op: FilterOp::Eq,
+                            value: Some(Value::String(channel.to_string())),
+                        }],
+                        compare_previous: true,
+                    })
+                    .await
+                else {
+                    continue;
+                };
+                evaluate_geo_referral_drop(&rule.name, cond, channel, &m, window_minutes)
             }
             _ => None,
         };
@@ -808,5 +926,82 @@ mod tests {
         assert_eq!(login_filters[0].value, Some(json!("login")));
         assert_ne!(signup_filters[0].value, login_filters[0].value);
         assert!(all_filters.is_empty());
+    }
+
+    #[test]
+    fn evaluates_geo_crawler_error_spike_and_referral_drop_rules() {
+        let summary = trackdock_core::CrawlerSummaryResult {
+            total_hits: 20,
+            error_hits: 6,
+            by_bot: vec![
+                trackdock_core::CrawlerBotStat {
+                    bot_name: "OAI-SearchBot".into(),
+                    bot_category: "search_index".into(),
+                    hits: 10,
+                    error_hits: 5,
+                },
+                trackdock_core::CrawlerBotStat {
+                    bot_name: "GPTBot".into(),
+                    bot_category: "training".into(),
+                    hits: 10,
+                    error_hits: 1,
+                },
+            ],
+            by_source: vec![],
+            top_paths: vec![],
+        };
+
+        let spike_msg = evaluate_geo_crawler_error_spike(
+            "OAI 403 Spike",
+            &json!({ "bot_name": "OAI-SearchBot", "threshold": 25, "min_hits": 5 }),
+            &summary,
+            60,
+        );
+        assert!(spike_msg.as_deref().is_some_and(|m| m.contains("50.0%")));
+
+        // GPTBot only has 10% error rate -> should NOT fire at 25% threshold
+        assert!(evaluate_geo_crawler_error_spike(
+            "GPTBot Check",
+            &json!({ "bot_name": "GPTBot", "threshold": 25, "min_hits": 5 }),
+            &summary,
+            60,
+        )
+        .is_none());
+
+        // Min hits guard prevents noisy alerts on low volume
+        assert!(evaluate_geo_crawler_error_spike(
+            "High Min Hits",
+            &json!({ "threshold": 10, "min_hits": 100 }),
+            &summary,
+            60,
+        )
+        .is_none());
+
+        let metrics = trackdock_core::MetricsResult {
+            total_sessions: 4,
+            previous: Some(Box::new(trackdock_core::MetricsResult {
+                total_sessions: 10,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let drop_msg = evaluate_geo_referral_drop(
+            "AI Search Drop",
+            &json!({ "channel": "ai_search", "threshold": 50, "min_previous_sessions": 5 }),
+            "ai_search",
+            &metrics,
+            1440,
+        );
+        assert!(drop_msg.as_deref().is_some_and(|m| m.contains("60.0%")));
+
+        // Below threshold (70% required vs 60% actual) -> no alert
+        assert!(evaluate_geo_referral_drop(
+            "Strict Drop",
+            &json!({ "channel": "ai_search", "threshold": 70, "min_previous_sessions": 5 }),
+            "ai_search",
+            &metrics,
+            1440,
+        )
+        .is_none());
     }
 }

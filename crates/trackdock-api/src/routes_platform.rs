@@ -840,6 +840,8 @@ pub async fn create_alert(
         "metric_threshold",
         "funnel_drop",
         "digest",
+        "geo_crawler_error_spike",
+        "geo_referral_drop",
     ];
     if !ALLOWED_KINDS.contains(&req.kind.as_str()) {
         return Err(TrackdockError::InvalidInput(format!(

@@ -16,7 +16,8 @@ use crate::{
     OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
     ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord,
     ProjectSettings, ProjectWidgetRecord, ReplaySegment, ReplaySessionSummary, RetentionQuery,
-    RetentionResult, SessionBreakdownQuery, SessionDelta, SessionListPage, SessionListQuery,
+    RetentionResult, SearchEnginesQuery, SearchEnginesResult, SessionBreakdownQuery, SessionDelta,
+    SessionListPage, SessionListQuery,
     ShareLinkRecord, TimelinePage, TrackdockResult, TrendQuery, TrendResult,
     UserOAuthAccountRecord, UserRecord, WidgetOptions, WidgetType,
 };
@@ -132,6 +133,12 @@ pub trait EventStore: Send + Sync {
         _q: &GeoPathDetailQuery,
     ) -> TrackdockResult<GeoPathDetailResult> {
         Ok(GeoPathDetailResult::default())
+    }
+    async fn query_search_engines(
+        &self,
+        _q: &SearchEnginesQuery,
+    ) -> TrackdockResult<SearchEnginesResult> {
+        Ok(SearchEnginesResult::default())
     }
     /// Streams raw `ai_crawler_hits` rows with `(created_at_ms, hit_id)` keyset cursor pagination
     /// so cross-engine migrations (`migrate-store`) copy GEO crawler logs losslessly and idempotently.

@@ -62,7 +62,13 @@ export function resolveRetentionReturnEvent(
   return retentionReturnEvent;
 }
 
-export type AlertKind = 'event_realtime' | 'metric_threshold' | 'funnel_drop' | 'digest';
+export type AlertKind =
+  | 'event_realtime'
+  | 'metric_threshold'
+  | 'funnel_drop'
+  | 'digest'
+  | 'geo_crawler_error_spike'
+  | 'geo_referral_drop';
 
 /**
  * Builds a clean backend `condition_spec` for alert creation, ensuring `metric_threshold`
@@ -111,6 +117,25 @@ export function buildAlertConditionSpec(params: {
       { label: 'Target', event_name: eventName === '$all' ? 'signup_completed' : eventName },
     ];
     cond.min_conversion_rate = Number.isFinite(parsedNum) ? parsedNum : 10;
+    cond.window_minutes = 24 * 60;
+    return cond;
+  }
+
+  if (kind === 'geo_crawler_error_spike') {
+    const bot = eventName.trim();
+    if (bot && bot !== '$all' && bot !== '*') {
+      cond.bot_name = bot;
+    }
+    cond.threshold = Number.isFinite(parsedNum) && parsedNum > 0 ? Math.min(100, parsedNum) : 20;
+    cond.min_hits = 5;
+    cond.window_minutes = 60;
+    return cond;
+  }
+
+  if (kind === 'geo_referral_drop') {
+    cond.channel = eventName === 'organic_search' ? 'organic_search' : 'ai_search';
+    cond.threshold = Number.isFinite(parsedNum) && parsedNum > 0 ? Math.min(100, parsedNum) : 40;
+    cond.min_previous_sessions = 5;
     cond.window_minutes = 24 * 60;
     return cond;
   }

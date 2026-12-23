@@ -26,6 +26,8 @@ export type TrackdockProps = Pick<TrackdockOptions,
   | 'cookieless'
   | 'disabled'
   | 'globalProperties'
+  | 'maxBatchSize'
+  | 'flushIntervalMs'
   | 'maxRetries'
   | 'initialRetryDelayMs'
 >;
@@ -49,6 +51,8 @@ export function Trackdock({
   cookieless,
   disabled,
   globalProperties,
+  maxBatchSize,
+  flushIntervalMs,
   maxRetries,
   initialRetryDelayMs,
 }: TrackdockProps): null {
@@ -73,6 +77,8 @@ export function Trackdock({
           cookieless,
           disabled,
           ...(serializedGlobalProps ? { globalProperties: JSON.parse(serializedGlobalProps) } : {}),
+          maxBatchSize,
+          flushIntervalMs,
           maxRetries,
           initialRetryDelayMs,
         });
@@ -100,6 +106,8 @@ export function Trackdock({
     cookieless,
     disabled,
     serializedGlobalProps,
+    maxBatchSize,
+    flushIntervalMs,
     maxRetries,
     initialRetryDelayMs,
   ]);

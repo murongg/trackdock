@@ -34,9 +34,9 @@ export interface TrackdockOptions {
   globalProperties?: EventProperties;
   /** Client-side filter returning `false` to drop an event before sending. */
   filter?: (envelope: TrackEnvelope) => boolean;
-  /** Maximum queued events before flushing a batch (default 1 = immediate, or set e.g. 20). */
+  /** Maximum queued events before flushing a batch immediately (default 10; set 1 to disable batching). */
   maxBatchSize?: number;
-  /** Periodic batch flush interval in ms when `maxBatchSize > 1` (default 1500). */
+  /** Micro-batch flush window in ms when `maxBatchSize > 1` (default 150ms, flushed immediately on pagehide). */
   flushIntervalMs?: number;
   /** Maximum automatic retries for transient network/5xx errors when sending via fetch (default 2). */
   maxRetries?: number;
@@ -65,6 +65,11 @@ export interface AiGenerationInput {
 }
 
 const DEVICE_STORAGE_KEY = 'td_device_id';
+const DEFAULT_MAX_BATCH_SIZE = 10;
+const DEFAULT_FLUSH_INTERVAL_MS = 150;
+// Stay comfortably under the browser 64KB keepalive / sendBeacon payload ceiling (including UTF-8 overhead).
+const MAX_KEEPALIVE_BATCH_BYTES = 48_000;
+const MAX_KEEPALIVE_SINGLE_BYTES = 60_000;
 
 const AUTOMATION_GLOBAL_KEYS = [
   '__playwright__binding__',
@@ -132,7 +137,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
   private deviceId?: string;
   private globalProperties: EventProperties = {};
   private queue: TrackEnvelope[] = [];
-  private flushTimer?: ReturnType<typeof setInterval>;
+  private flushTimer?: ReturnType<typeof setTimeout>;
   private retryTimers: Set<ReturnType<typeof setTimeout>> = new Set();
   private cleanups: Array<() => void> = [];
   private lastTrackedPath?: string;
@@ -156,19 +161,19 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       if (options.trackOutgoingLinks || options.trackAttributes) {
         this.installClickTracking();
       }
-      if ((options.maxBatchSize ?? 1) > 1) {
-        const interval = Math.max(250, options.flushIntervalMs ?? 1500);
-        this.flushTimer = setInterval(() => this.flush(), interval);
+      if ((options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE) > 1) {
         const onPageHide = () => this.flush(true);
         const onVisibilityChange = () => {
           if (document.visibilityState === 'hidden') this.flush(true);
         };
-        document.addEventListener('visibilitychange', onVisibilityChange);
-        window.addEventListener('pagehide', onPageHide);
-        this.cleanups.push(() => {
-          document.removeEventListener('visibilitychange', onVisibilityChange);
-          window.removeEventListener('pagehide', onPageHide);
-        });
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('visibilitychange', onVisibilityChange);
+          this.cleanups.push(() => document.removeEventListener('visibilitychange', onVisibilityChange));
+        }
+        if (typeof window.addEventListener === 'function') {
+          window.addEventListener('pagehide', onPageHide);
+          this.cleanups.push(() => window.removeEventListener('pagehide', onPageHide));
+        }
       }
     }
   }
@@ -352,17 +357,46 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
   }
 
   flush(useBeacon = false): void {
-    while (this.queue.length > 0) {
-      const batch = this.queue.splice(0, 100);
+    if (this.flushTimer !== undefined) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = undefined;
+    }
+    if (this.queue.length === 0) return;
+
+    const pending = this.queue.splice(0);
+    let batch: TrackEnvelope[] = [];
+    let batchBytes = 2; // `[]`
+
+    const sendBatch = () => {
+      if (batch.length === 0) return;
       const payload = batch.length === 1 ? batch[0] : batch;
       this.transmit(payload, useBeacon);
+      batch = [];
+      batchBytes = 2;
+    };
+
+    for (const item of pending) {
+      let itemJson: string;
+      try {
+        itemJson = JSON.stringify(item);
+      } catch {
+        // Drop unserializable payloads (circular refs / BigInt) without blocking sibling valid events.
+        continue;
+      }
+      const itemBytes = itemJson.length + 1;
+      if (batch.length > 0 && (batch.length >= 100 || batchBytes + itemBytes > MAX_KEEPALIVE_BATCH_BYTES)) {
+        sendBatch();
+      }
+      batch.push(item);
+      batchBytes += itemBytes;
     }
+    sendBatch();
   }
 
   destroy(): void {
     this.flush(true);
-    if (this.flushTimer) {
-      clearInterval(this.flushTimer);
+    if (this.flushTimer !== undefined) {
+      clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
     for (const timer of this.retryTimers) {
@@ -372,6 +406,15 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
     for (const fn of this.cleanups.splice(0)) {
       fn();
     }
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer !== undefined) return;
+    const delay = Math.max(0, this.options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      this.flush();
+    }, delay);
   }
 
   private enqueue(envelope: TrackEnvelope): void {
@@ -387,7 +430,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       if (this.options.filter && !this.options.filter(envelope)) {
         return;
       }
-      const maxBatch = Math.max(1, this.options.maxBatchSize ?? 1);
+      const maxBatch = Math.max(1, this.options.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE);
       if (maxBatch === 1) {
         this.transmit(envelope);
         return;
@@ -395,6 +438,8 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       this.queue.push(envelope);
       if (this.queue.length >= maxBatch) {
         this.flush();
+      } else {
+        this.scheduleFlush();
       }
     } catch {
       // Analytics must never throw synchronously into host app code (e.g. throwing filter hooks
@@ -471,7 +516,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
         body: serialized,
-        keepalive: true,
+        keepalive: serialized.length <= MAX_KEEPALIVE_SINGLE_BYTES,
       });
     } catch {
       this.scheduleRetry(serialized, attempt, maxRetries, baseDelay);

@@ -156,6 +156,7 @@ test('prefers fetch keepalive with exponential retry over sendBeacon during norm
   const client = createTrackdock({
     clientId: 'td_pub_retry_synth',
     apiUrl: 'https://analytics.example.test/e',
+    maxBatchSize: 1,
     maxRetries: 2,
     initialRetryDelayMs: 5,
   });
@@ -185,6 +186,7 @@ test('does not retry permanent 4xx client errors', async () => {
   const client = createTrackdock({
     clientId: 'td_pub_401_synth',
     apiUrl: 'https://analytics.example.test/e',
+    maxBatchSize: 1,
     maxRetries: 2,
     initialRetryDelayMs: 5,
   });
@@ -321,5 +323,85 @@ test('attaches clientSignals when browser automation signals are present and omi
     else globalThis.document = prevDocument;
     if (prevWebdriver) Object.defineProperty(globalThis.navigator, 'webdriver', prevWebdriver);
     else delete globalThis.navigator.webdriver;
+  }
+});
+
+test('zero-config default micro-batches same-tick events into one POST and flushes immediately on pagehide', async () => {
+  const prevFetch = globalThis.fetch;
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const sent = [];
+  const beacons = [];
+
+  const win = new EventTarget();
+  win.location = new URL('https://app.example.test/reports/synth-1');
+  const doc = new EventTarget();
+  doc.visibilityState = 'visible';
+  doc.referrer = '';
+
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url, body: JSON.parse(init.body), keepalive: init.keepalive });
+    return { ok: true, status: 202 };
+  };
+  Object.defineProperty(globalThis.navigator, 'sendBeacon', {
+    configurable: true,
+    value: (_url, blob) => {
+      beacons.push(blob);
+      return true;
+    },
+  });
+
+  // Note: NO maxBatchSize or flushIntervalMs configured — zero-config default!
+  const client = createTrackdock({
+    clientId: 'td_pub_microbatch_synth',
+    apiUrl: 'https://analytics.example.test/e',
+  });
+
+  try {
+    // 1. Same-tick identify + screenView + custom event + circular poison event
+    const circular = { bad: true };
+    circular.self = circular;
+    client.identify({ profileId: 'synth_u1' });
+    client.screenView('/reports/synth-1');
+    client.track('poison_event', circular);
+    client.track('report_open', { report_origin: 'saved' });
+
+    // Not sent yet synchronously — waiting for the short micro-batch window.
+    assert.equal(sent.length, 0);
+
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    assert.equal(sent.length, 1, 'same-tick events should coalesce into a single HTTP POST');
+    assert.ok(Array.isArray(sent[0].body), 'multi-event batch should serialize as JSON array');
+    assert.deepEqual(
+      sent[0].body.map((e) => (e.type === 'track' ? e.payload.name : e.type)),
+      ['identify', 'screen_view', 'report_open'],
+    );
+    assert.equal(sent[0].keepalive, true);
+
+    // 2. Quick bounce before the micro-batch timer fires flushes via sendBeacon on pagehide.
+    client.track('quick_exit_click');
+    assert.equal(beacons.length, 0);
+    win.dispatchEvent(new Event('pagehide'));
+    assert.equal(beacons.length, 1);
+    const beaconBody = JSON.parse(await beacons[0].text());
+    assert.equal(beaconBody.payload.name, 'quick_exit_click');
+
+    // 3. Large batches exceeding keepalive safety threshold split cleanly into multiple POSTs.
+    const bigText = 'x'.repeat(20_000);
+    client.track('big_1', { blob: bigText });
+    client.track('big_2', { blob: bigText });
+    client.track('big_3', { blob: bigText });
+    client.flush();
+    assert.equal(sent.length, 3, '60KB+ total batch should split into two safe keepalive POSTs');
+  } finally {
+    client.destroy();
+    globalThis.fetch = prevFetch;
+    delete globalThis.navigator.sendBeacon;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
   }
 });

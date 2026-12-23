@@ -664,8 +664,10 @@ async fn test_retention_cohorts<S: EventStore>(store: &S) {
                 profile_id: "pu2".into(),
                 device_id: "dev_pu2".into(),
                 started_at_ms: p_start + 20_000,
-                ended_at_ms: p_start + 20_000,
-                duration_ms: 0,
+                ended_at_ms: p_start + 20_450,
+                // Sub-second duration (< 1000ms) from same-page render-burst events must be
+                // excluded from engaged avg duration (matching OpenPanel integer-second duration).
+                duration_ms: 450,
                 // Single pageview + passive custom event still counts as bounced (OpenPanel parity).
                 event_count: 2,
                 pageview_count: 1,

@@ -226,7 +226,7 @@ impl SqliteStore {
         let mut sess_qb = QueryBuilder::<Sqlite>::new(
             "SELECT \
                 COUNT(*) AS sess_cnt, \
-                COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0.0) AS avg_dur, \
+                COALESCE(AVG(CASE WHEN duration_ms >= 1000 THEN duration_ms END), 0.0) AS avg_dur, \
                 COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0) AS bounced \
              FROM sessions WHERE project_id = ",
         );
@@ -1822,7 +1822,7 @@ impl EventStore for SqliteStore {
                     COUNT(*) AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id)) AS visitors, \
                     SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END) AS bounces, \
-                    COALESCE(AVG(CASE WHEN duration_ms > 0 THEN CAST(duration_ms AS REAL) END), 0.0) AS avg_dur \
+                    COALESCE(AVG(CASE WHEN duration_ms >= 1000 THEN CAST(duration_ms AS REAL) END), 0.0) AS avg_dur \
              FROM sessions \
              WHERE project_id = ?1 AND ai_engine != '' AND started_at >= ?2 AND started_at < ?3 \
              GROUP BY p",
@@ -2033,7 +2033,7 @@ impl EventStore for SqliteStore {
             "SELECT ai_engine, COUNT(*) AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id)) AS visitors, \
                     SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END) AS bounces, \
-                    COALESCE(AVG(CASE WHEN duration_ms > 0 THEN CAST(duration_ms AS REAL) END), 0.0) AS avg_dur \
+                    COALESCE(AVG(CASE WHEN duration_ms >= 1000 THEN CAST(duration_ms AS REAL) END), 0.0) AS avg_dur \
              FROM sessions \
              WHERE project_id = ?1 AND ai_engine != '' AND started_at >= ?2 AND started_at < ?3 \
                AND COALESCE(NULLIF(entry_path, ''), '/') = ?4 \
@@ -2117,8 +2117,8 @@ impl EventStore for SqliteStore {
                     COUNT(*) AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id)) AS visitors, \
                     SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END) AS bounces, \
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN CAST(duration_ms AS REAL) ELSE 0.0 END), 0.0) AS dur_sum, \
-                    SUM(CASE WHEN duration_ms > 0 THEN 1 ELSE 0 END) AS dur_cnt \
+                    COALESCE(SUM(CASE WHEN duration_ms >= 1000 THEN CAST(duration_ms AS REAL) ELSE 0.0 END), 0.0) AS dur_sum, \
+                    SUM(CASE WHEN duration_ms >= 1000 THEN 1 ELSE 0 END) AS dur_cnt \
              FROM sessions \
              WHERE project_id = ?1 AND started_at >= ?2 AND started_at < ?3 \
                AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
@@ -2421,7 +2421,7 @@ impl EventStore for SqliteStore {
             "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, \
                     COUNT(*) AS entries, \
                     SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END) AS bounces, \
-                    COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0.0) AS avg_dur \
+                    COALESCE(AVG(CASE WHEN duration_ms >= 1000 THEN duration_ms END), 0.0) AS avg_dur \
              FROM sessions \
              WHERE project_id = ?1 AND started_at >= ?2 AND started_at < ?3 \
              GROUP BY p",

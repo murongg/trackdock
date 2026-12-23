@@ -489,7 +489,7 @@ impl ClickHouseStore {
             format!(
                 "SELECT \
                     count() AS sess_cnt, \
-                    ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0) AS avg_dur, \
+                    ifNull(if(isNaN(avgIf(duration_ms, duration_ms >= 1000)), 0.0, avgIf(duration_ms, duration_ms >= 1000)), 0.0) AS avg_dur, \
                     countIf({BOUNCE_COND}) AS bounced \
                  FROM sessions FINAL \
                  WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {}",
@@ -499,7 +499,7 @@ impl ClickHouseStore {
             format!(
                 "SELECT \
                     count() AS sess_cnt, \
-                    ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0) AS avg_dur, \
+                    ifNull(if(isNaN(avgIf(duration_ms, duration_ms >= 1000)), 0.0, avgIf(duration_ms, duration_ms >= 1000)), 0.0) AS avg_dur, \
                     countIf({BOUNCE_COND}) AS bounced \
                  FROM sessions FINAL \
                  WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
@@ -1577,7 +1577,7 @@ impl EventStore for ClickHouseStore {
             "SELECT if(entry_path = '', '/', entry_path) AS p, \
                     toUInt64(count()) AS entries, \
                     toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
-                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0)) AS avg_dur \
+                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms >= 1000)), 0.0, avgIf(duration_ms, duration_ms >= 1000)), 0.0)) AS avg_dur \
              FROM sessions FINAL \
              WHERE project_id = toUUID({pid}) AND started_at >= {} AND started_at < {} \
              GROUP BY p",
@@ -2379,7 +2379,7 @@ impl EventStore for ClickHouseStore {
                     toUInt64(count()) AS sessions, \
                     toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
                     toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
-                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0)) AS avg_dur \
+                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms >= 1000)), 0.0, avgIf(duration_ms, duration_ms >= 1000)), 0.0)) AS avg_dur \
              FROM sessions FINAL \
              WHERE project_id = toUUID({pid}) AND ai_engine != '' AND started_at >= {start} AND started_at < {end} \
              GROUP BY p"
@@ -2588,7 +2588,7 @@ impl EventStore for ClickHouseStore {
             "SELECT ai_engine, toUInt64(count()) AS sessions, \
                     toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
                     toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
-                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms > 0)), 0.0, avgIf(duration_ms, duration_ms > 0)), 0.0)) AS avg_dur \
+                    toFloat64(ifNull(if(isNaN(avgIf(duration_ms, duration_ms >= 1000)), 0.0, avgIf(duration_ms, duration_ms >= 1000)), 0.0)) AS avg_dur \
              FROM sessions FINAL \
              WHERE project_id = toUUID({pid}) AND ai_engine != '' \
                AND started_at >= {start} AND started_at < {end} \
@@ -2712,8 +2712,8 @@ impl EventStore for ClickHouseStore {
                     toUInt64(count()) AS sessions, \
                     toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
                     toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
-                    toFloat64(sumIf(duration_ms, duration_ms > 0)) AS dur_sum, \
-                    toUInt64(countIf(duration_ms > 0)) AS dur_cnt \
+                    toFloat64(sumIf(duration_ms, duration_ms >= 1000)) AS dur_sum, \
+                    toUInt64(countIf(duration_ms >= 1000)) AS dur_cnt \
              FROM sessions FINAL \
              WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
                AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \

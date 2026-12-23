@@ -54,6 +54,7 @@ impl ShardSessionTracker {
 
         let key = (ev.project_id, ev.device_id.clone());
         let is_pageview = ev.name == "screen_view";
+        let non_interaction = is_non_interaction(&ev.properties);
 
         if self.active.len() >= MAX_ACTIVE_SESSIONS_PER_SHARD {
             let cutoff = ev.created_at_ms - SESSION_IDLE_TIMEOUT_MS;
@@ -73,26 +74,30 @@ impl ShardSessionTracker {
                 if !ev.profile_id.is_empty() {
                     sess.profile_id = ev.profile_id.clone();
                 }
-                if ev.created_at_ms < sess.started_at_ms {
-                    sess.started_at_ms = ev.created_at_ms;
-                    if !ev.path.is_empty() {
+                // Passive events (`non_interaction: true` / `nonInteraction: true`, e.g. automatic
+                // ad impressions) still attach to the session but must not fabricate dwell time.
+                if !non_interaction {
+                    if ev.created_at_ms < sess.started_at_ms {
+                        sess.started_at_ms = ev.created_at_ms;
+                        if !ev.path.is_empty() {
+                            sess.entry_path = ev.path.clone();
+                        }
+                        if sess.referrer.is_empty() && !ev.referrer.is_empty() {
+                            sess.referrer = ev.referrer.clone();
+                            sess.channel = ev.channel.clone();
+                            sess.ai_engine = ev.ai_engine.clone();
+                        }
+                    } else if sess.entry_path.is_empty() && !ev.path.is_empty() {
                         sess.entry_path = ev.path.clone();
                     }
-                    if sess.referrer.is_empty() && !ev.referrer.is_empty() {
-                        sess.referrer = ev.referrer.clone();
-                        sess.channel = ev.channel.clone();
-                        sess.ai_engine = ev.ai_engine.clone();
+                    if ev.created_at_ms >= sess.ended_at_ms {
+                        sess.ended_at_ms = ev.created_at_ms;
+                        if !ev.path.is_empty() {
+                            sess.exit_path = ev.path.clone();
+                        }
                     }
-                } else if sess.entry_path.is_empty() && !ev.path.is_empty() {
-                    sess.entry_path = ev.path.clone();
+                    sess.duration_ms = (sess.ended_at_ms - sess.started_at_ms).max(0) as u64;
                 }
-                if ev.created_at_ms >= sess.ended_at_ms {
-                    sess.ended_at_ms = ev.created_at_ms;
-                    if !ev.path.is_empty() {
-                        sess.exit_path = ev.path.clone();
-                    }
-                }
-                sess.duration_ms = (sess.ended_at_ms - sess.started_at_ms).max(0) as u64;
                 sess.event_count = sess.event_count.saturating_add(1);
                 if is_pageview {
                     sess.pageview_count = sess.pageview_count.saturating_add(1);
@@ -147,6 +152,14 @@ impl Default for ShardSessionTracker {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn is_non_interaction(props: &serde_json::Value) -> bool {
+    props
+        .get("non_interaction")
+        .or_else(|| props.get("nonInteraction"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -277,5 +290,37 @@ mod tests {
         let s2 = tracker.process(&mut e2).expect("same session");
         assert_eq!(s2.entry_path, "/welcome");
         assert_eq!(s2.exit_path, "/welcome");
+    }
+
+    #[test]
+    fn non_interaction_events_attach_to_session_without_inflating_duration() {
+        let mut tracker = ShardSessionTracker::new();
+        let pid = Uuid::now_v7();
+        let t0 = 1_766_200_000_000_i64;
+
+        let mut pv = make_event(pid, EventSource::Web, "screen_view", "/report/1", t0);
+        let s1 = tracker.process(&mut pv).expect("session 1");
+        assert_eq!(s1.duration_ms, 0);
+
+        let mut passive = make_event(pid, EventSource::Web, "ad_impression", "/report/1", t0 + 2_500);
+        passive.properties = json!({ "non_interaction": true });
+        let s2 = tracker.process(&mut passive).expect("same session");
+        assert_eq!(passive.session_id, pv.session_id);
+        assert_eq!(s2.event_count, 2);
+        assert_eq!(s2.pageview_count, 1);
+        assert_eq!(s2.duration_ms, 0, "passive event must not extend dwell time");
+        assert_eq!(s2.ended_at_ms, t0);
+
+        let mut camel_passive = make_event(pid, EventSource::Web, "report_open", "/report/1", t0 + 3_000);
+        camel_passive.properties = json!({ "nonInteraction": true });
+        let s3 = tracker.process(&mut camel_passive).expect("same session");
+        assert_eq!(s3.event_count, 3);
+        assert_eq!(s3.duration_ms, 0);
+
+        // Real interaction still extends duration normally.
+        let mut click = make_event(pid, EventSource::Web, "cta_click", "/signup", t0 + 45_000);
+        let s4 = tracker.process(&mut click).expect("same session");
+        assert_eq!(s4.duration_ms, 45_000);
+        assert_eq!(s4.exit_path, "/signup");
     }
 }

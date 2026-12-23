@@ -154,7 +154,7 @@ impl PgStore {
         let mut sess_qb = QueryBuilder::<Postgres>::new(
             "SELECT \
                 COUNT(*) AS sess_cnt, \
-                COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur, \
+                COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms >= 1000), 0.0)::DOUBLE PRECISION AS avg_dur, \
                 COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0) AS bounced \
              FROM sessions WHERE project_id = ",
         );
@@ -1211,7 +1211,7 @@ impl EventStore for PgStore {
             "SELECT COALESCE(NULLIF(entry_path, ''), '/') AS p, \
                     COUNT(*)::BIGINT AS entries, \
                     SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END)::BIGINT AS bounces, \
-                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur \
+                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms >= 1000), 0.0)::DOUBLE PRECISION AS avg_dur \
              FROM sessions \
              WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
              GROUP BY p",
@@ -1900,7 +1900,7 @@ impl EventStore for PgStore {
                     COUNT(*)::BIGINT AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
                     COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
-                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur \
+                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms >= 1000), 0.0)::DOUBLE PRECISION AS avg_dur \
              FROM sessions \
              WHERE project_id = $1 AND ai_engine != '' AND started_at >= $2 AND started_at < $3 \
              GROUP BY p",
@@ -2095,7 +2095,7 @@ impl EventStore for PgStore {
             "SELECT ai_engine, COUNT(*)::BIGINT AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
                     COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
-                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms > 0), 0.0)::DOUBLE PRECISION AS avg_dur \
+                    COALESCE(AVG(duration_ms) FILTER (WHERE duration_ms >= 1000), 0.0)::DOUBLE PRECISION AS avg_dur \
              FROM sessions \
              WHERE project_id = $1 AND ai_engine != '' AND started_at >= $2 AND started_at < $3 \
                AND COALESCE(NULLIF(entry_path, ''), '/') = $4 \
@@ -2197,8 +2197,8 @@ impl EventStore for PgStore {
                     COUNT(*)::BIGINT AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
                     COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0)::DOUBLE PRECISION AS dur_sum, \
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN 1 ELSE 0 END), 0)::BIGINT AS dur_cnt \
+                    COALESCE(SUM(CASE WHEN duration_ms >= 1000 THEN duration_ms ELSE 0 END), 0)::DOUBLE PRECISION AS dur_sum, \
+                    COALESCE(SUM(CASE WHEN duration_ms >= 1000 THEN 1 ELSE 0 END), 0)::BIGINT AS dur_cnt \
              FROM sessions \
              WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
                AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \

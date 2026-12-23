@@ -3,6 +3,13 @@
   if (w.__tdLoaded) return;
   w.__tdLoaded = true;
 
+  var DEFAULT_MAX_BATCH_SIZE = 10;
+  var DEFAULT_FLUSH_INTERVAL_MS = 150;
+  var MAX_QUEUED_EVENTS = 1000;
+  // Stay comfortably under the browser 64KB keepalive / sendBeacon payload ceiling (including UTF-8 overhead).
+  var MAX_KEEPALIVE_BATCH_BYTES = 48000;
+  var MAX_KEEPALIVE_SINGLE_BYTES = 60000;
+
   var cfg = {
     clientId: '',
     apiUrl: '',
@@ -12,12 +19,17 @@
     excludePaths: [],
     redactParams: ['token', 'key', 'email'],
     globalProperties: {},
+    maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
+    flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
   };
   var profileId;
   var lastPath;
   var listenersBound = false;
+  var flushListenersBound = false;
   var booting = true;
   var pending = [];
+  var queue = [];
+  var flushTimer = null;
 
   function scriptEl() {
     return (
@@ -88,6 +100,99 @@
     return out;
   }
 
+  function normalizeEventId(raw) {
+    if (typeof raw !== 'string') return undefined;
+    var trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 128) return undefined;
+    return trimmed;
+  }
+
+  function normalizeCurrency(raw) {
+    var cleaned = String(raw || 'USD').trim().toUpperCase();
+    return /^[A-Z]{3}$/.test(cleaned) ? cleaned : 'USD';
+  }
+
+  function transmitRaw(body, useBeacon) {
+    try {
+      var url = (cfg.apiUrl || defaultEndpoint()).replace(/\/$/, '');
+      if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && body.length <= MAX_KEEPALIVE_SINGLE_BYTES) {
+        var beaconBlob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
+        if (navigator.sendBeacon(url, beaconBlob)) return;
+      }
+      // Prefer fetch(keepalive: true) with text/plain to avoid both CORS preflight and browser
+      // privacy filters that block Ping beacons; fall back to sendBeacon if fetch is unavailable.
+      if (typeof fetch === 'function') {
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+          body: body,
+          keepalive: body.length <= MAX_KEEPALIVE_SINGLE_BYTES,
+          credentials: 'omit',
+        }).catch(function () {});
+        return;
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        var fallbackBlob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
+        navigator.sendBeacon(url, fallbackBlob);
+      }
+    } catch (_) {}
+  }
+
+  function flush(useBeacon) {
+    try {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (!queue.length) return;
+      var batch = queue.splice(0, queue.length);
+      var serialized = [];
+      for (var i = 0; i < batch.length; i++) {
+        try {
+          serialized.push(JSON.stringify(batch[i]));
+        } catch (_) {
+          // Isolate circular / BigInt payloads so one bad event never drops sibling events.
+        }
+      }
+      if (!serialized.length) return;
+
+      var chunk = [];
+      var chunkBytes = 2; // '[' + ']'
+      for (var j = 0; j < serialized.length; j++) {
+        var item = serialized[j];
+        var nextBytes = chunkBytes + item.length + (chunk.length ? 1 : 0);
+        if (chunk.length && nextBytes > MAX_KEEPALIVE_BATCH_BYTES) {
+          transmitRaw(chunk.length === 1 ? chunk[0] : '[' + chunk.join(',') + ']', useBeacon);
+          chunk = [item];
+          chunkBytes = 2 + item.length;
+        } else {
+          chunk.push(item);
+          chunkBytes = nextBytes;
+        }
+      }
+      if (chunk.length) {
+        transmitRaw(chunk.length === 1 ? chunk[0] : '[' + chunk.join(',') + ']', useBeacon);
+      }
+    } catch (_) {}
+  }
+
+  function bindFlushListeners() {
+    if (flushListenersBound) return;
+    flushListenersBound = true;
+    try {
+      if (d && typeof d.addEventListener === 'function') {
+        d.addEventListener('visibilitychange', function () {
+          if (d.visibilityState === 'hidden') flush(true);
+        });
+      }
+      if (w && typeof w.addEventListener === 'function') {
+        w.addEventListener('pagehide', function () {
+          flush(true);
+        });
+      }
+    } catch (_) {}
+  }
+
   function send(envelope, context) {
     try {
       if (!cfg.clientId || excludesPath(context.path)) return;
@@ -97,23 +202,26 @@
         payload.path = redactUrl(payload.path);
       }
       envelope.clientId = cfg.clientId;
-      var url = (cfg.apiUrl || defaultEndpoint()).replace(/\/$/, '');
-      var body = JSON.stringify(envelope);
-      // Prefer fetch(keepalive: true) with text/plain to avoid both CORS preflight and browser
-      // privacy filters that block Ping beacons; fall back to sendBeacon if fetch is unavailable.
-      if (typeof fetch === 'function') {
-        fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-          body: body,
-          keepalive: true,
-          credentials: 'omit',
-        }).catch(function () {});
+      var maxBatch = cfg.maxBatchSize > 0 ? cfg.maxBatchSize : 1;
+      if (maxBatch <= 1) {
+        var body = JSON.stringify(envelope);
+        transmitRaw(body, false);
         return;
       }
-      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-        var blob = new Blob([body], { type: 'text/plain;charset=UTF-8' });
-        navigator.sendBeacon(url, blob);
+      if (queue.length >= MAX_QUEUED_EVENTS) {
+        queue.shift();
+      }
+      queue.push(envelope);
+      if (queue.length >= maxBatch) {
+        flush(false);
+        return;
+      }
+      if (flushTimer === null) {
+        var delay = cfg.flushIntervalMs >= 0 ? cfg.flushIntervalMs : DEFAULT_FLUSH_INTERVAL_MS;
+        flushTimer = setTimeout(function () {
+          flushTimer = null;
+          flush(false);
+        }, delay);
       }
     } catch (_) {}
   }
@@ -180,7 +288,11 @@
     if (!name) return;
     send({
       type: 'track',
-      payload: basePayload(context, { name: String(name), eventId: options && options.eventId, properties: mergeProps(props) }),
+      payload: basePayload(context, {
+        name: String(name),
+        eventId: normalizeEventId(options && options.eventId),
+        properties: mergeProps(props),
+      }),
     }, context);
   }
 
@@ -303,10 +415,15 @@
       if (a.excludePaths) cfg.excludePaths = strings(a.excludePaths);
       if (a.redactParams) cfg.redactParams = ['token', 'key', 'email'].concat(strings(a.redactParams).map(function (name) { return name.toLowerCase(); }));
       if (a.globalProperties) cfg.globalProperties = Object.assign({}, cfg.globalProperties, a.globalProperties);
+      if (typeof a.maxBatchSize === 'number' && a.maxBatchSize >= 1) cfg.maxBatchSize = Math.floor(a.maxBatchSize);
+      if (typeof a.flushIntervalMs === 'number' && a.flushIntervalMs >= 0) cfg.flushIntervalMs = Math.floor(a.flushIntervalMs);
       if (cfg.clientId) {
+        bindFlushListeners();
         pending.splice(0).forEach(run);
         if (!booting) bindAutoListeners();
       }
+    } else if (cmd === 'flush') {
+      flush(Boolean(a));
     } else if (cmd === 'track') {
       track(a, b, context, c);
     } else if (cmd === 'screenView') {
@@ -314,9 +431,15 @@
     } else if (cmd === 'identify') {
       identify(a, b, context);
     } else if (cmd === 'alias') {
-      if (a) {
-        profileId = String(a);
-        send({ type: 'alias', payload: { profileId: profileId, deviceId: b, timestamp: context.timestamp } }, context);
+      var trimmedProfile = typeof a === 'string' ? a.trim() : '';
+      var trimmedDevice = typeof b === 'string' ? b.trim() : '';
+      if (trimmedProfile) {
+        profileId = trimmedProfile;
+        // Server requires distinct non-empty deviceId and profileId; skip in cookieless mode so
+        // an incomplete alias never rejects the whole micro-batch with HTTP 400.
+        if (trimmedDevice && trimmedDevice !== trimmedProfile) {
+          send({ type: 'alias', payload: { profileId: trimmedProfile, deviceId: trimmedDevice, timestamp: context.timestamp } }, context);
+        }
       }
     } else if (cmd === 'increment' || cmd === 'decrement') {
       if (a) {
@@ -330,9 +453,9 @@
         type: 'revenue',
         payload: basePayload(context, {
           name: '$revenue',
-          eventId: args[4] && args[4].eventId,
+          eventId: normalizeEventId(args[4] && args[4].eventId),
           revenue: Number(a) || 0,
-          currency: (b || 'USD').toUpperCase(),
+          currency: normalizeCurrency(b),
           properties: mergeProps(c),
         }),
       }, context);
@@ -353,7 +476,7 @@
 
   var s = scriptEl();
   if (s && s.getAttribute('data-client-id')) {
-    run(['init', {
+    var initOpts = {
       clientId: s.getAttribute('data-client-id'),
       apiUrl: s.getAttribute('data-api-url') || defaultEndpoint(),
       trackScreenViews: s.getAttribute('data-track-screen-views') !== 'false',
@@ -361,7 +484,14 @@
       trackAttributes: s.getAttribute('data-track-attributes') !== 'false',
       excludePaths: listAttribute(s, 'data-exclude-paths'),
       redactParams: listAttribute(s, 'data-redact-params'),
-    }]);
+    };
+    var attrBatch = Number(s.getAttribute('data-max-batch-size'));
+    if (attrBatch >= 1) initOpts.maxBatchSize = attrBatch;
+    var attrFlush = s.getAttribute('data-flush-interval-ms');
+    if (attrFlush !== null && attrFlush !== '' && !isNaN(Number(attrFlush)) && Number(attrFlush) >= 0) {
+      initOpts.flushIntervalMs = Number(attrFlush);
+    }
+    run(['init', initOpts]);
   } else {
     // Client helpers may queue events before the inline configuration runs.
     var initIndex = prevTd.findIndex(function (args) { return args[0] === 'init'; });

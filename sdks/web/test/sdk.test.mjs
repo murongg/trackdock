@@ -395,6 +395,17 @@ test('zero-config default micro-batches same-tick events into one POST and flush
     client.track('big_3', { blob: bigText });
     client.flush();
     assert.equal(sent.length, 3, '60KB+ total batch should split into two safe keepalive POSTs');
+
+    // 4. Invalid alias (cookieless missing deviceId or identical IDs) and blank eventId must never
+    // poison sibling events in the same micro-batch.
+    client.alias('synth_u2');
+    client.alias('synth_u2', 'synth_u2');
+    client.track('valid_after_bad_alias', { ok: true }, { eventId: '   ' });
+    client.flush();
+    assert.equal(sent.length, 4);
+    assert.equal(sent[3].body.type, 'track');
+    assert.equal(sent[3].body.payload.name, 'valid_after_bad_alias');
+    assert.equal(sent[3].body.payload.eventId, undefined);
   } finally {
     client.destroy();
     globalThis.fetch = prevFetch;

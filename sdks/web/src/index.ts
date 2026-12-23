@@ -67,9 +67,22 @@ export interface AiGenerationInput {
 const DEVICE_STORAGE_KEY = 'td_device_id';
 const DEFAULT_MAX_BATCH_SIZE = 10;
 const DEFAULT_FLUSH_INTERVAL_MS = 150;
+const MAX_QUEUED_EVENTS = 1000;
 // Stay comfortably under the browser 64KB keepalive / sendBeacon payload ceiling (including UTF-8 overhead).
 const MAX_KEEPALIVE_BATCH_BYTES = 48_000;
 const MAX_KEEPALIVE_SINGLE_BYTES = 60_000;
+
+function normalizeEventId(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return undefined;
+  return trimmed;
+}
+
+function normalizeCurrency(raw?: string): string {
+  const cleaned = (raw ?? 'USD').trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(cleaned) ? cleaned : 'USD';
+}
 
 const AUTOMATION_GLOBAL_KEYS = [
   '__playwright__binding__',
@@ -204,7 +217,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       type: 'track',
       payload: {
         name,
-        eventId: options.eventId,
+        eventId: normalizeEventId(options.eventId),
         deviceId: this.deviceId,
         profileId: this.profileId,
         path: typeof window !== 'undefined' ? window.location.pathname : '',
@@ -275,13 +288,22 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
   }
 
   alias(profileId: string, deviceId?: string): void {
-    this.profileId = profileId;
+    const resolvedProfile = typeof profileId === 'string' ? profileId.trim() : '';
+    const resolvedDevice = typeof (deviceId ?? this.deviceId) === 'string'
+      ? (deviceId ?? this.deviceId)!.trim()
+      : '';
+    if (resolvedProfile) {
+      this.profileId = resolvedProfile;
+    }
+    // Server rejects alias without two distinct non-empty IDs with HTTP 400, which would reject
+    // sibling events in the same micro-batch (especially in cookieless mode where deviceId is unset).
+    if (!resolvedProfile || !resolvedDevice || resolvedProfile === resolvedDevice) return;
     this.enqueue({
       clientId: this.clientId,
       type: 'alias',
       payload: {
-        deviceId: deviceId ?? this.deviceId,
-        profileId,
+        deviceId: resolvedDevice,
+        profileId: resolvedProfile,
         timestamp: Date.now(),
       },
     });
@@ -323,7 +345,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       type: 'revenue',
       payload: {
         name: '$revenue',
-        eventId: options.eventId,
+        eventId: normalizeEventId(options.eventId),
         deviceId: this.deviceId,
         profileId: this.profileId,
         path: typeof window !== 'undefined' ? window.location.pathname : '',
@@ -335,7 +357,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
         utmTerm: utm.utmTerm,
         utmContent: utm.utmContent,
         revenue: amount,
-        currency: currency.toUpperCase(),
+        currency: normalizeCurrency(currency),
         timestamp: Date.now(),
         ...(clientSignals.length > 0 ? { clientSignals } : {}),
         properties: { ...this.globalProperties, ...properties },
@@ -436,6 +458,9 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
         return;
       }
       this.queue.push(envelope);
+      if (this.queue.length > MAX_QUEUED_EVENTS) {
+        this.queue.splice(0, this.queue.length - MAX_QUEUED_EVENTS);
+      }
       if (this.queue.length >= maxBatch) {
         this.flush();
       } else {

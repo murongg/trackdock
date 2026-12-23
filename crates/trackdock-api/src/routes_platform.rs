@@ -7,9 +7,10 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trackdock_core::{
-    AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord, ClientMode, ClientRecord,
-    DashboardRecord, DateRange, MetricAgg, MetricsQuery, OrgInviteRecord, OrgMemberRecord,
-    OrgMembershipSummary, OrgRole, OrganizationRecord, ProjectRecord, ProjectSettings, ProjectType, ReplaySegment,
+    mask_webhook_secret_hint, AiObservabilityResult, AlertDeliveryRecord, AlertRuleRecord,
+    ClientMode, ClientRecord, DashboardRecord, DateRange, MetricAgg, MetricsQuery,
+    OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord,
+    PaymentWebhookProvider, ProjectRecord, ProjectSettings, ProjectType, ReplaySegment,
     ReplaySessionSummary, SeriesSpec, ShareLinkRecord, TimeBucket, TrackdockError, TrendQuery,
 };
 use trackdock_ingest::{
@@ -1017,6 +1018,147 @@ async fn hydrate_webhook_attribution(state: &AppState, ev: &mut trackdock_core::
     }
 }
 
+fn env_payment_webhook_secret(provider: PaymentWebhookProvider) -> Option<String> {
+    let raw = match provider {
+        PaymentWebhookProvider::Stripe => std::env::var("TRACKDOCK_STRIPE_WEBHOOK_SECRET").ok(),
+        PaymentWebhookProvider::Polar => std::env::var("TRACKDOCK_POLAR_WEBHOOK_SECRET").ok(),
+        PaymentWebhookProvider::Dodo => std::env::var("TRACKDOCK_DODO_WEBHOOK_SECRET")
+            .ok()
+            .or_else(|| std::env::var("DODO_PAYMENTS_WEBHOOK_SECRET").ok()),
+    };
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+#[derive(Serialize)]
+pub struct PaymentWebhookSettingView {
+    provider: PaymentWebhookProvider,
+    configured: bool,
+    source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at_ms: Option<i64>,
+}
+
+fn build_payment_webhook_view(
+    provider: PaymentWebhookProvider,
+    record: Option<&trackdock_core::ProjectPaymentWebhookRecord>,
+) -> PaymentWebhookSettingView {
+    if let Some(rec) = record {
+        PaymentWebhookSettingView {
+            provider,
+            configured: true,
+            source: "project",
+            secret_hint: Some(rec.secret_hint.clone()),
+            updated_at_ms: Some(rec.updated_at_ms),
+        }
+    } else if env_payment_webhook_secret(provider).is_some() {
+        PaymentWebhookSettingView {
+            provider,
+            configured: true,
+            source: "env",
+            secret_hint: None,
+            updated_at_ms: None,
+        }
+    } else {
+        PaymentWebhookSettingView {
+            provider,
+            configured: false,
+            source: "none",
+            secret_hint: None,
+            updated_at_ms: None,
+        }
+    }
+}
+
+pub async fn list_payment_webhook_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let project_id = resolve_read_project(&state, &headers).await?;
+    let rows = state.meta.list_project_payment_webhooks(project_id).await?;
+    let by_provider: std::collections::HashMap<_, _> =
+        rows.into_iter().map(|r| (r.provider, r)).collect();
+    let webhooks: Vec<PaymentWebhookSettingView> = PaymentWebhookProvider::ALL
+        .into_iter()
+        .map(|provider| build_payment_webhook_view(provider, by_provider.get(&provider)))
+        .collect();
+    Ok(Json(json!({ "webhooks": webhooks })))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertPaymentWebhookRequest {
+    pub signing_secret: String,
+}
+
+pub async fn upsert_payment_webhook_setting(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(raw_provider): Path<String>,
+    Json(req): Json<UpsertPaymentWebhookRequest>,
+) -> Result<Json<PaymentWebhookSettingView>, ApiError> {
+    let project_id = resolve_write_project(&state, &headers).await?;
+    let provider = PaymentWebhookProvider::from_str_opt(&raw_provider).ok_or_else(|| {
+        TrackdockError::InvalidInput(format!("unsupported payment webhook provider: {raw_provider}"))
+    })?;
+    let secret = req.signing_secret.trim();
+    if secret.is_empty() || secret.len() > 512 {
+        return Err(TrackdockError::InvalidInput(
+            "signing_secret must be between 1 and 512 characters".into(),
+        )
+        .into());
+    }
+    let hint = mask_webhook_secret_hint(secret);
+    let saved = state
+        .meta
+        .upsert_project_payment_webhook(project_id, provider, secret, &hint)
+        .await?;
+    Ok(Json(build_payment_webhook_view(provider, Some(&saved))))
+}
+
+pub async fn delete_payment_webhook_setting(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(raw_provider): Path<String>,
+) -> Result<Json<PaymentWebhookSettingView>, ApiError> {
+    let project_id = resolve_write_project(&state, &headers).await?;
+    let provider = PaymentWebhookProvider::from_str_opt(&raw_provider).ok_or_else(|| {
+        TrackdockError::InvalidInput(format!("unsupported payment webhook provider: {raw_provider}"))
+    })?;
+    state
+        .meta
+        .delete_project_payment_webhook(project_id, provider)
+        .await?;
+    Ok(Json(build_payment_webhook_view(provider, None)))
+}
+
+/// Resolves the target project client and effective webhook signing secret.
+/// Precedence: project-scoped secret in metadata DB -> global env var fallback.
+/// When auth is enforced and neither secret is configured, require a Root client so public
+/// browser `td_pub_...` IDs cannot forge `$revenue` webhooks.
+async fn resolve_payment_webhook_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+    cid: Option<String>,
+    provider: PaymentWebhookProvider,
+) -> Result<(ClientRecord, Option<String>), ApiError> {
+    let client = resolve_client_with_scope(state, headers, cid.clone(), AccessScope::Write).await?;
+    let project_secret = state
+        .meta
+        .get_project_payment_webhook(client.project_id, provider)
+        .await?
+        .map(|rec| rec.signing_secret)
+        .filter(|s| !s.trim().is_empty());
+    let secret = project_secret.or_else(|| env_payment_webhook_secret(provider));
+
+    if secret.is_none() && is_auth_enforced(state).await? {
+        let root_client =
+            resolve_client_with_scope(state, headers, cid, AccessScope::Root).await?;
+        return Ok((root_client, None));
+    }
+    Ok((client, secret))
+}
+
 pub async fn webhook_stripe(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1024,18 +1166,9 @@ pub async fn webhook_stripe(
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     let ingest = state.dispatcher.begin_ingest().await;
-    let secret = std::env::var("TRACKDOCK_STRIPE_WEBHOOK_SECRET")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let client = if secret.is_some() || !is_auth_enforced(&state).await? {
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?
-    } else {
-        // When auth is enforced and no Stripe webhook secret is configured, require a protected
-        // Root client so public browser `td_pub_...` IDs cannot forge `$revenue` webhooks.
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Root).await?
-    };
+    let (client, secret) =
+        resolve_payment_webhook_auth(&state, &headers, query.cid, PaymentWebhookProvider::Stripe)
+            .await?;
 
     if let Some(secret) = secret {
         let sig = headers
@@ -1066,16 +1199,9 @@ pub async fn webhook_polar(
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     let ingest = state.dispatcher.begin_ingest().await;
-    let secret = std::env::var("TRACKDOCK_POLAR_WEBHOOK_SECRET")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let client = if secret.is_some() || !is_auth_enforced(&state).await? {
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?
-    } else {
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Root).await?
-    };
+    let (client, secret) =
+        resolve_payment_webhook_auth(&state, &headers, query.cid, PaymentWebhookProvider::Polar)
+            .await?;
 
     if let Some(secret) = secret {
         let verified = if let (Some(wh_id), Some(wh_ts), Some(wh_sig)) = (
@@ -1116,19 +1242,9 @@ pub async fn webhook_dodo(
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
     let ingest = state.dispatcher.begin_ingest().await;
-    let secret = std::env::var("TRACKDOCK_DODO_WEBHOOK_SECRET")
-        .ok()
-        .or_else(|| std::env::var("DODO_PAYMENTS_WEBHOOK_SECRET").ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let client = if secret.is_some() || !is_auth_enforced(&state).await? {
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Write).await?
-    } else {
-        // When auth is enforced and no Dodo webhook secret is configured, require a protected
-        // Root client so public browser `td_pub_...` IDs cannot forge `$revenue` webhooks.
-        resolve_client_with_scope(&state, &headers, query.cid, AccessScope::Root).await?
-    };
+    let (client, secret) =
+        resolve_payment_webhook_auth(&state, &headers, query.cid, PaymentWebhookProvider::Dodo)
+            .await?;
 
     if let Some(secret) = secret {
         let verified = if let (Some(wh_id), Some(wh_ts), Some(wh_sig)) = (

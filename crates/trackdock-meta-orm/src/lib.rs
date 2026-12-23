@@ -19,17 +19,18 @@ use trackdock_core::{
     AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
     ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings,
     LinkOAuthResult, MetadataStore, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary,
-    OrgRole, OrganizationRecord, ProjectRecord, ProjectSettings, ProjectType, ProjectWidgetRecord,
-    ShareLinkRecord, TrackdockError, TrackdockResult, UserOAuthAccountRecord, UserRecord,
-    WidgetOptions, WidgetType,
+    OrgRole, OrganizationRecord, PaymentWebhookProvider, ProjectPaymentWebhookRecord,
+    ProjectRecord, ProjectSettings, ProjectType, ProjectWidgetRecord, ShareLinkRecord,
+    TrackdockError, TrackdockResult, UserOAuthAccountRecord, UserRecord, WidgetOptions,
+    WidgetType,
 };
 use trackdock_ingest::hash_secret;
 use uuid::Uuid;
 
 use crate::entities::{
     alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards,
-    event_receipts, org_invitations, org_members, organizations, project_widgets, projects,
-    share_links, system_state, user_oauth_accounts, users,
+    event_receipts, org_invitations, org_members, organizations, project_payment_webhooks,
+    project_widgets, projects, share_links, system_state, user_oauth_accounts, users,
 };
 
 fn role_rank(role: OrgRole) -> u8 {
@@ -453,6 +454,20 @@ fn to_widget_record(m: project_widgets::Model) -> ProjectWidgetRecord {
         token: m.token,
         enabled: m.enabled,
         options,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
+}
+
+fn to_payment_webhook_record(m: project_payment_webhooks::Model) -> ProjectPaymentWebhookRecord {
+    let provider =
+        PaymentWebhookProvider::from_str_opt(&m.provider).unwrap_or(PaymentWebhookProvider::Stripe);
+    ProjectPaymentWebhookRecord {
+        id: m.id,
+        project_id: m.project_id,
+        provider,
+        signing_secret: m.signing_secret,
+        secret_hint: m.secret_hint,
         created_at_ms: m.created_at,
         updated_at_ms: m.updated_at,
     }
@@ -1580,6 +1595,88 @@ impl MetadataStore for SeaOrmMetadataStore {
         Ok(row.map(to_widget_record))
     }
 
+    async fn list_project_payment_webhooks(
+        &self,
+        project_id: Uuid,
+    ) -> TrackdockResult<Vec<ProjectPaymentWebhookRecord>> {
+        let rows = project_payment_webhooks::Entity::find()
+            .filter(project_payment_webhooks::Column::ProjectId.eq(project_id))
+            .order_by_asc(project_payment_webhooks::Column::Provider)
+            .all(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(rows.into_iter().map(to_payment_webhook_record).collect())
+    }
+
+    async fn get_project_payment_webhook(
+        &self,
+        project_id: Uuid,
+        provider: PaymentWebhookProvider,
+    ) -> TrackdockResult<Option<ProjectPaymentWebhookRecord>> {
+        let row = project_payment_webhooks::Entity::find()
+            .filter(project_payment_webhooks::Column::ProjectId.eq(project_id))
+            .filter(project_payment_webhooks::Column::Provider.eq(provider.as_str()))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_payment_webhook_record))
+    }
+
+    async fn upsert_project_payment_webhook(
+        &self,
+        project_id: Uuid,
+        provider: PaymentWebhookProvider,
+        signing_secret: &str,
+        secret_hint: &str,
+    ) -> TrackdockResult<ProjectPaymentWebhookRecord> {
+        let now = Utc::now().timestamp_millis();
+        let provider_str = provider.as_str().to_string();
+
+        let existing = project_payment_webhooks::Entity::find()
+            .filter(project_payment_webhooks::Column::ProjectId.eq(project_id))
+            .filter(project_payment_webhooks::Column::Provider.eq(provider_str.as_str()))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?;
+
+        if let Some(row) = existing {
+            let mut active: project_payment_webhooks::ActiveModel = row.into();
+            active.signing_secret = Set(signing_secret.to_string());
+            active.secret_hint = Set(secret_hint.to_string());
+            active.updated_at = Set(now);
+            let updated = active.update(&self.write_db).await.map_err(map_db)?;
+            return Ok(to_payment_webhook_record(updated));
+        }
+
+        let inserted = project_payment_webhooks::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            project_id: Set(project_id),
+            provider: Set(provider_str),
+            signing_secret: Set(signing_secret.to_string()),
+            secret_hint: Set(secret_hint.to_string()),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_payment_webhook_record(inserted))
+    }
+
+    async fn delete_project_payment_webhook(
+        &self,
+        project_id: Uuid,
+        provider: PaymentWebhookProvider,
+    ) -> TrackdockResult<bool> {
+        let res = project_payment_webhooks::Entity::delete_many()
+            .filter(project_payment_webhooks::Column::ProjectId.eq(project_id))
+            .filter(project_payment_webhooks::Column::Provider.eq(provider.as_str()))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
     async fn count_users(&self) -> TrackdockResult<u64> {
         users::Entity::find()
             .count(&self.read_db)
@@ -2558,6 +2655,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             "alert_deliveries": alert_deliveries::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "share_links": share_links::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "project_widgets": project_widgets::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "project_payment_webhooks": project_payment_webhooks::Entity::find().all(&self.read_db).await.map_err(map_db)?,
         }))
     }
 
@@ -2604,6 +2702,10 @@ impl MetadataStore for SeaOrmMetadataStore {
         let widgets: Vec<project_widgets::Model> =
             serde_json::from_value(parse_vec("project_widgets")).map_err(|e| {
                 TrackdockError::InvalidInput(format!("snapshot project_widgets: {e}"))
+            })?;
+        let payment_webhooks: Vec<project_payment_webhooks::Model> =
+            serde_json::from_value(parse_vec("project_payment_webhooks")).map_err(|e| {
+                TrackdockError::InvalidInput(format!("snapshot project_payment_webhooks: {e}"))
             })?;
 
         let project_count = projs.len();
@@ -2738,6 +2840,17 @@ impl MetadataStore for SeaOrmMetadataStore {
             let _ = project_widgets::Entity::insert(am)
                 .on_conflict(
                     OnConflict::column(project_widgets::Column::Id)
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await;
+        }
+        for row in payment_webhooks {
+            let am: project_payment_webhooks::ActiveModel = row.into();
+            let _ = project_payment_webhooks::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::column(project_payment_webhooks::Column::Id)
                         .do_nothing()
                         .to_owned(),
                 )
@@ -3128,6 +3241,41 @@ macro_rules! delegate_metadata_store {
                 token: &str,
             ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectWidgetRecord>> {
                 self.$field.resolve_project_widget(token).await
+            }
+            async fn list_project_payment_webhooks(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Vec<trackdock_core::ProjectPaymentWebhookRecord>> {
+                self.$field.list_project_payment_webhooks(project_id).await
+            }
+            async fn get_project_payment_webhook(
+                &self,
+                project_id: uuid::Uuid,
+                provider: trackdock_core::PaymentWebhookProvider,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectPaymentWebhookRecord>> {
+                self.$field
+                    .get_project_payment_webhook(project_id, provider)
+                    .await
+            }
+            async fn upsert_project_payment_webhook(
+                &self,
+                project_id: uuid::Uuid,
+                provider: trackdock_core::PaymentWebhookProvider,
+                signing_secret: &str,
+                secret_hint: &str,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ProjectPaymentWebhookRecord> {
+                self.$field
+                    .upsert_project_payment_webhook(project_id, provider, signing_secret, secret_hint)
+                    .await
+            }
+            async fn delete_project_payment_webhook(
+                &self,
+                project_id: uuid::Uuid,
+                provider: trackdock_core::PaymentWebhookProvider,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field
+                    .delete_project_payment_webhook(project_id, provider)
+                    .await
             }
             async fn count_users(&self) -> trackdock_core::TrackdockResult<u64> {
                 self.$field.count_users().await

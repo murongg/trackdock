@@ -573,6 +573,70 @@ pub struct ProjectWidgetRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentWebhookProvider {
+    Stripe,
+    Polar,
+    Dodo,
+}
+
+impl PaymentWebhookProvider {
+    pub const ALL: [Self; 3] = [Self::Stripe, Self::Polar, Self::Dodo];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stripe => "stripe",
+            Self::Polar => "polar",
+            Self::Dodo => "dodo",
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stripe" => Some(Self::Stripe),
+            "polar" => Some(Self::Polar),
+            "dodo" | "dodopayments" => Some(Self::Dodo),
+            _ => None,
+        }
+    }
+}
+
+/// Internal project-level payment webhook secret record.
+/// Deliberately does not derive `Serialize` so raw signing secrets can never leak over HTTP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPaymentWebhookRecord {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub provider: PaymentWebhookProvider,
+    pub signing_secret: String,
+    pub secret_hint: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Formats a safe display hint (e.g. `whsec_••••abcd`) without exposing the raw webhook secret.
+pub fn mask_webhook_secret_hint(secret: &str) -> String {
+    let trimmed = secret.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "••••".to_string();
+    }
+    let prefix_len = if let Some(idx) = trimmed.find('_') {
+        let p = trimmed[..=idx].chars().count();
+        if p <= 8 && p + 4 < chars.len() {
+            p
+        } else {
+            2
+        }
+    } else {
+        2
+    };
+    let prefix: String = chars[..prefix_len].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}••••{suffix}")
+}
+
 fn default_org_status() -> String {
     "active".to_string()
 }

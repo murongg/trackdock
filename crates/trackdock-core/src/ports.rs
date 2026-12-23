@@ -14,8 +14,9 @@ use crate::{
     LiveEventDto,
     LiveStatsResult, MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord,
     OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
-    ProfileListPage, ProfileListQuery, ProfileMutation, ProfileTimelineQuery, ProjectRecord,
-    ProjectSettings, ProjectWidgetRecord, ReplaySegment, ReplaySessionSummary, RetentionQuery,
+    PaymentWebhookProvider, ProfileListPage, ProfileListQuery, ProfileMutation,
+    ProfileTimelineQuery, ProjectPaymentWebhookRecord, ProjectRecord, ProjectSettings,
+    ProjectWidgetRecord, ReplaySegment, ReplaySessionSummary, RetentionQuery,
     RetentionResult, SearchEnginesQuery, SearchEnginesResult, SessionBreakdownQuery, SessionDelta,
     SessionListPage, SessionListQuery,
     ShareLinkRecord, TimelinePage, TrackdockResult, TrendQuery, TrendResult,
@@ -409,6 +410,28 @@ pub trait MetadataStore: Send + Sync {
         &self,
         token: &str,
     ) -> TrackdockResult<Option<ProjectWidgetRecord>>;
+
+    async fn list_project_payment_webhooks(
+        &self,
+        project_id: Uuid,
+    ) -> TrackdockResult<Vec<ProjectPaymentWebhookRecord>>;
+    async fn get_project_payment_webhook(
+        &self,
+        project_id: Uuid,
+        provider: PaymentWebhookProvider,
+    ) -> TrackdockResult<Option<ProjectPaymentWebhookRecord>>;
+    async fn upsert_project_payment_webhook(
+        &self,
+        project_id: Uuid,
+        provider: PaymentWebhookProvider,
+        signing_secret: &str,
+        secret_hint: &str,
+    ) -> TrackdockResult<ProjectPaymentWebhookRecord>;
+    async fn delete_project_payment_webhook(
+        &self,
+        project_id: Uuid,
+        provider: PaymentWebhookProvider,
+    ) -> TrackdockResult<bool>;
 
     async fn count_users(&self) -> TrackdockResult<u64>;
     async fn register_user(

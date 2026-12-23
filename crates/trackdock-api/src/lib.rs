@@ -210,6 +210,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/geo/search-engines", post(query_search_engines))
         .route("/v1/geo/audit", post(run_geo_audit))
         // Payment Revenue Webhooks (Stripe / Polar / Dodo Payments)
+        .route(
+            "/v1/webhooks/settings",
+            get(routes_platform::list_payment_webhook_settings),
+        )
+        .route(
+            "/v1/webhooks/settings/{provider}",
+            put(routes_platform::upsert_payment_webhook_setting)
+                .delete(routes_platform::delete_payment_webhook_setting),
+        )
         .route("/v1/webhooks/stripe", post(routes_platform::webhook_stripe))
         .route("/v1/webhooks/polar", post(routes_platform::webhook_polar))
         .route("/v1/webhooks/dodo", post(routes_platform::webhook_dodo))

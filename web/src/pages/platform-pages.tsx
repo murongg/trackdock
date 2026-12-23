@@ -53,6 +53,8 @@ import {
   type AuthStatusDto,
   type ClientDto,
   type OrgMembershipDto,
+  type PaymentWebhookProvider,
+  type PaymentWebhookSettingDto,
   type ProjectDto,
   type ProjectType,
   type ShareLinkDto,
@@ -532,6 +534,17 @@ export function SettingsPage({
 
   const [clients, setClients] = useState<ClientDto[]>([]);
   const [shares, setShares] = useState<ShareLinkDto[]>([]);
+  const [paymentWebhooks, setPaymentWebhooks] = useState<Record<PaymentWebhookProvider, PaymentWebhookSettingDto | undefined>>({
+    stripe: undefined,
+    polar: undefined,
+    dodo: undefined,
+  });
+  const [webhookSecretDrafts, setWebhookSecretDrafts] = useState<Record<PaymentWebhookProvider, string>>({
+    stripe: '',
+    polar: '',
+    dodo: '',
+  });
+  const [webhookBusy, setWebhookBusy] = useState<PaymentWebhookProvider | null>(null);
   const [newKeyName, setNewKeyName] = useState('');
   const [keyCors, setKeyCors] = useState('');
   const [newKeyMode, setNewKeyMode] = useState<'write' | 'read' | 'root'>('write');
@@ -580,12 +593,22 @@ export function SettingsPage({
   const loadSettingsData = useCallback(async () => {
     if (!clientId) return;
     try {
-      const [cRes, sRes] = await Promise.all([
+      const [cRes, sRes, wRes] = await Promise.all([
         trackdockApi.listClients(clientId),
         trackdockApi.listShares(clientId),
+        trackdockApi.listPaymentWebhookSettings(clientId).catch(() => ({ webhooks: [] })),
       ]);
       setClients(cRes.clients);
       setShares(sRes.shares);
+      const byProvider: Record<PaymentWebhookProvider, PaymentWebhookSettingDto | undefined> = {
+        stripe: undefined,
+        polar: undefined,
+        dodo: undefined,
+      };
+      for (const item of wRes.webhooks) {
+        byProvider[item.provider] = item;
+      }
+      setPaymentWebhooks(byProvider);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to load project settings');
     }
@@ -1122,27 +1145,116 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
               <CardDescription>{t('settings.webhooks.desc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
-                <div>
-                  <div className="font-semibold">{t('settings.webhooks.stripe')}</div>
-                  <div className="font-mono text-[11px] text-muted-foreground">{stripeWebhookUrl}</div>
-                </div>
-                <CopyButton value={stripeWebhookUrl} />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
-                <div>
-                  <div className="font-semibold">{t('settings.webhooks.polar')}</div>
-                  <div className="font-mono text-[11px] text-muted-foreground">{polarWebhookUrl}</div>
-                </div>
-                <CopyButton value={polarWebhookUrl} />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/20 px-3 py-2">
-                <div>
-                  <div className="font-semibold">{t('settings.webhooks.dodo')}</div>
-                  <div className="font-mono text-[11px] text-muted-foreground">{dodoWebhookUrl}</div>
-                </div>
-                <CopyButton value={dodoWebhookUrl} />
-              </div>
+              {(
+                [
+                  { provider: 'stripe', label: t('settings.webhooks.stripe'), url: stripeWebhookUrl },
+                  { provider: 'polar', label: t('settings.webhooks.polar'), url: polarWebhookUrl },
+                  { provider: 'dodo', label: t('settings.webhooks.dodo'), url: dodoWebhookUrl },
+                ] as const
+              ).map(({ provider, label, url }) => {
+                const setting = paymentWebhooks[provider];
+                const draft = webhookSecretDrafts[provider];
+                const isBusy = webhookBusy === provider;
+                const badgeStatus =
+                  setting?.source === 'project'
+                    ? 'success'
+                    : setting?.source === 'env'
+                      ? 'info'
+                      : 'neutral';
+                const badgeLabel =
+                  setting?.source === 'project'
+                    ? t('settings.webhooks.statusProject', { hint: setting.secret_hint ?? '••••' })
+                    : setting?.source === 'env'
+                      ? t('settings.webhooks.statusEnv')
+                      : t('settings.webhooks.statusNone');
+
+                return (
+                  <div
+                    key={provider}
+                    className="space-y-2 rounded-lg border border-border bg-muted/20 px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">{label}</span>
+                          <AnimatedBadge status={badgeStatus} size="sm" showIcon={false}>
+                            {badgeLabel}
+                          </AnimatedBadge>
+                        </div>
+                        <div className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
+                          {url}
+                        </div>
+                      </div>
+                      <CopyButton value={url} />
+                    </div>
+                    {canWrite && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <div className="min-w-[220px] flex-1">
+                          <Input
+                            type="password"
+                            autoComplete="new-password"
+                            value={draft}
+                            onChange={(val) =>
+                              setWebhookSecretDrafts((prev) => ({ ...prev, [provider]: val }))
+                            }
+                            placeholder={t('settings.webhooks.secretPlaceholder')}
+                          />
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy || !draft.trim()}
+                          onClick={async () => {
+                            if (!clientId || !draft.trim()) return;
+                            setWebhookBusy(provider);
+                            try {
+                              const updated = await trackdockApi.upsertPaymentWebhookSetting(
+                                clientId,
+                                provider,
+                                draft.trim(),
+                              );
+                              setPaymentWebhooks((prev) => ({ ...prev, [provider]: updated }));
+                              setWebhookSecretDrafts((prev) => ({ ...prev, [provider]: '' }));
+                              toast.success(t('settings.webhooks.saved'));
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : 'Failed to save secret');
+                            } finally {
+                              setWebhookBusy(null);
+                            }
+                          }}
+                        >
+                          {t('common.save')}
+                        </Button>
+                        {setting?.source === 'project' && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              if (!clientId) return;
+                              setWebhookBusy(provider);
+                              try {
+                                const updated = await trackdockApi.deletePaymentWebhookSetting(
+                                  clientId,
+                                  provider,
+                                );
+                                setPaymentWebhooks((prev) => ({ ...prev, [provider]: updated }));
+                                toast.success(t('settings.webhooks.cleared'));
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : 'Failed to remove secret');
+                              } finally {
+                                setWebhookBusy(null);
+                              }
+                            }}
+                          >
+                            {t('settings.webhooks.clearBtn')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </CardContent>
           </Card>
         </div>

@@ -728,6 +728,16 @@ async function apiFetch<T>(
   return (await resp.json()) as T;
 }
 
+export type PaymentWebhookProvider = 'stripe' | 'polar' | 'dodo';
+
+export interface PaymentWebhookSettingDto {
+  provider: PaymentWebhookProvider;
+  configured: boolean;
+  source: 'project' | 'env' | 'none';
+  secret_hint?: string;
+  updated_at_ms?: number;
+}
+
 export const trackdockApi = {
   health: () =>
     apiFetch<{ status: string; version: string; topology: Record<string, string> }>('/healthz', ''),
@@ -1183,6 +1193,24 @@ export const trackdockApi = {
 
   listWidgets: (cid: string) =>
     apiFetch<{ widgets: ProjectWidgetDto[] }>('/v1/widgets', cid),
+
+  listPaymentWebhookSettings: (cid: string) =>
+    apiFetch<{ webhooks: PaymentWebhookSettingDto[] }>('/v1/webhooks/settings', cid),
+
+  upsertPaymentWebhookSetting: (
+    cid: string,
+    provider: PaymentWebhookProvider,
+    signingSecret: string,
+  ) =>
+    apiFetch<PaymentWebhookSettingDto>(`/v1/webhooks/settings/${provider}`, cid, {
+      method: 'PUT',
+      body: JSON.stringify({ signing_secret: signingSecret }),
+    }),
+
+  deletePaymentWebhookSetting: (cid: string, provider: PaymentWebhookProvider) =>
+    apiFetch<PaymentWebhookSettingDto>(`/v1/webhooks/settings/${provider}`, cid, {
+      method: 'DELETE',
+    }),
 
   upsertWidget: (
     cid: string,

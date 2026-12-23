@@ -5779,3 +5779,160 @@ async fn ingest_strips_client_spoofed_bot_properties() {
     assert_eq!(st_bots, StatusCode::OK, "bot_metrics={bot_metrics}");
     assert_eq!(bot_metrics["pageviews"], 1);
 }
+
+#[tokio::test]
+async fn per_project_payment_webhook_secrets_isolate_projects_and_never_leak_raw_secret() {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    let (app, cid_a, _pid_a) = setup_app().await;
+
+    // Create a second independent project B in the same Trackdock instance.
+    let (st_proj, proj_b) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &cid_a,
+        "application/json",
+        Some(json!({ "name": "Second Storefront", "domain": "shop-b.example.test" })),
+    )
+    .await;
+    assert_eq!(st_proj, StatusCode::CREATED, "proj_b={proj_b}");
+    let cid_b = proj_b["client"]["client_id"]
+        .as_str()
+        .expect("project B client_id")
+        .to_string();
+
+    // Configure distinct Stripe webhook signing secrets for Project A and Project B.
+    let secret_a = "whsec_project_alpha_9981";
+    let secret_b = "whsec_project_beta_4422";
+
+    let (st_a, view_a) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/webhooks/settings/stripe",
+        &cid_a,
+        "application/json",
+        Some(json!({ "signing_secret": secret_a })),
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::OK, "view_a={view_a}");
+    assert_eq!(view_a["configured"], true);
+    assert_eq!(view_a["source"], "project");
+    assert_eq!(view_a["secret_hint"], "whsec_••••9981");
+    assert!(
+        !view_a.to_string().contains(secret_a),
+        "raw secret must never be returned: {view_a}"
+    );
+
+    let (st_b, view_b) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/webhooks/settings/stripe",
+        &cid_b,
+        "application/json",
+        Some(json!({ "signing_secret": secret_b })),
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::OK, "view_b={view_b}");
+    assert_eq!(view_b["secret_hint"], "whsec_••••4422");
+
+    // GET /v1/webhooks/settings lists all 3 providers with masked hints only.
+    let (st_list, list_a) = send_json(
+        &app,
+        Method::GET,
+        "/v1/webhooks/settings",
+        &cid_a,
+        "application/json",
+        None,
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK, "list_a={list_a}");
+    let webhooks = list_a["webhooks"].as_array().expect("webhooks array");
+    assert_eq!(webhooks.len(), 3);
+    let stripe_entry = webhooks
+        .iter()
+        .find(|w| w["provider"] == "stripe")
+        .expect("stripe entry");
+    assert_eq!(stripe_entry["source"], "project");
+    assert_eq!(stripe_entry["secret_hint"], "whsec_••••9981");
+    assert!(!list_a.to_string().contains(secret_a));
+
+    let sign_stripe = |body: &[u8], secret: &str, ts: i64| -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(body);
+        let sig = hex::encode(mac.finalize().into_bytes());
+        format!("t={ts},v1={sig}")
+    };
+
+    let now_sec = chrono::Utc::now().timestamp();
+    let payload_bytes = serde_json::to_vec(&json!({
+        "id": "evt_proj_iso_1",
+        "type": "checkout.session.completed",
+        "created": now_sec,
+        "data": {
+            "object": {
+                "id": "cs_proj_iso_1",
+                "amount_total": 4900,
+                "currency": "usd",
+                "metadata": { "profileId": "buyer_iso_1" }
+            }
+        }
+    }))
+    .unwrap();
+
+    // Signed with Project A secret -> accepted for Project A, rejected (401) for Project B.
+    let sig_a = sign_stripe(&payload_bytes, secret_a, now_sec);
+    let req_a_ok = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/v1/webhooks/stripe?cid={cid_a}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("stripe-signature", &sig_a)
+        .body(Body::from(payload_bytes.clone()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req_a_ok).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+
+    let req_b_wrong = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/v1/webhooks/stripe?cid={cid_b}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("stripe-signature", &sig_a)
+        .body(Body::from(payload_bytes.clone()))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req_b_wrong).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Signed with Project B secret -> accepted for Project B.
+    let sig_b = sign_stripe(&payload_bytes, secret_b, now_sec);
+    let req_b_ok = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/v1/webhooks/stripe?cid={cid_b}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("stripe-signature", &sig_b)
+        .body(Body::from(payload_bytes))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(req_b_ok).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+
+    // DELETE clears Project A's override cleanly.
+    let (st_del, del_view) = send_json(
+        &app,
+        Method::DELETE,
+        "/v1/webhooks/settings/stripe",
+        &cid_a,
+        "application/json",
+        None,
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::OK, "del_view={del_view}");
+    assert_eq!(del_view["source"], "none");
+    assert_eq!(del_view["configured"], false);
+}

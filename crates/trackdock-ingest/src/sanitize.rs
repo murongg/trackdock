@@ -127,6 +127,10 @@ pub struct IncomingPayload {
     pub avatar: Option<String>,
     pub property: Option<String>,
     pub value: Option<f64>,
+    /// Optional allowlisted browser automation/headless signals (e.g. `webdriver`) converted
+    /// strictly into authoritative server-side `__bot` / `__bot_reasons` tags.
+    #[serde(default)]
+    pub client_signals: Vec<String>,
     #[serde(default)]
     pub properties: Value,
 }

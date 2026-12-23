@@ -81,13 +81,22 @@ import {
 // ---------------------------------------------------------------------------
 
 const KNOWN_BRAND_BY_HOST: Array<{ match: RegExp; label: string; domain: string }> = [
-  { match: /(^|\.)google\./i, label: 'Google', domain: 'google.com' },
+  // Match specific Google AI / product subdomains before Google Search so OAuth (`accounts.google.*`)
+  // and Docs/Cloud stay distinct and Gemini is never swallowed into `Google`.
+  { match: /(^|\.)gemini\.google\.com$/i, label: 'Gemini', domain: 'gemini.google.com' },
+  { match: /(^|\.)notebooklm\.google\.com$/i, label: 'NotebookLM', domain: 'notebooklm.google.com' },
+  { match: /(^|\.)aistudio\.google\.com$/i, label: 'Google AI Studio', domain: 'aistudio.google.com' },
+  { match: /(^|\.)mail\.google\.com$/i, label: 'Gmail', domain: 'mail.google.com' },
+  {
+    match: /^(www\.|m\.|search\.|news\.|scholar\.|images\.|cse\.|lens\.)?google\.[a-z.]+$/i,
+    label: 'Google',
+    domain: 'google.com',
+  },
   { match: /(^|\.)(chatgpt\.com|chat\.openai\.com|openai\.com)$/i, label: 'ChatGPT', domain: 'chatgpt.com' },
   { match: /(^|\.)perplexity\.ai$/i, label: 'Perplexity', domain: 'perplexity.ai' },
   { match: /(^|\.)claude\.ai$/i, label: 'Claude', domain: 'claude.ai' },
   { match: /(^|\.)deepseek\.com$/i, label: 'DeepSeek', domain: 'deepseek.com' },
   { match: /(^|\.)(kimi\.moonshot\.cn|moonshot\.cn)$/i, label: 'Kimi', domain: 'kimi.moonshot.cn' },
-  { match: /(^|\.)gemini\.google\.com$/i, label: 'Gemini', domain: 'gemini.google.com' },
   { match: /(^|\.)(bing\.com|cn\.bing\.com)$/i, label: 'Bing', domain: 'bing.com' },
   { match: /(^|\.)yandex\./i, label: 'Yandex', domain: 'yandex.com' },
   { match: /(^|\.)baidu\.com$/i, label: 'Baidu', domain: 'baidu.com' },

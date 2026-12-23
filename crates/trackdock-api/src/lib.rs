@@ -805,14 +805,15 @@ async fn ingest_track(
                     _ => network.clone().unwrap_or_default(),
                 };
                 // Always strip client-supplied `__bot*` keys; only annotate non-server browser/app
-                // events using multi-category (datacenter ASN + header anomaly) bot suspicion.
+                // events using multi-category (datacenter ASN + header anomaly + client automation) suspicion.
                 trackdock_ingest::strip_bot_properties(&mut props);
                 if !verified_sender && !matches!(source, EventSource::Server | EventSource::Webhook)
                 {
-                    let suspicion = trackdock_ingest::evaluate_bot_suspicion(
+                    let suspicion = trackdock_ingest::evaluate_bot_suspicion_with_signals(
                         &asn,
                         &network_provider,
                         |k| headers.get(k)?.to_str().ok(),
+                        &p.client_signals,
                     );
                     trackdock_ingest::apply_bot_suspicion(&mut props, &suspicion);
                 }

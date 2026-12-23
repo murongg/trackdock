@@ -66,6 +66,63 @@ export interface AiGenerationInput {
 
 const DEVICE_STORAGE_KEY = 'td_device_id';
 
+const AUTOMATION_GLOBAL_KEYS = [
+  '__playwright__binding__',
+  '__pw_manual',
+  '_phantom',
+  'callPhantom',
+  '__nightmare',
+  'domAutomation',
+  'domAutomationController',
+] as const;
+
+/**
+ * Detects deterministic browser automation / headless signals so Trackdock's ingest server
+ * can tag residential-proxy headless scrapers with authoritative `__bot = "1"` metadata.
+ * Returns an empty array for normal human browsers (zero extra payload overhead).
+ */
+function detectClientAutomationSignals(): string[] {
+  const signals: string[] = [];
+  try {
+    if (typeof navigator !== 'undefined') {
+      if ((navigator as { webdriver?: unknown }).webdriver === true) {
+        signals.push('webdriver');
+      }
+      if (
+        typeof navigator.userAgent === 'string' &&
+        /HeadlessChrome|PhantomJS|Playwright|Puppeteer/i.test(navigator.userAgent)
+      ) {
+        signals.push('headless_ua');
+      }
+    }
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as Record<string, unknown>;
+      let hasAutomationGlobal = AUTOMATION_GLOBAL_KEYS.some((k) => Boolean(win[k]));
+      if (!hasAutomationGlobal && typeof document !== 'undefined' && document) {
+        for (const key of Object.keys(document as unknown as Record<string, unknown>)) {
+          if (key.startsWith('$cdc_')) {
+            hasAutomationGlobal = true;
+            break;
+          }
+        }
+      }
+      if (hasAutomationGlobal) {
+        signals.push('automation_global');
+      }
+      if (
+        window.top === window &&
+        window.outerWidth === 0 &&
+        window.outerHeight === 0
+      ) {
+        signals.push('zero_outer_window');
+      }
+    }
+  } catch {
+    // Never interrupt host app execution in restricted sandboxes.
+  }
+  return signals;
+}
+
 export class TrackdockClient<Events extends Record<keyof Events, object> = Record<string, EventProperties>> {
   private readonly clientId: string;
   private readonly endpoint: string;
@@ -136,6 +193,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
 
   private trackEvent(name: string, properties: object = {}, options: EventOptions = {}): void {
     const utm = this.readUtmParams();
+    const clientSignals = detectClientAutomationSignals();
     this.enqueue({
       clientId: this.clientId,
       type: 'track',
@@ -153,6 +211,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
         utmTerm: utm.utmTerm,
         utmContent: utm.utmContent,
         timestamp: Date.now(),
+        ...(clientSignals.length > 0 ? { clientSignals } : {}),
         properties: { ...this.globalProperties, ...properties },
       },
     });
@@ -162,6 +221,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
     const targetPath = path ?? (typeof window !== 'undefined' ? window.location.pathname : '/');
     this.lastTrackedPath = targetPath;
     const utm = this.readUtmParams();
+    const clientSignals = detectClientAutomationSignals();
     this.enqueue({
       clientId: this.clientId,
       type: 'track',
@@ -178,6 +238,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
         utmTerm: utm.utmTerm,
         utmContent: utm.utmContent,
         timestamp: Date.now(),
+        ...(clientSignals.length > 0 ? { clientSignals } : {}),
         properties: { ...this.globalProperties, ...properties },
       },
     });
@@ -251,6 +312,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
 
   revenue(amount: number, currency = 'USD', properties: EventProperties = {}, options: EventOptions = {}): void {
     const utm = this.readUtmParams();
+    const clientSignals = detectClientAutomationSignals();
     this.enqueue({
       clientId: this.clientId,
       type: 'revenue',
@@ -270,6 +332,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
         revenue: amount,
         currency: currency.toUpperCase(),
         timestamp: Date.now(),
+        ...(clientSignals.length > 0 ? { clientSignals } : {}),
         properties: { ...this.globalProperties, ...properties },
       },
     });

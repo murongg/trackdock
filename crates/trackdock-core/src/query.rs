@@ -718,6 +718,30 @@ pub struct GeoPathDetailResult {
     pub events: Vec<GeoPathEventStat>,
 }
 
+fn is_google_search_host(host: &str) -> bool {
+    // Match Google Search country domains (`google.com`, `www.google.co.jp`, `m.google.com.hk`,
+    // `scholar.google.com`, etc.) while excluding product subdomains such as OAuth (`accounts.`),
+    // Gmail (`mail.`), Docs (`docs.`), Cloud (`console.cloud.`), and Gemini (`gemini.`).
+    let suffix = host.strip_prefix("google.").or_else(|| {
+        [
+            "www.google.",
+            "m.google.",
+            "search.google.",
+            "news.google.",
+            "scholar.google.",
+            "images.google.",
+            "cse.google.",
+            "lens.google.",
+        ]
+        .iter()
+        .find_map(|prefix| host.strip_prefix(prefix))
+    });
+    matches!(
+        suffix,
+        Some(tld) if !tld.is_empty() && tld.chars().all(|c| c.is_ascii_lowercase() || c == '.')
+    )
+}
+
 /// Maps an organic search engine referrer URL or host into its canonical engine key
 /// (`google`, `bing`, `duckduckgo`, `baidu`, `yahoo`, `yandex`, `brave`, `ecosia`,
 /// `kagi`, `naver`, `sogou`, `360`, `qwant`, `startpage`, `seznam`).
@@ -737,8 +761,10 @@ pub fn classify_search_engine(referrer: &str) -> Option<&'static str> {
     if host.is_empty() {
         return None;
     }
+    if is_google_search_host(host) {
+        return Some("google");
+    }
     let rules: &[(&str, &[&str])] = &[
-        ("google", &["google."]),
         ("bing", &["bing.com", "bing."]),
         ("duckduckgo", &["duckduckgo.com"]),
         ("baidu", &["baidu.com"]),
@@ -1191,11 +1217,21 @@ mod tests {
     #[test]
     fn classifies_organic_search_engines_from_host_only() {
         assert_eq!(classify_search_engine("https://www.google.co.jp/search?q=rust"), Some("google"));
+        assert_eq!(classify_search_engine("https://google.com/"), Some("google"));
+        assert_eq!(classify_search_engine("https://m.google.com.hk/"), Some("google"));
+        assert_eq!(classify_search_engine("https://scholar.google.com/"), Some("google"));
         assert_eq!(classify_search_engine("https://www.bing.com/"), Some("bing"));
         assert_eq!(classify_search_engine("https://search.brave.com/search?q=geo"), Some("brave"));
         assert_eq!(classify_search_engine("https://www.baidu.com/link"), Some("baidu"));
         assert_eq!(classify_search_engine("https://kagi.com/search"), Some("kagi"));
         // Query string mentioning google.com on another host must not misclassify.
         assert_eq!(classify_search_engine("https://news.example.test/?ref=google.com"), None);
+        // Non-search Google product subdomains (OAuth, Gmail, Docs, Gemini, Cloud) must not count as Google Search.
+        assert_eq!(classify_search_engine("https://accounts.google.com/"), None);
+        assert_eq!(classify_search_engine("https://accounts.google.co.id/"), None);
+        assert_eq!(classify_search_engine("https://mail.google.com/"), None);
+        assert_eq!(classify_search_engine("https://docs.google.com/"), None);
+        assert_eq!(classify_search_engine("https://gemini.google.com/"), None);
+        assert_eq!(classify_search_engine("https://console.cloud.google.com/"), None);
     }
 }

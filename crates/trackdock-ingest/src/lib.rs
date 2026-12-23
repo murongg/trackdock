@@ -7,8 +7,9 @@ pub mod ua;
 pub mod webhook;
 
 pub use bot_suspicion::{
-    apply_bot_suspicion, detect_header_anomalies, evaluate_bot_suspicion, is_hosting_network,
-    strip_bot_properties, BotSuspicion, BOT_CATEGORY_THRESHOLD, BOT_PROP_KEY, BOT_REASONS_PROP_KEY,
+    apply_bot_suspicion, detect_header_anomalies, evaluate_bot_suspicion,
+    evaluate_bot_suspicion_with_signals, is_hosting_network, strip_bot_properties, BotSuspicion,
+    BOT_CATEGORY_THRESHOLD, BOT_PROP_KEY, BOT_REASONS_PROP_KEY,
 };
 pub use classify::{classify_ai_crawler, classify_traffic, compute_device_id, normalize_referrer};
 pub use crawler::CrawlerRanges;

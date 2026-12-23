@@ -128,8 +128,35 @@
     return out;
   }
 
+  function detectClientSignals() {
+    var out = [];
+    try {
+      if (typeof navigator !== 'undefined') {
+        if (navigator.webdriver === true) out.push('webdriver');
+        if (typeof navigator.userAgent === 'string' && /HeadlessChrome|PhantomJS|Playwright|Puppeteer/i.test(navigator.userAgent)) {
+          out.push('headless_ua');
+        }
+      }
+      var globals = ['__playwright__binding__', '__pw_manual', '_phantom', 'callPhantom', '__nightmare', 'domAutomation', 'domAutomationController'];
+      var hasGlobal = false;
+      for (var i = 0; i < globals.length; i++) {
+        if (w[globals[i]]) { hasGlobal = true; break; }
+      }
+      if (!hasGlobal && d) {
+        var keys = Object.keys(d);
+        for (var j = 0; j < keys.length; j++) {
+          if (keys[j].indexOf('$cdc_') === 0) { hasGlobal = true; break; }
+        }
+      }
+      if (hasGlobal) out.push('automation_global');
+      if (w.top === w && w.outerWidth === 0 && w.outerHeight === 0) out.push('zero_outer_window');
+    } catch (_) {}
+    return out;
+  }
+
   function basePayload(context, extra) {
     var utm = readUtm(context.search);
+    var signals = detectClientSignals();
     var p = {
       profileId: profileId,
       path: context.path,
@@ -142,6 +169,7 @@
       utmContent: utm.utmContent,
       timestamp: context.timestamp,
     };
+    if (signals.length) p.clientSignals = signals;
     if (extra) {
       for (var k in extra) p[k] = extra[k];
     }

@@ -266,3 +266,60 @@ test('widget polling backs off on failures and resets interval on recovery', asy
     `expected reset after recovery (${gapAfterRecovery}ms < ${gapAfterFail2}ms)`,
   );
 });
+
+test('attaches clientSignals when browser automation signals are present and omits them for normal browsers', () => {
+  const prevFetch = globalThis.fetch;
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevWebdriver = Object.getOwnPropertyDescriptor(globalThis.navigator, 'webdriver');
+  const sent = [];
+
+  globalThis.fetch = async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return { ok: true, status: 202 };
+  };
+
+  try {
+    // 1. Automated browser (webdriver + Playwright global)
+    globalThis.window = {
+      location: new URL('https://app.example.test/'),
+      outerWidth: 1280,
+      outerHeight: 800,
+      __playwright__binding__: {},
+    };
+    globalThis.window.top = globalThis.window;
+    globalThis.document = { referrer: 'https://www.google.com/' };
+    Object.defineProperty(globalThis.navigator, 'webdriver', { configurable: true, value: true });
+
+    const botClient = createTrackdock({
+      clientId: 'td_pub_bot_signal_synth',
+      apiUrl: 'https://analytics.example.test/e',
+    });
+    botClient.screenView('/');
+    botClient.destroy();
+
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].payload.clientSignals, ['webdriver', 'automation_global']);
+
+    // 2. Normal human browser
+    delete globalThis.window.__playwright__binding__;
+    Object.defineProperty(globalThis.navigator, 'webdriver', { configurable: true, value: false });
+    const humanClient = createTrackdock({
+      clientId: 'td_pub_human_signal_synth',
+      apiUrl: 'https://analytics.example.test/e',
+    });
+    humanClient.screenView('/');
+    humanClient.destroy();
+
+    assert.equal(sent.length, 2);
+    assert.equal('clientSignals' in sent[1].payload, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+    if (prevWebdriver) Object.defineProperty(globalThis.navigator, 'webdriver', prevWebdriver);
+    else delete globalThis.navigator.webdriver;
+  }
+});

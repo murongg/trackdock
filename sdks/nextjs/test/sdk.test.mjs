@@ -417,3 +417,28 @@ test('/td.js never throws synchronously on unserializable event properties', () 
   assert.doesNotThrow(() => window.td('track', 'circular_event', circular));
   assert.doesNotThrow(() => window.td('track', 'bigint_event', { amount: 10n }));
 });
+
+test('/td.js attaches clientSignals for webdriver browsers and omits them for normal browsers', () => {
+  const sent = [];
+  const win = {
+    location: new URL('https://app.example.test/'),
+    outerWidth: 1280,
+    outerHeight: 720,
+  };
+  win.top = win;
+  runInNewContext(tracker, {
+    window: win,
+    document: { referrer: 'https://www.google.com/', querySelector: () => null },
+    navigator: { webdriver: true, userAgent: 'Mozilla/5.0 Chrome/131.0.0.0' },
+    URL,
+    URLSearchParams,
+    fetch: async (_url, init) => {
+      sent.push(JSON.parse(init.body));
+      return { ok: true };
+    },
+  });
+  win.td('init', { clientId: 'td_pub_synth' });
+  win.td('screenView', '/');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].payload.clientSignals, ['webdriver']);
+});

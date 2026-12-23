@@ -5715,4 +5715,67 @@ async fn ingest_strips_client_spoofed_bot_properties() {
     .await;
     assert_eq!(st, StatusCode::OK, "metrics={metrics}");
     assert_eq!(metrics["pageviews"], 1);
+
+    // A browser reporting W3C WebDriver (`clientSignals: ["webdriver"]`) must be tagged `__bot = "1"`
+    // even when coming from a residential IP with complete Chrome headers.
+    let bot_req = Request::builder()
+        .method(Method::POST)
+        .uri("/e")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        )
+        .header("sec-ch-ua", "\"Chromium\";v=\"131\"")
+        .header("sec-fetch-mode", "cors")
+        .header("sec-fetch-site", "same-origin")
+        .header("accept-language", "en-US,en;q=0.9")
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "clientId": cid,
+                "type": "track",
+                "payload": {
+                    "name": "screen_view",
+                    "path": "/webdriver-bot",
+                    "referrer": "https://www.google.com/",
+                    "timestamp": now + 1000,
+                    "clientSignals": ["webdriver"]
+                }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(bot_req).await.unwrap().status(), StatusCode::ACCEPTED);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Exclude bots still sees only 1 human pageview; "only bots" sees the WebDriver hit.
+    let (st_clean, clean_metrics) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 },
+            "filters": [{ "field": { "kind": "prop", "name": "__bot" }, "op": "is_not_set" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_clean, StatusCode::OK, "clean_metrics={clean_metrics}");
+    assert_eq!(clean_metrics["pageviews"], 1);
+
+    let (st_bots, bot_metrics) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now - 60_000, "end_ms": now + 60_000 },
+            "filters": [{ "field": { "kind": "prop", "name": "__bot" }, "op": "is_set" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_bots, StatusCode::OK, "bot_metrics={bot_metrics}");
+    assert_eq!(bot_metrics["pageviews"], 1);
 }

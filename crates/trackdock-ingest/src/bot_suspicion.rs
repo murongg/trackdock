@@ -171,15 +171,35 @@ where
     reasons
 }
 
-/// Evaluates multi-category bot suspicion for a browser/mobile event.
+/// Evaluates multi-category bot suspicion for a browser/mobile event without client signals.
 ///
 /// Multiple anomalies within the same category (`header`) count only once, so an event is flagged
-/// (`is_suspected_bot = true`) only when BOTH a hosting/datacenter IP AND a header anomaly fire.
+/// (`is_suspected_bot = true`) only when at least two distinct signal categories fire.
 pub fn evaluate_bot_suspicion<'a, F>(asn: &str, provider: &str, get_header: F) -> BotSuspicion
 where
     F: Fn(&str) -> Option<&'a str>,
 {
+    evaluate_bot_suspicion_with_signals(asn, provider, get_header, &[])
+}
+
+/// Evaluates server-side (datacenter ASN + header anomalies) and allowlisted client-side
+/// automation/headless signals (`webdriver`, `headless_ua`, `automation_global`, `zero_outer_window`).
+///
+/// Deterministic WebDriver/headless runtime signals (`webdriver`, `headless_ua`, `automation_global`)
+/// are high-confidence automation indicators that flag `is_suspected_bot = true` even behind
+/// residential proxies; `zero_outer_window` acts as a supporting `client` category signal that must
+/// combine with another category (`datacenter_ip` or `header`) to reach `BOT_CATEGORY_THRESHOLD`.
+pub fn evaluate_bot_suspicion_with_signals<'a, F>(
+    asn: &str,
+    provider: &str,
+    get_header: F,
+    client_signals: &[String],
+) -> BotSuspicion
+where
+    F: Fn(&str) -> Option<&'a str>,
+{
     let mut reasons = Vec::new();
+    let mut high_confidence_client_bot = false;
 
     if is_hosting_network(asn, provider) {
         let label = if asn.trim().is_empty() {
@@ -194,13 +214,39 @@ where
         reasons.push(reason.to_string());
     }
 
+    let mut seen_client = HashSet::new();
+    for raw in client_signals {
+        let token = raw.trim().to_ascii_lowercase();
+        if !seen_client.insert(token.clone()) {
+            continue;
+        }
+        match token.as_str() {
+            "webdriver" => {
+                high_confidence_client_bot = true;
+                reasons.push("client:webdriver".to_string());
+            }
+            "headless_ua" => {
+                high_confidence_client_bot = true;
+                reasons.push("client:headless_ua".to_string());
+            }
+            "automation_global" => {
+                high_confidence_client_bot = true;
+                reasons.push("client:automation_global".to_string());
+            }
+            "zero_outer_window" => {
+                reasons.push("client:zero_outer_window".to_string());
+            }
+            _ => {}
+        }
+    }
+
     let categories: HashSet<&str> = reasons
         .iter()
         .filter_map(|r| r.split(':').next())
         .collect();
 
     BotSuspicion {
-        is_suspected_bot: categories.len() >= BOT_CATEGORY_THRESHOLD,
+        is_suspected_bot: high_confidence_client_bot || categories.len() >= BOT_CATEGORY_THRESHOLD,
         reasons,
     }
 }
@@ -306,6 +352,62 @@ mod tests {
         assert_eq!(
             props["__bot_reasons"],
             "datacenter_ip:AS45090,header:missing_sec_fetch"
+        );
+    }
+
+    #[test]
+    fn flags_high_confidence_client_webdriver_even_on_residential_ip() {
+        let headers = HashMap::from([
+            (
+                "user-agent",
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            ),
+            ("sec-ch-ua", "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\""),
+            ("sec-fetch-mode", "cors"),
+            ("sec-fetch-site", "same-origin"),
+            ("accept-language", "en-US,en;q=0.9"),
+        ]);
+        let res = evaluate_bot_suspicion_with_signals(
+            "AS7922",
+            "Comcast Cable Communications, LLC",
+            |k| headers.get(k).copied(),
+            &["webdriver".to_string(), "unknown_noise".to_string()],
+        );
+        assert!(res.is_suspected_bot);
+        assert_eq!(res.reasons, vec!["client:webdriver"]);
+    }
+
+    #[test]
+    fn zero_outer_window_alone_does_not_flag_residential_user_but_combines_with_datacenter() {
+        let headers = HashMap::from([
+            (
+                "user-agent",
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            ),
+            ("sec-ch-ua", "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\""),
+            ("sec-fetch-mode", "cors"),
+            ("sec-fetch-site", "same-origin"),
+            ("accept-language", "en-US,en;q=0.9"),
+        ]);
+        let residential = evaluate_bot_suspicion_with_signals(
+            "AS7922",
+            "Comcast Cable Communications, LLC",
+            |k| headers.get(k).copied(),
+            &["zero_outer_window".to_string()],
+        );
+        assert!(!residential.is_suspected_bot);
+        assert_eq!(residential.reasons, vec!["client:zero_outer_window"]);
+
+        let datacenter = evaluate_bot_suspicion_with_signals(
+            "AS45102",
+            "Alibaba (US) Technology Co., Ltd.",
+            |k| headers.get(k).copied(),
+            &["zero_outer_window".to_string()],
+        );
+        assert!(datacenter.is_suspected_bot);
+        assert_eq!(
+            datacenter.reasons,
+            vec!["datacenter_ip:AS45102", "client:zero_outer_window"]
         );
     }
 }

@@ -14,6 +14,8 @@ import {
 } from '../dist/index.js';
 
 const tracker = readFileSync(new URL('../../../crates/trackdock-api/assets/td.js', import.meta.url), 'utf8');
+// Flush explicitly so assertions do not depend on the browser batch timer.
+const batchTimers = { setTimeout: () => 1, clearTimeout: () => {} };
 
 test('/td.js leaves the OpenPanel queue untouched', () => {
   const op = () => {};
@@ -33,10 +35,11 @@ test('the /op1.js fallback accepts the legacy queue and keeps the Trackdock API'
   const window = { op };
   const sent = [];
   runInNewContext(`(${compatibility})(function () { ${tracker} });`, {
-    window, document: { querySelector: () => null },
+    window, document: { querySelector: () => null }, ...batchTimers,
     fetch: async (_, init) => { sent.push(JSON.parse(init.body)); },
   });
   assert.equal(window.op, window.td);
+  window.td('flush');
   assert.deepEqual(sent.map(({ payload }) => payload.name), ['legacy_event']);
 });
 
@@ -46,7 +49,7 @@ test('queues events when the async tracker loads before its inline configuration
   const sent = [];
   let now = 1000;
   const context = {
-    window, document: { querySelector: () => null }, URLSearchParams, Date: { now: () => now },
+    window, document: { querySelector: () => null }, URLSearchParams, Date: { now: () => now }, ...batchTimers,
     fetch: async (_, init) => { sent.push(JSON.parse(init.body)); },
   };
   runInNewContext(tracker, context);
@@ -54,6 +57,7 @@ test('queues events when the async tracker loads before its inline configuration
   location.pathname = '/completed';
   now = 5000;
   window.td('init', { clientId: 'td_pub_synth' });
+  window.td('flush');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].payload.path, '/checkout');
   assert.equal(sent[0].payload.timestamp, 1000);
@@ -71,7 +75,7 @@ test('replays Next.js commands with their original page context and applies URL 
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const context = {
-    window, document, URL, URLSearchParams, Date: { now: () => now },
+    window, document, URL, URLSearchParams, Date: { now: () => now }, ...batchTimers,
     fetch: async (_, init) => { sent.push(JSON.parse(init.body)); },
   };
   globalThis.window = window;
@@ -88,18 +92,22 @@ test('replays Next.js commands with their original page context and applies URL 
     now = 5000;
     runInNewContext(tracker, context);
     window.td('track', 'live');
+    window.td('flush');
   } finally {
     delete globalThis.window;
     delete globalThis.document;
   }
 
-  assert.deepEqual(sent.map(({ payload }) => payload.name), ['before_init', 'before_load', 'screen_view', 'live']);
-  assert.equal(sent[0].payload.path, '/original');
-  assert.equal(sent[0].payload.eventId, 'synth_signup_1');
-  assert.deepEqual(sent.map(({ payload }) => [payload.path, payload.timestamp, payload.utmSource]), [
+  assert.equal(sent.length, 1);
+  const [events] = sent;
+  assert.ok(Array.isArray(events));
+  assert.deepEqual(events.map(({ payload }) => payload.name), ['before_init', 'before_load', 'screen_view', 'live']);
+  assert.equal(events[0].payload.path, '/original');
+  assert.equal(events[0].payload.eventId, 'synth_signup_1');
+  assert.deepEqual(events.map(({ payload }) => [payload.path, payload.timestamp, payload.utmSource]), [
     ['/original', 1000, 'synth'], ['/original', 1000, 'synth'], ['/manual?ok=yes', 1000, 'synth'], ['/later', 5000, 'later'],
   ]);
-  assert.equal(sent[1].payload.referrer, 'https://ref.example.test/?ok=yes');
+  assert.equal(events[1].payload.referrer, 'https://ref.example.test/?ok=yes');
   const props = buildTrackdockScriptProps(options);
   assert.deepEqual(JSON.parse(props['data-exclude-paths']), options.excludePaths);
   assert.deepEqual(JSON.parse(props['data-redact-params']), options.redactParams);
@@ -432,6 +440,7 @@ test('/td.js attaches clientSignals for webdriver browsers and omits them for no
     navigator: { webdriver: true, userAgent: 'Mozilla/5.0 Chrome/131.0.0.0' },
     URL,
     URLSearchParams,
+    ...batchTimers,
     fetch: async (_url, init) => {
       sent.push(JSON.parse(init.body));
       return { ok: true };
@@ -439,6 +448,7 @@ test('/td.js attaches clientSignals for webdriver browsers and omits them for no
   });
   win.td('init', { clientId: 'td_pub_synth' });
   win.td('screenView', '/');
+  win.td('flush');
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].payload.clientSignals, ['webdriver']);
 });

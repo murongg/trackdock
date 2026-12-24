@@ -273,3 +273,10 @@ test('td.js respects maxBatchSize: 1 for immediate single-event delivery', () =>
   assert.equal(Array.isArray(body), false);
   assert.equal(body.payload.name, 'instant_ev');
 });
+
+test('td.js honors redaction and campaign priority for referral aliases', () => {
+  const h = createHarness({ search: '?ref=ignored&utm_referrer=chatgpt' });
+  h.win.td('init', { clientId: 'td_pub_test', maxBatchSize: 1, redactParams: ['ref'] });
+  h.win.td('track', 'screen_view');
+  assert.equal(JSON.parse(h.fetchCalls[0].init.body).payload.utmSource, 'chatgpt');
+});

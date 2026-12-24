@@ -85,6 +85,7 @@ import {
   type BreakdownRowDto,
   type FilterRuleDto,
   type LiveStatsDto,
+  type MetricsResultDto,
   type ProjectType,
   type TimeBucketKey,
   type TimeRangeKey,
@@ -96,6 +97,7 @@ import {
   invertFilterOp,
   isDimensionValueFiltered,
   toBackendFilterRules,
+  trafficFilters,
   toggleDimensionValueFilter,
   type OverviewFilterRule,
 } from '@/lib/overview-filters';
@@ -306,10 +308,11 @@ export function OverviewPage({
 
   const effectiveBotFilter: BotFilterMode =
     normalizedType === 'backend' ? 'include' : botFilter;
-  const filterRules = useMemo<FilterRuleDto[]>(
+  const filterRules = useMemo(
     () => withBotFilterRules(toBackendFilterRules(filters), effectiveBotFilter),
     [filters, effectiveBotFilter],
   );
+  const traffic = trafficFilters(filterRules, normalizedType);
   const filterKey = useMemo(() => JSON.stringify(filterRules), [filterRules]);
   // Combine manual and automatic ticks into one monotonic key so all range-scoped widgets
   // query the exact same window without resetting or colliding with previous cache entries.
@@ -357,11 +360,28 @@ export function OverviewPage({
   });
 
   const metricsQuery = useQuery({
-    queryKey: ['overview-metrics', clientId, timezone, range, filterKey, windowRefreshTick] as const,
+    queryKey: ['overview-metrics', clientId, timezone, range, normalizedType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
-    queryFn: ({ signal }) =>
-      trackdockApi.queryMetrics(clientId, dateRange, filterRules, true, signal),
+    queryFn: async ({ signal }) => {
+      const all = trackdockApi.queryMetrics(clientId, dateRange, filterRules, true, signal);
+      if (traffic === filterRules) return all;
+      // Revenue and custom event totals must survive the traffic-only screen_view constraint.
+      const [events, visits] = await Promise.all([
+        all,
+        trackdockApi.queryMetrics(clientId, dateRange, traffic, true, signal),
+      ]);
+      const combine = (events: MetricsResultDto, visits: MetricsResultDto) => ({
+        ...visits,
+        total_events: events.total_events,
+        total_revenue: events.total_revenue,
+        revenue_by_currency: events.revenue_by_currency,
+      });
+      return {
+        ...combine(events, visits),
+        previous: events.previous && visits.previous ? combine(events.previous, visits.previous) : undefined,
+      };
+    },
   });
 
   useEffect(() => {
@@ -418,7 +438,7 @@ export function OverviewPage({
           event_name: null,
           agg: 'unique_users',
           agg_field: null,
-          filters: filterRules,
+          filters: traffic,
         },
         ...(projectType === 'backend'
           ? []
@@ -428,7 +448,7 @@ export function OverviewPage({
                 event_name: null,
                 agg: 'unique_sessions',
                 agg_field: null,
-                filters: filterRules,
+                filters: traffic,
               },
             ]),
         {
@@ -436,18 +456,18 @@ export function OverviewPage({
           event_name: normalizedType === 'backend' ? null : 'screen_view',
           agg: 'count',
           agg_field: null,
-          filters: filterRules,
+          filters: traffic,
         },
         ...(profile.overview.showAiSearchOverlay
           ? [
               {
                 id: 'kpi_ai_search',
                 event_name: null,
-                agg: 'unique_users',
+                agg: 'unique_sessions',
                 agg_field: null,
                 filters: [
-                  ...filterRules,
-                  { field: { kind: 'column' as const, name: 'channel' }, op: 'eq', value: 'ai_search' },
+                  ...traffic,
+                  { field: { kind: 'session' as const, name: 'channel' }, op: 'eq', value: 'ai_search' },
                 ],
               },
             ]
@@ -497,54 +517,35 @@ export function OverviewPage({
 
   // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
   // card (1-2 requests) instead of all overview endpoints.
+  const sourceDim = {
+    refs: 'source', urls: 'referrer', types: 'channel', ai_engines: 'ai_engine',
+    utm_term: 'props.utm_term', utm_content: 'props.utm_content', locale: 'props.locale',
+    utm_source: 'utm_source', utm_medium: 'utm_medium', utm_campaign: 'utm_campaign',
+  }[sourceTab];
+  const sourceFilterDim = normalizedType === 'web' && !sourceDim.startsWith('props.')
+    ? `session.${sourceDim}`
+    : sourceDim;
   const sourcesQuery = useQuery({
     queryKey: ['overview-sources', clientId, timezone, range, sourceTab, normalizedType, filterKey, windowRefreshTick] as const,
     enabled: Boolean(clientId) && profile.overview.attributionTabs.length > 0,
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }) => {
-      const sourceDimKey =
-        sourceTab === 'refs' || sourceTab === 'urls'
-          ? 'referrer'
-          : sourceTab === 'ai_engines'
-            ? 'ai_engine'
-            : sourceTab === 'types'
-              ? 'channel'
-              : sourceTab === 'locale'
-                ? 'props.locale'
-                : sourceTab === 'utm_term'
-                  ? 'props.utm_term'
-                  : sourceTab === 'utm_content'
-                    ? 'props.utm_content'
-                    : sourceTab;
-      const sourceField = toFieldRef(sourceDimKey);
-      const sourceFilters =
-        sourceTab === 'ai_engines'
-          ? [...filterRules, { field: { kind: 'column' as const, name: 'ai_engine' }, op: 'is_set' }]
-          : sourceTab === 'locale'
-            ? [...filterRules, { field: { kind: 'prop' as const, name: 'locale' }, op: 'is_set' }]
-            : filterRules;
-      const [viewsRes, sessRes] = await Promise.all([
-        trackdockApi.queryBreakdown(
-          clientId,
-          {
-            range: dateRange,
-            // Web tables label this column "VIEWS"; restrict to screen_view so custom events
-            // (e.g. impressions/clicks) do not inflate referrer/source view counts.
-            event_name: normalizedType === 'web' ? 'screen_view' : null,
-            dimension: sourceField,
-            agg: 'count',
-            filters: sourceFilters,
-            limit: 30,
-          },
-          signal,
-        ),
-        trackdockApi.queryBreakdown(
-          clientId,
-          { range: dateRange, dimension: sourceField, agg: 'unique_sessions', filters: sourceFilters, limit: 30 },
-          signal,
-        ),
+      const dimension = toFieldRef(sourceFilterDim);
+      const filters = sourceTab === 'locale' || sourceTab === 'ai_engines'
+        ? [...filterRules, { field: dimension, op: 'is_set' }]
+        : filterRules;
+      const query = {
+        range: dateRange,
+        event_name: normalizedType === 'web' ? 'screen_view' : null,
+        dimension, filters, limit: 30,
+      };
+      const [views, sessions] = await Promise.all([
+        trackdockApi.queryBreakdown(clientId, { ...query, agg: 'count' }, signal),
+        dimension.kind === 'session' ? null
+          : trackdockApi.queryBreakdown(clientId, { ...query, agg: 'unique_sessions' }, signal),
       ]);
-      return { views: viewsRes.rows, sessions: sessRes.rows };
+      const counts = new Map(sessions?.rows.map((r) => [r.key, r.value]));
+      return views.rows.map((r) => ({ ...r, sessions: r.sessions ?? counts.get(r.key) ?? 0 }));
     },
   });
 
@@ -573,7 +574,7 @@ export function OverviewPage({
               pageTab === 'entry' ? 'entry_path' : 'exit_path',
               20,
               signal,
-              filterRules,
+              traffic,
             ),
         pageTab === 'top' || projectType === 'backend'
           ? trackdockApi.queryBreakdown(
@@ -612,8 +613,8 @@ export function OverviewPage({
                 ? geoTab
                 : 'country';
       const geoFilters = geoIsNetwork
-        ? [...filterRules, { field: { kind: 'column' as const, name: geoDim }, op: 'is_set' }]
-        : filterRules;
+        ? [...traffic, { field: { kind: 'column' as const, name: geoDim }, op: 'is_set' }]
+        : traffic;
       const res = await trackdockApi.queryBreakdown(
         clientId,
         {
@@ -668,7 +669,7 @@ export function OverviewPage({
         ),
         trackdockApi.queryBreakdown(
           clientId,
-          { range: dateRange, dimension: techDimField, agg: 'unique_sessions', filters: filterRules, limit: 25 },
+          { range: dateRange, dimension: techDimField, agg: 'unique_sessions', filters: traffic, limit: 25 },
           signal,
         ),
       ]);
@@ -746,8 +747,9 @@ export function OverviewPage({
           clientId,
           {
             range: dateRange,
-            dimension: { kind: 'column', name: normalizedType === 'app' ? 'os' : 'channel' },
-            agg: 'unique_users',
+            dimension: normalizedType === 'app' ? { kind: 'column', name: 'os' } : { kind: 'session', name: 'channel' },
+            event_name: normalizedType === 'app' ? null : 'screen_view',
+            agg: normalizedType === 'app' ? 'unique_users' : 'count',
             filters: filterRules,
             limit: 6,
           },
@@ -769,7 +771,7 @@ export function OverviewPage({
         ),
       ]);
       return {
-        channels: normalizedType === 'web' ? mixRes.rows : EMPTY_ROWS,
+        channels: normalizedType === 'web' ? mixRes.rows.map((r) => ({ ...r, value: r.sessions ?? 0 })) : EMPTY_ROWS,
         osMix: normalizedType === 'app' ? mixRes.rows : EMPTY_ROWS,
         businessEvents: eventsRes.rows,
         businessEventUsers: EMPTY_ROWS,
@@ -795,8 +797,7 @@ export function OverviewPage({
   const live = liveQuery.data ?? EMPTY_LIVE_STATS;
   const trends = trendsQuery.data?.trends ?? null;
   const prevTrends = trendsQuery.data?.prevTrends ?? null;
-  const sourceViews = sourcesQuery.data?.views ?? EMPTY_ROWS;
-  const sourceSessions = sourcesQuery.data?.sessions ?? EMPTY_ROWS;
+  const sourceViews = sourcesQuery.data ?? EMPTY_ROWS;
   const pageViews = pagesQuery.data?.views ?? EMPTY_ROWS;
   const pageUsers = pagesQuery.data?.users ?? EMPTY_ROWS;
   const geos = geoQuery.data ?? EMPTY_ROWS;
@@ -1011,59 +1012,19 @@ export function OverviewPage({
     return total > 0 ? Number(((ai / total) * 100).toFixed(1)) : 0;
   }, [channels]);
 
-  const sourceFilterDim =
-    sourceTab === 'refs' || sourceTab === 'urls'
-      ? 'referrer'
-      : sourceTab === 'ai_engines'
-        ? 'ai_engine'
-        : sourceTab === 'types'
-          ? 'channel'
-          : sourceTab === 'locale'
-            ? 'props.locale'
-            : sourceTab === 'utm_term'
-              ? 'props.utm_term'
-              : sourceTab === 'utm_content'
-                ? 'props.utm_content'
-                : sourceTab;
-
   const filteredSources = useMemo<DualRankRow[]>(() => {
-    const sessMap = new Map(sourceSessions.map((r) => [r.key, Math.round(r.value)]));
     const directLabel = t('overview.directNotSet');
-    let rows: DualRankRow[];
-
-    if (sourceTab === 'refs') {
-      // Group raw referrer URLs by friendly brand/domain (Google, ChatGPT, v2ex.com, Direct / Not set)
-      const grouped = new Map<string, DualRankRow>();
-      for (const r of sourceViews) {
-        const info = formatReferrerGroup(r.key, directLabel);
-        const existing = grouped.get(info.label);
-        const v = Math.round(r.value);
-        const s = sessMap.get(r.key) ?? 0;
-        if (existing) {
-          existing.views += v;
-          existing.secondary += s;
-          if (info.domain) existing.filterKey = info.domain;
-        } else {
-          grouped.set(info.label, {
-            key: info.label,
-            filterKey: info.domain ?? r.key,
-            label: info.label,
-            domainHint: info.domain,
-            views: v,
-            secondary: s,
-          });
-        }
-      }
-      rows = Array.from(grouped.values());
-    } else {
-      rows = sourceViews.map((r) => ({
+    let rows = sourceViews.map((r) => {
+      const info = sourceTab === 'refs' ? formatReferrerGroup(r.key, directLabel) : null;
+      return {
         key: r.key,
         filterKey: r.key,
-        label: isEmptyDimensionValue(r.key) ? directLabel : r.key,
+        label: info?.label ?? (isEmptyDimensionValue(r.key) ? directLabel : r.key),
+        domainHint: info?.domain,
         views: Math.round(r.value),
-        secondary: sessMap.get(r.key) ?? 0,
-      }));
-    }
+        secondary: Math.round(r.sessions ?? 0),
+      };
+    });
 
     const q = sourceSearch.trim().toLowerCase();
     if (q) {
@@ -1074,7 +1035,7 @@ export function OverviewPage({
     return rows.sort((a, b) =>
       sourceSort === 'secondary' ? b.secondary - a.secondary : b.views - a.views,
     );
-  }, [sourceViews, sourceSessions, sourceTab, sourceSearch, sourceSort, t]);
+  }, [sourceViews, sourceTab, sourceSearch, sourceSort, t]);
 
   const filteredPages = useMemo<DualRankRow[]>(() => {
     const sessMap = new Map(pageUsers.map((r) => [r.key, Math.round(r.value)]));
@@ -1830,13 +1791,7 @@ export function OverviewPage({
                   <SourceRowIcon tab={sourceTab} value={r.filterKey} domainHint={r.domainHint} />
                 )}
                 isSelected={(r) => isFiltered(sourceFilterDim, r.filterKey)}
-                onPick={(r) =>
-                  toggleFilter(
-                    sourceFilterDim,
-                    r.filterKey,
-                    sourceTab === 'refs' && r.domainHint ? 'contains' : 'eq',
-                  )
-                }
+                onPick={(r) => toggleFilter(sourceFilterDim, r.filterKey)}
               />
             </OpWidget>
 
@@ -2039,13 +1994,13 @@ export function OverviewPage({
                       color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#cbd5e1'][i % 5],
                       value: Math.max(1, Math.round(c.value)),
                     }))}
-                    onSelect={(id) => toggleFilter('channel', id)}
+                    onSelect={(id) => toggleFilter('session.channel', id)}
                     formatValue={(v) => v.toLocaleString()}
                     label={t('overview.channelMix')}
                   >
                     <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,10.5rem)_1fr]">
                       <DonutChartPlot className="mx-auto w-full max-w-[10.5rem]">
-                        <DonutChartCenter totalLabel={t('common.visitors')} />
+                        <DonutChartCenter totalLabel={t('common.sessions')} />
                       </DonutChartPlot>
                       <DonutChartLegend />
                     </div>

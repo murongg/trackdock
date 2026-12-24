@@ -41,7 +41,7 @@ export function isValidBotFilterMode(raw: unknown): raw is BotFilterMode {
  * identically without any schema migration.
  */
 export function withBotFilterRules<
-  T extends { field: { kind: 'column' | 'prop'; name: string }; op: string; value?: unknown },
+  T extends { field: { kind: 'column' | 'prop' | 'session'; name: string }; op: string; value?: unknown },
 >(rules: T[], mode: BotFilterMode): T[] {
   if (mode === 'include') return rules;
   const botRule = {

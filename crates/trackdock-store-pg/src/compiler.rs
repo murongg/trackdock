@@ -4,6 +4,14 @@ use trackdock_core::{
     FieldRef, FilterOp, FilterRule, MetricAgg, StandardColumn, TrackdockError, TrackdockResult,
 };
 
+pub fn session_attribution() -> String {
+    format!(
+        include_str!("../../session-attribution.sql"),
+        sessions = "sessions",
+        host = r#"substring(raw_source from '^[^/?:#]*')"#,
+    )
+}
+
 pub fn pg_column_name(col: StandardColumn) -> &'static str {
     match col {
         StandardColumn::Name => "name",
@@ -48,6 +56,9 @@ fn pg_jsonb_text_expr(key: &str) -> String {
 pub fn field_text_expr(field: &FieldRef) -> TrackdockResult<String> {
     field.validate()?;
     Ok(match field {
+        FieldRef::Session(_) => return Err(TrackdockError::InvalidInput(
+            "session fields require a session breakdown or filter".into(),
+        )),
         FieldRef::Column(StandardColumn::Revenue) => "CAST(revenue AS TEXT)".to_string(),
         FieldRef::Column(col) => pg_column_name(*col).to_string(),
         // `field.validate()` guarantees key matches `[A-Za-z0-9_.-]+`, preventing SQL injection.
@@ -58,6 +69,9 @@ pub fn field_text_expr(field: &FieldRef) -> TrackdockResult<String> {
 pub fn field_num_expr(field: &FieldRef) -> TrackdockResult<String> {
     field.validate()?;
     Ok(match field {
+        FieldRef::Session(_) => return Err(TrackdockError::InvalidInput(
+            "session fields require a session breakdown or filter".into(),
+        )),
         FieldRef::Column(StandardColumn::Revenue) => "revenue".to_string(),
         FieldRef::Column(col) => {
             let c = pg_column_name(*col);
@@ -122,8 +136,21 @@ pub fn push_single_filter<'a>(
     qb: &mut QueryBuilder<'a, Postgres>,
     rule: &'a FilterRule,
 ) -> TrackdockResult<()> {
-    let text_expr = field_text_expr(&rule.field)?;
+    if let FieldRef::Session(field) = rule.field {
+        qb.push("EXISTS (SELECT 1 FROM (").push(session_attribution())
+            .push(") AS entry WHERE entry.project_id = events.project_id AND entry.session_id = events.session_id AND ");
+        push_predicate(qb, rule, format!("entry.{}", field.entry_key()))?;
+        qb.push(")");
+        return Ok(());
+    }
+    push_predicate(qb, rule, field_text_expr(&rule.field)?)
+}
 
+fn push_predicate<'a>(
+    qb: &mut QueryBuilder<'a, Postgres>,
+    rule: &'a FilterRule,
+    text_expr: String,
+) -> TrackdockResult<()> {
     match rule.op {
         FilterOp::IsSet => {
             qb.push("(");

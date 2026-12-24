@@ -168,6 +168,8 @@ export function formatFilterFieldLabel(
   t: ReturnType<typeof useT>,
   projectType?: ProjectType,
 ): string {
+  if (dimension === 'session.source') return t('overview.col.referrer');
+  dimension = dimension.replace(/^session\./, '');
   if (dimension === 'path') {
     if (projectType === 'app') return t('overview.filter.field.screen');
     if (projectType === 'backend') return t('overview.filter.field.endpoint');
@@ -206,13 +208,14 @@ export function OverviewFilterPanel({
       !FILTER_FIELDS.some((f) => f.key === editingRule.dimension),
   );
 
+  const defaultField = projectType === 'web' ? 'session.channel' : profile.filters.defaultFieldKey;
   const [fieldSearch, setFieldSearch] = useState('');
   const [selectedFieldKey, setSelectedFieldKey] = useState<string>(
     editingRule
       ? initialIsCustom
         ? CUSTOM_PROP_SENTINEL
         : editingRule.dimension
-      : profile.filters.defaultFieldKey,
+      : defaultField,
   );
   const [customPropKey, setCustomPropKey] = useState<string>(
     initialIsCustom && editingRule ? editingRule.dimension.slice('props.'.length) : '',
@@ -252,14 +255,14 @@ export function OverviewFilterPanel({
       selectedFieldKey !== CUSTOM_PROP_SENTINEL &&
       !isFilterFieldAllowed(projectType, selectedFieldKey)
     ) {
-      setSelectedFieldKey(profile.filters.defaultFieldKey);
+      setSelectedFieldKey(defaultField);
       setValueInput('');
       setSelectedValues([]);
     }
-  }, [projectType, profile.filters.defaultFieldKey, selectedFieldKey, editingRule]);
+  }, [projectType, defaultField, selectedFieldKey, editingRule]);
 
   const activeFieldMeta = useMemo(
-    () => FILTER_FIELDS.find((f) => f.key === selectedFieldKey) ?? FILTER_FIELDS[0],
+    () => FILTER_FIELDS.find((f) => f.key === selectedFieldKey.replace(/^session\./, '')) ?? FILTER_FIELDS[0],
     [selectedFieldKey],
   );
 
@@ -296,6 +299,7 @@ export function OverviewFilterPanel({
           {
             range: buildDateRange(range, Date.now(), timezone),
             dimension: toFieldRef(effectiveDimension),
+            event_name: effectiveDimension.startsWith('session.') ? 'screen_view' : null,
             agg: 'count',
             limit: 24,
           },
@@ -323,8 +327,16 @@ export function OverviewFilterPanel({
     () =>
       profile.filters.presetIds
         .map((id) => QUICK_PRESETS.find((p) => p.id === id))
-        .filter((p): p is QuickPreset => Boolean(p)),
-    [profile.filters.presetIds],
+        .filter((p): p is QuickPreset => Boolean(p))
+        .map((p) => {
+          if (projectType !== 'web') return p;
+          if (p.id === 'non_direct') return { ...p, dimension: 'session.source' };
+          if (p.dimension === 'channel' || p.dimension === 'utm_source') {
+            return { ...p, dimension: `session.${p.dimension}` };
+          }
+          return p;
+        }),
+    [profile.filters.presetIds, projectType],
   );
 
   const filteredGroups = useMemo(() => {
@@ -494,13 +506,16 @@ export function OverviewFilterPanel({
                 </div>
                 <div className="space-y-0.5">
                   {group.items.map((field) => {
-                    const active = selectedFieldKey === field.key;
+                    const fieldKey = projectType === 'web' && field.group === 'traffic' && !field.key.startsWith('props.')
+                      ? `session.${field.key}`
+                      : field.key;
+                    const active = selectedFieldKey === fieldKey || selectedFieldKey === field.key;
                     return (
                       <button
                         key={field.key}
                         type="button"
                         onClick={() => {
-                          setSelectedFieldKey(field.key);
+                          setSelectedFieldKey(fieldKey);
                           setValueInput('');
                           setSelectedValues([]);
                         }}

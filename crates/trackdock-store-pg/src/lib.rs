@@ -348,6 +348,12 @@ impl EventStore for PgStore {
                     duration_ms = GREATEST(sessions.ended_at, EXCLUDED.ended_at) - LEAST(sessions.started_at, EXCLUDED.started_at), \
                     event_count = GREATEST(sessions.event_count, EXCLUDED.event_count), \
                     pageview_count = GREATEST(sessions.pageview_count, EXCLUDED.pageview_count), \
+                    referrer = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.referrer ELSE sessions.referrer END, \
+                    channel = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.channel ELSE sessions.channel END, \
+                    ai_engine = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.ai_engine ELSE sessions.ai_engine END, \
+                    utm_source = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.utm_source ELSE sessions.utm_source END, \
+                    utm_medium = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.utm_medium ELSE sessions.utm_medium END, \
+                    utm_campaign = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.utm_campaign ELSE sessions.utm_campaign END, \
                     entry_path = CASE \
                         WHEN EXCLUDED.started_at < sessions.started_at AND EXCLUDED.entry_path != '' THEN EXCLUDED.entry_path \
                         WHEN sessions.entry_path = '' THEN EXCLUDED.entry_path \
@@ -1061,6 +1067,34 @@ impl EventStore for PgStore {
             &q.filters,
         )
         .await?;
+        if let FieldRef::Session(field) = q.dimension {
+            if !matches!(q.agg, MetricAgg::Count) || q.event_name.as_deref() != Some("screen_view") {
+                return Err(TrackdockError::InvalidInput("session attribution requires screen_view count".into()));
+            }
+            let key = field.entry_key();
+            let attribution = compiler::session_attribution();
+            let mut qb = QueryBuilder::<Postgres>::new(format!(
+                "SELECT entry.{key} AS k, CAST(SUM(v.pv) AS BIGINT) AS views, COUNT(*) AS visits
+                 FROM (SELECT session_id, COUNT(*) AS pv FROM events WHERE project_id = "
+            ));
+            qb.push_bind(q.project_id)
+                .push(" AND created_at >= ").push_bind(q.range.start_ms)
+                .push(" AND created_at < ").push_bind(q.range.end_ms)
+                .push(" AND name = 'screen_view' AND session_id != ''");
+            push_filters(&mut qb, &q.filters)?;
+            qb.push(" GROUP BY session_id) AS v JOIN (").push(attribution)
+                .push(") AS entry ON v.session_id = entry.session_id WHERE entry.project_id = ")
+                .push_bind(q.project_id)
+                .push(" GROUP BY k ORDER BY views DESC, k LIMIT ").push_bind(q.limit.clamp(1, 100) as i64);
+            let rows = qb.build().fetch_all(&self.pool).await.map_err(map_sqlx)?;
+            return Ok(BreakdownResult {
+                rows: rows.into_iter().map(|row| BreakdownRow {
+                    key: row.get("k"),
+                    value: row.get::<i64, _>("views") as f64,
+                    sessions: Some(row.get::<i64, _>("visits") as u64),
+                }).collect(),
+            });
+        }
         let dim_expr = field_text_expr(&q.dimension)?;
         let limit = q.limit.clamp(1, 200) as usize;
 
@@ -1133,7 +1167,7 @@ impl EventStore for PgStore {
             }
             let mut out: Vec<BreakdownRow> = totals
                 .into_iter()
-                .map(|(key, value)| BreakdownRow { key, value })
+                .map(|(key, value)| BreakdownRow { key, value, sessions: None })
                 .collect();
             out.sort_by(|a, b| b.value.total_cmp(&a.value).then_with(|| a.key.cmp(&b.key)));
             out.truncate(limit);
@@ -1165,6 +1199,7 @@ impl EventStore for PgStore {
             rows: rows
                 .into_iter()
                 .map(|r| BreakdownRow {
+                    sessions: None,
                     key: r.get("k"),
                     value: r.get("val"),
                 })
@@ -1340,6 +1375,7 @@ impl EventStore for PgStore {
             rows: rows
                 .into_iter()
                 .map(|r| BreakdownRow {
+                    sessions: None,
                     key: r.get("k"),
                     value: r.get("val"),
                 })

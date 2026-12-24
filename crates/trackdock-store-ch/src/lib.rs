@@ -410,7 +410,7 @@ impl ClickHouseStore {
         range: &DateRange,
         filters: &[FilterRule],
     ) -> TrackdockResult<MetricsResult> {
-        let mut params = ChParams::new();
+        let mut params = ChParams::for_project(project_id);
         let filter_sql = compile_filters_param_mode(filters, &mut params, self.native_json)?;
         let pid = escape_ch_str(&project_id.to_string());
         let events_src = self.events_from();
@@ -1077,7 +1077,7 @@ impl EventStore for ClickHouseStore {
                 }
                 grouped.insert(String::new(), map);
             } else {
-                let mut params = ChParams::new();
+                let mut params = ChParams::for_project(q.project_id);
                 let use_join = needs_identity_join(s.agg, &s.filters, q.breakdown.as_ref());
                 let (join_sql, prof_expr) = if use_join {
                     (im_join.as_str(), resolved_prof)
@@ -1161,7 +1161,7 @@ impl EventStore for ClickHouseStore {
         let reached: Vec<u64> = if matches!(q.order, FunnelOrder::Loose) {
             // Push loose multi-step funnel evaluation into ClickHouse's native `windowFunnel`
             // so long-range funnels return 1 summary row instead of streaming all raw events.
-            let mut params = ChParams::new();
+            let mut params = ChParams::for_project(q.project_id);
             let mut conds = Vec::with_capacity(step_count);
             for step in &q.steps {
                 let mut c = format!("events.name = {}", params.bind_str(&step.event_name));
@@ -1207,7 +1207,7 @@ impl EventStore for ClickHouseStore {
                 .map(|k| row.get(&format!("s{k}")).map(val_u64).unwrap_or(0))
                 .collect()
         } else {
-            let mut params = ChParams::new();
+            let mut params = ChParams::for_project(q.project_id);
             let mut bitmask_parts = Vec::with_capacity(step_count);
             for (idx, step) in q.steps.iter().enumerate() {
                 let bit: i64 = 1_i64 << idx;
@@ -1297,7 +1297,7 @@ impl EventStore for ClickHouseStore {
             q.range.end_ms, scan_end, Utc::now().timestamp_millis(),
         ));
 
-        let mut params = ChParams::new();
+        let mut params = ChParams::for_project(q.project_id);
         let start_name = if !q.start_event.event_name.is_empty() && q.start_event.event_name != "$all" {
             format!(" AND events.name = {}", params.bind_str(&q.start_event.event_name))
         } else {
@@ -1410,6 +1410,34 @@ impl EventStore for ClickHouseStore {
         let pid = escape_ch_str(&q.project_id.to_string());
         let events_src = self.events_from();
         let limit = q.limit.clamp(1, 200) as usize;
+        if let FieldRef::Session(field) = q.dimension {
+            if !matches!(q.agg, MetricAgg::Count) || q.event_name.as_deref() != Some("screen_view") {
+                return Err(TrackdockError::InvalidInput("session attribution requires screen_view count".into()));
+            }
+            let key = field.entry_key();
+            let attribution = compiler::session_attribution(q.project_id);
+            let mut params = ChParams::for_project(q.project_id);
+            let filters = compile_filters_param_mode(&q.filters, &mut params, self.native_json)?;
+            let sql = format!(
+                "SELECT entry.{key} AS k, sum(v.pv) AS views, count() AS visits
+                 FROM (SELECT session_id, count() AS pv FROM {events_src}
+                       WHERE project_id = toUUID({pid}) AND created_at >= {} AND created_at < {}
+                       AND name = 'screen_view' AND session_id != ''{filters} GROUP BY session_id) AS v
+                 INNER JOIN ({attribution}) AS entry ON v.session_id = entry.session_id
+                 GROUP BY k ORDER BY views DESC, k LIMIT {limit}",
+                q.range.start_ms, q.range.end_ms
+            );
+            #[derive(Deserialize)]
+            struct Row { k: String, views: Value, visits: Value }
+            let rows = self.query_json_params::<Row>(&sql, &params).await?;
+            return Ok(BreakdownResult {
+                rows: rows.into_iter().map(|row| BreakdownRow {
+                    key: row.k,
+                    value: val_f64(&row.views),
+                    sessions: Some(val_u64(&row.visits)),
+                }).collect(),
+            });
+        }
         let dim_expr = field_text_expr_mode(&q.dimension, self.native_json)?;
 
         #[derive(Deserialize)]
@@ -1484,7 +1512,7 @@ impl EventStore for ClickHouseStore {
             }
             let mut rows: Vec<BreakdownRow> = totals
                 .into_iter()
-                .map(|(key, value)| BreakdownRow { key, value })
+                .map(|(key, value)| BreakdownRow { key, value, sessions: None })
                 .collect();
             rows.sort_by(|a, b| b.value.total_cmp(&a.value).then_with(|| a.key.cmp(&b.key)));
             rows.truncate(limit);
@@ -1506,7 +1534,7 @@ impl EventStore for ClickHouseStore {
         } else {
             ("", "events.profile_id")
         };
-        let mut params = ChParams::new();
+        let mut params = ChParams::for_project(q.project_id);
         let agg_expr = agg_sql_expr_with_profile_ex(
             q.agg,
             q.agg_field.as_ref(),
@@ -1534,6 +1562,7 @@ impl EventStore for ClickHouseStore {
             rows: rows
                 .into_iter()
                 .map(|r| BreakdownRow {
+                    sessions: None,
                     key: r.k,
                     value: val_f64(&r.val),
                 })
@@ -1691,7 +1720,7 @@ impl EventStore for ClickHouseStore {
             SessionDimension::Os => "os",
         };
         let limit = q.limit.clamp(1, 200);
-        let mut params = ChParams::new();
+        let mut params = ChParams::for_project(q.project_id);
         let filter_clause = if q.filters.is_empty() {
             String::new()
         } else {
@@ -1724,6 +1753,7 @@ impl EventStore for ClickHouseStore {
             rows: rows
                 .into_iter()
                 .map(|r| BreakdownRow {
+                    sessions: None,
                     key: r.k,
                     value: val_f64(&r.val),
                 })
@@ -1857,7 +1887,7 @@ impl EventStore for ClickHouseStore {
 
     async fn query_events(&self, q: &EventListQuery) -> TrackdockResult<EventPage> {
         q.range.validate()?;
-        let mut params = ChParams::new();
+        let mut params = ChParams::for_project(q.project_id);
         let pid = escape_ch_str(&q.project_id.to_string());
         let limit = q.limit.clamp(1, 200);
         let filter_sql = compile_filters_param_mode(&q.filters, &mut params, self.native_json)?;

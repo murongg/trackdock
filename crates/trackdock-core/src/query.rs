@@ -75,6 +75,33 @@ pub enum TimeBucket {
 pub enum FieldRef {
     Column(StandardColumn),
     Prop(String),
+    Session(SessionField),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionField {
+    Source,
+    Referrer,
+    Channel,
+    AiEngine,
+    UtmSource,
+    UtmMedium,
+    UtmCampaign,
+}
+
+impl SessionField {
+    pub fn entry_key(self) -> &'static str {
+        match self {
+            Self::Source => "entry_source",
+            Self::Referrer => "referrer",
+            Self::Channel => "entry_channel",
+            Self::AiEngine => "entry_ai",
+            Self::UtmSource => "utm_source",
+            Self::UtmMedium => "utm_medium",
+            Self::UtmCampaign => "utm_campaign",
+        }
+    }
 }
 
 impl FieldRef {
@@ -378,6 +405,8 @@ pub struct BreakdownQuery {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BreakdownRow {
     pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<u64>,
     pub value: f64,
 }
 

@@ -87,6 +87,8 @@
       var p = new URLSearchParams(search);
       var map = {
         utm_source: 'utmSource',
+        ref: 'utmSource',
+        utm_referrer: 'utmSource',
         utm_medium: 'utmMedium',
         utm_campaign: 'utmCampaign',
         utm_term: 'utmTerm',
@@ -94,7 +96,7 @@
       };
       for (var k in map) {
         var v = cfg.redactParams.indexOf(k) === -1 ? p.get(k) : null;
-        if (v) out[map[k]] = v;
+        if (v && !out[map[k]]) out[map[k]] = v;
       }
     } catch (_) {}
     return out;

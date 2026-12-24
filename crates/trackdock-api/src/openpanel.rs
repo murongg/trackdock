@@ -47,8 +47,15 @@ fn page(payload: &mut Value, raw: &str) -> TrackdockResult<()> {
     if !relative && payload["origin"].is_null() {
         payload["origin"] = json!(url.origin().ascii_serialization());
     }
-    for (key, value) in url.query_pairs() {
+    let mut fallback = None;
+    for (key, value) in url.query_pairs().filter(|(_, value)| !value.is_empty()) {
         let field = match key.as_ref() {
+            "ref" | "utm_referrer" => {
+                if fallback.is_none() || key == "ref" {
+                    fallback = Some(value);
+                }
+                continue;
+            }
             "utm_source" => "utmSource",
             "utm_medium" => "utmMedium",
             "utm_campaign" => "utmCampaign",
@@ -58,6 +65,11 @@ fn page(payload: &mut Value, raw: &str) -> TrackdockResult<()> {
         };
         if payload[field].is_null() {
             payload[field] = json!(value);
+        }
+    }
+    if payload["utmSource"].is_null() {
+        if let Some(source) = fallback {
+            payload["utmSource"] = json!(source);
         }
     }
     Ok(())
@@ -383,4 +395,19 @@ pub async fn decode(
         });
     }
     Ok(Request::Events(normalized))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn referral_aliases_respect_campaign_priority() {
+        let mut payload = json!({});
+        page(&mut payload, "/?utm_referrer=synth&ref=chatgpt").unwrap();
+        assert_eq!(payload["utmSource"], "chatgpt");
+        let mut campaign = json!({});
+        page(&mut campaign, "/?ref=chatgpt&utm_source=synth").unwrap();
+        assert_eq!(campaign["utmSource"], "synth");
+    }
 }

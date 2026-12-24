@@ -1,6 +1,6 @@
 {
   "name": "@trackdock/solid",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "MIT",
   "description": "Trackdock Web SDK integration for SolidJS",
   "type": "module",
@@ -39,6 +39,6 @@
   ],
   "peerDependencies": {
     "solid-js": "^1.8.0",
-    "@trackdock/web": "^0.6.0"
+    "@trackdock/web": "^0.6.1"
   }
 }

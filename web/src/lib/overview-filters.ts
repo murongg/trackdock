@@ -21,7 +21,7 @@ export interface OverviewFilterRule {
 }
 
 export interface BackendFieldRef {
-  kind: 'column' | 'prop';
+  kind: 'column' | 'prop' | 'session';
   name: string;
 }
 
@@ -108,7 +108,8 @@ export function invertFilterOp(op: OverviewFilterOp): OverviewFilterOp | null {
   }
 }
 
-function toFieldRefLocal(dimension: string): BackendFieldRef {
+export function toFieldRef(dimension: string): BackendFieldRef {
+  if (dimension.startsWith('session.')) return { kind: 'session', name: dimension.slice(8) };
   if (dimension.startsWith('props.')) {
     return { kind: 'prop', name: dimension.slice('props.'.length) };
   }
@@ -123,7 +124,7 @@ function toFieldRefLocal(dimension: string): BackendFieldRef {
 export function toBackendFilterRules(filters: OverviewFilterRule[]): BackendFilterRule[] {
   const out: BackendFilterRule[] = [];
   for (const rule of filters) {
-    const field = toFieldRefLocal(rule.dimension);
+    const field = toFieldRef(rule.dimension);
     if (field.kind === 'prop' && !isValidCustomPropKey(field.name)) continue;
 
     if (isValuelessFilterOp(rule.op)) {
@@ -151,6 +152,14 @@ export function toBackendFilterRules(filters: OverviewFilterRule[]): BackendFilt
     out.push({ field, op: rule.op, value: raw });
   }
   return out;
+}
+
+// Explicit event filters retain their own audience, including custom-event-only sessions.
+export function trafficFilters(filters: BackendFilterRule[], projectType: string): BackendFilterRule[] {
+  if (projectType !== 'web' || filters.some(({ field }) => field.kind === 'column' && field.name === 'name')) {
+    return filters;
+  }
+  return [...filters, { field: { kind: 'column', name: 'name' }, op: 'eq', value: 'screen_view' }];
 }
 
 export function createFilterId(): string {
@@ -189,20 +198,22 @@ export function toggleDimensionValueFilter(
   value: string,
   op: 'eq' | 'contains' = 'eq',
 ): OverviewFilterRule[] {
-  if (!value || value === '(none)' || value === '(direct)') return filters;
-  const exact = filters.find(
-    (f) => f.dimension === dimension && f.op === op && f.values.length === 1 && f.values[0] === value,
-  );
-  if (exact) {
-    return filters.filter((f) => f.id !== exact.id);
-  }
-  // Keep negative / multi-value / other-op rules intact while switching single-click row selection.
-  const withoutSamePositiveSingle = filters.filter(
-    (f) => !(f.dimension === dimension && (f.op === 'eq' || f.op === 'contains') && f.values.length === 1),
-  );
+  const missing = dimension.startsWith('session.') && !value;
+  if (!missing && (!value || value === '(none)' || value === '(direct)')) return filters;
+  const exact = filters.find((f) => f.dimension === dimension && (missing
+    ? f.op === 'is_not_set'
+    : f.op === op && f.values.length === 1 && f.values[0] === value));
+  if (exact) return filters.filter((f) => f.id !== exact.id);
+
+  // A direct visit and a named source are mutually exclusive single-row selections.
+  const rest = filters.filter((f) => {
+    if (f.dimension !== dimension) return true;
+    if (dimension.startsWith('session.') && f.op === 'is_not_set') return false;
+    return !((f.op === 'eq' || f.op === 'contains') && f.values.length === 1);
+  });
   return [
-    ...withoutSamePositiveSingle,
-    { id: createFilterId(), dimension, op, values: [value] },
+    ...rest,
+    { id: createFilterId(), dimension, op: missing ? 'is_not_set' : op, values: missing ? [] : [value] },
   ];
 }
 
@@ -211,6 +222,9 @@ export function isDimensionValueFiltered(
   dimension: string,
   value: string,
 ): boolean {
+  if (dimension.startsWith('session.') && !value) {
+    return filters.some((f) => f.dimension === dimension && f.op === 'is_not_set');
+  }
   return filters.some(
     (f) =>
       f.dimension === dimension &&

@@ -469,6 +469,12 @@ impl EventStore for SqliteStore {
                     duration_ms = MAX(sessions.ended_at, excluded.ended_at) - MIN(sessions.started_at, excluded.started_at), \
                     event_count = MAX(sessions.event_count, excluded.event_count), \
                     pageview_count = MAX(sessions.pageview_count, excluded.pageview_count), \
+                    referrer = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.referrer ELSE sessions.referrer END, \
+                    channel = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.channel ELSE sessions.channel END, \
+                    ai_engine = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.ai_engine ELSE sessions.ai_engine END, \
+                    utm_source = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.utm_source ELSE sessions.utm_source END, \
+                    utm_medium = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.utm_medium ELSE sessions.utm_medium END, \
+                    utm_campaign = CASE WHEN excluded.started_at < sessions.started_at THEN excluded.utm_campaign ELSE sessions.utm_campaign END, \
                     entry_path = CASE \
                         WHEN excluded.started_at < sessions.started_at AND excluded.entry_path != '' THEN excluded.entry_path \
                         WHEN sessions.entry_path = '' THEN excluded.entry_path \
@@ -1273,6 +1279,34 @@ impl EventStore for SqliteStore {
             &q.filters,
         )
         .await?;
+        if let FieldRef::Session(field) = q.dimension {
+            if !matches!(q.agg, MetricAgg::Count) || q.event_name.as_deref() != Some("screen_view") {
+                return Err(TrackdockError::InvalidInput("session attribution requires screen_view count".into()));
+            }
+            let key = field.entry_key();
+            let attribution = compiler::session_attribution();
+            let mut qb = QueryBuilder::<Sqlite>::new(format!(
+                "SELECT entry.{key} AS k, CAST(SUM(v.pv) AS BIGINT) AS views, COUNT(*) AS visits
+                 FROM (SELECT session_id, COUNT(*) AS pv FROM events WHERE project_id = "
+            ));
+            qb.push_bind(q.project_id.to_string())
+                .push(" AND created_at >= ").push_bind(q.range.start_ms)
+                .push(" AND created_at < ").push_bind(q.range.end_ms)
+                .push(" AND name = 'screen_view' AND session_id != ''");
+            push_filters(&mut qb, &q.filters)?;
+            qb.push(" GROUP BY session_id) AS v JOIN (").push(attribution)
+                .push(") AS entry ON v.session_id = entry.session_id WHERE entry.project_id = ")
+                .push_bind(q.project_id.to_string())
+                .push(" GROUP BY k ORDER BY views DESC, k LIMIT ").push_bind(q.limit.clamp(1, 100) as i64);
+            let rows = qb.build().fetch_all(&self.read_pool).await.map_err(map_sqlx)?;
+            return Ok(BreakdownResult {
+                rows: rows.into_iter().map(|row| BreakdownRow {
+                    key: row.get("k"),
+                    value: row.get::<i64, _>("views") as f64,
+                    sessions: Some(row.get::<i64, _>("visits") as u64),
+                }).collect(),
+            });
+        }
         let dim_expr = field_text_expr(&q.dimension)?;
         let limit = q.limit.clamp(1, 100) as usize;
         let pid = q.project_id.to_string();
@@ -1350,7 +1384,7 @@ impl EventStore for SqliteStore {
             }
             let mut out: Vec<BreakdownRow> = totals
                 .into_iter()
-                .map(|(key, value)| BreakdownRow { key, value })
+                .map(|(key, value)| BreakdownRow { key, value, sessions: None })
                 .collect();
             out.sort_by(|a, b| b.value.total_cmp(&a.value).then_with(|| a.key.cmp(&b.key)));
             out.truncate(limit);
@@ -1402,6 +1436,7 @@ impl EventStore for SqliteStore {
             let mut out: Vec<BreakdownRow> = by_key
                 .into_iter()
                 .map(|(key, mut vals)| BreakdownRow {
+                    sessions: None,
                     key,
                     value: compute_p95(&mut vals),
                 })
@@ -1445,6 +1480,7 @@ impl EventStore for SqliteStore {
         let out = rows
             .into_iter()
             .map(|r| BreakdownRow {
+                sessions: None,
                 key: r.get::<String, _>("dim_key"),
                 value: r.get::<f64, _>("metric_val"),
             })
@@ -2551,6 +2587,7 @@ impl EventStore for SqliteStore {
             rows: rows
                 .into_iter()
                 .map(|r| BreakdownRow {
+                    sessions: None,
                     key: r.get("k"),
                     value: r.get("v"),
                 })

@@ -3,6 +3,14 @@ use trackdock_core::{
     FieldRef, FilterOp, FilterRule, MetricAgg, StandardColumn, TrackdockError, TrackdockResult,
 };
 
+pub fn session_attribution(project_id: uuid::Uuid) -> String {
+    format!(
+        include_str!("../../session-attribution.sql"),
+        sessions = format!("sessions FINAL WHERE project_id = toUUID('{}')", project_id),
+        host = r#"arrayElement(splitByRegexp('[/?:#]', raw_source), 1)"#,
+    )
+}
+
 pub fn ch_column_name(col: StandardColumn) -> &'static str {
     match col {
         StandardColumn::Name => "name",
@@ -36,11 +44,16 @@ pub fn ch_column_name(col: StandardColumn) -> &'static str {
 #[derive(Debug, Default, Clone)]
 pub struct ChParams {
     entries: Vec<(String, String)>,
+    project_id: Option<uuid::Uuid>,
 }
 
 impl ChParams {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn for_project(project_id: uuid::Uuid) -> Self {
+        Self { project_id: Some(project_id), ..Self::default() }
     }
 
     pub fn bind_str(&mut self, val: impl Into<String>) -> String {
@@ -100,6 +113,9 @@ pub fn field_text_expr(field: &FieldRef) -> TrackdockResult<String> {
 pub fn field_text_expr_mode(field: &FieldRef, native_json: bool) -> TrackdockResult<String> {
     field.validate()?;
     Ok(match field {
+        FieldRef::Session(_) => return Err(TrackdockError::InvalidInput(
+            "session fields require a session breakdown or filter".into(),
+        )),
         FieldRef::Column(StandardColumn::Revenue) => "toString(ifNull(revenue, 0))".to_string(),
         FieldRef::Column(col) => format!("toString({})", ch_column_name(*col)),
         FieldRef::Prop(key) if native_json => {
@@ -117,6 +133,9 @@ pub fn field_num_expr(field: &FieldRef) -> TrackdockResult<String> {
 pub fn field_num_expr_mode(field: &FieldRef, native_json: bool) -> TrackdockResult<String> {
     field.validate()?;
     Ok(match field {
+        FieldRef::Session(_) => return Err(TrackdockError::InvalidInput(
+            "session fields require a session breakdown or filter".into(),
+        )),
         // Keep numeric extractions Nullable(Float64) so AVG/MIN/MAX/P95 ignore absent or
         // non-numeric values instead of coercing them to 0.0 and distorting aggregates.
         FieldRef::Column(StandardColumn::Revenue) => "revenue".to_string(),
@@ -140,7 +159,7 @@ fn field_has_expr_mode(field: &FieldRef, native_json: bool) -> Option<String> {
         }
         FieldRef::Prop(key) => Some(format!("JSONHas(properties, {})", ch_json_path_args(key))),
         FieldRef::Column(StandardColumn::Revenue) => Some("isNotNull(revenue)".to_string()),
-        FieldRef::Column(_) => None,
+        FieldRef::Column(_) | FieldRef::Session(_) => None,
     }
 }
 
@@ -226,7 +245,27 @@ pub fn compile_single_filter_param_mode(
     params: &mut ChParams,
     native_json: bool,
 ) -> TrackdockResult<String> {
-    let text_expr = field_text_expr_mode(&rule.field, native_json)?;
+    if let FieldRef::Session(field) = rule.field {
+        // Limit the ClickHouse IN set to this project before it is materialized.
+        let project = params.project_id.ok_or_else(|| {
+            TrackdockError::Internal("session filter requires project scope".into())
+        })?;
+        let predicate = compile_predicate(rule, params, native_json, field.entry_key().into())?;
+        return Ok(format!(
+            "session_id IN (SELECT session_id FROM ({}) AS entry WHERE {predicate})",
+            session_attribution(project),
+        ));
+    }
+    let expr = field_text_expr_mode(&rule.field, native_json)?;
+    compile_predicate(rule, params, native_json, expr)
+}
+
+fn compile_predicate(
+    rule: &FilterRule,
+    params: &mut ChParams,
+    native_json: bool,
+    text_expr: String,
+) -> TrackdockResult<String> {
     Ok(match rule.op {
         FilterOp::IsSet => {
             if matches!(rule.field, FieldRef::Column(StandardColumn::Revenue)) {

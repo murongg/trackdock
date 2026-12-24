@@ -5,6 +5,7 @@ import {
   isDimensionValueFiltered,
   isValidCustomPropKey,
   toBackendFilterRules,
+  trafficFilters,
   toggleDimensionValueFilter,
   upsertFilterRule,
 } from '../src/lib/overview-filters.ts';
@@ -93,4 +94,35 @@ test('upsertFilterRule updates an existing rule by id and deduplicates identical
   });
   assert.equal(edited.length, 1);
   assert.deepEqual(edited[0].values, ['ai_search', 'organic_search']);
+});
+
+test('source row selections target the session entry even on later views', () => {
+  const filters = toggleDimensionValueFilter([], 'session.source', 'chatgpt.com');
+  assert.deepEqual(toBackendFilterRules(filters), [
+    { field: { kind: 'session', name: 'source' }, op: 'eq', value: 'chatgpt.com' },
+  ]);
+});
+
+test('web traffic metrics require a view without changing revenue and explicit event filters', () => {
+  const bot = { field: { kind: 'prop', name: '__bot' }, op: 'is_not_set' };
+  const filters = [bot];
+  assert.deepEqual(trafficFilters(filters, 'web'), [
+    bot, { field: { kind: 'column', name: 'name' }, op: 'eq', value: 'screen_view' },
+  ]);
+  assert.deepEqual(filters, [bot]);
+  assert.equal(trafficFilters(filters, 'app'), filters);
+  const events = [{ field: { kind: 'column', name: 'name' }, op: 'eq', value: 'signup' }];
+  assert.equal(trafficFilters(events, 'web'), events);
+});
+
+test('a direct entry selects missing session source and can be toggled off', () => {
+  const selected = toggleDimensionValueFilter([], 'session.source', '');
+  assert.deepEqual(toBackendFilterRules(selected), [
+    { field: { kind: 'session', name: 'source' }, op: 'is_not_set' },
+  ]);
+  assert.equal(isDimensionValueFiltered(selected, 'session.source', ''), true);
+  assert.deepEqual(toggleDimensionValueFilter(selected, 'session.source', ''), []);
+  const switched = toggleDimensionValueFilter(selected, 'session.source', 'example.test');
+  assert.equal(switched.length, 1);
+  assert.equal(isDimensionValueFiltered(switched, 'session.source', 'example.test'), true);
 });

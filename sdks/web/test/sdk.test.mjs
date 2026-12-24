@@ -27,6 +27,7 @@ test('filters excluded paths and sensitive URL parameters before flushing on pag
   try {
     client.track('excluded');
     window.location.pathname = '/administration';
+    window.location.search = '?ref=chatgpt&utm_referrer=fallback';
     client.track('included');
     client.screenView('/signin?ok=yes');
     client.screenView('/manual?email=synth&invite=synth&ok=yes');
@@ -35,6 +36,7 @@ test('filters excluded paths and sensitive URL parameters before flushing on pag
     assert.equal(blobs.length, 1);
     const events = JSON.parse(await blobs[0].text());
     assert.deepEqual(events.map(({ payload }) => payload.path), ['/administration', '/manual?ok=yes']);
+    assert.equal(events[0].payload.utmSource, 'chatgpt');
     assert.ok(events.every(({ payload }) => payload.referrer === 'https://ref.example.test/?ok=yes'));
   } finally {
     client.destroy();

@@ -1014,6 +1014,8 @@ async fn test_live_sessions_profiles_replay_and_ai_observability<S: EventStore>(
         .expect("filtered session entry breakdown");
     assert!(filtered_entry_bd.rows.is_empty());
 
+    test_session_attribution(store, &snapshots[0], session_range.clone()).await;
+
     // 3. Profiles directory search
     store
         .apply_profile_mutations(&[ProfileMutation::Identify {
@@ -1635,4 +1637,163 @@ async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
     assert_eq!(chatgpt.sessions, 2);
     assert_eq!(chatgpt.revenue_events, 1);
     assert!((chatgpt.revenue - 79.0).abs() < 1e-6);
+}
+
+async fn test_session_attribution<S: EventStore>(
+    store: &S,
+    template: &SessionDelta,
+    session_range: DateRange,
+) {
+    // Two entry URLs and a campaign-only visit share a brand. Later views have no referrer.
+    let pid = Uuid::now_v7();
+    let mut visits = Vec::new();
+    let mut views = Vec::new();
+    for (n, count) in [2, 1, 1, 3, 0].into_iter().enumerate() {
+        let mut visit = template.clone();
+        visit.project_id = pid;
+        visit.session_id = format!("visit_{n}");
+        visit.profile_id = format!("synth_{n}");
+        visit.pageview_count = count;
+        visit.referrer = format!("https://chatgpt.com/path/{n}");
+        if n == 2 {
+            visit.ai_engine.clear();
+            visit.channel = "direct".into();
+            visit.referrer.clear();
+            visit.utm_source = "ChatGPT".into();
+        }
+        if n >= 3 {
+            visit.referrer = "https://other.example.test/".into();
+            visit.ai_engine.clear();
+            visit.channel = "referral".into();
+        }
+        if count == 0 {
+            visit.duration_ms = 100_000;
+        }
+        for j in 0..count.max(1) {
+            let name = if count == 0 {
+                "impression"
+            } else {
+                "screen_view"
+            };
+            let mut ev = synthetic_event(
+                pid,
+                name,
+                &visit.profile_id,
+                &visit.session_id,
+                visit.started_at_ms + i64::from(j),
+                None,
+            );
+            ev.referrer = if j == 0 {
+                visit.referrer.clone()
+            } else {
+                String::new()
+            };
+            ev.utm_source = visit.utm_source.clone();
+            views.push(ev);
+        }
+        visits.push(visit);
+    }
+    store.insert_events(&views, true).await.unwrap();
+    store.upsert_sessions(&visits).await.unwrap();
+    let mut unrelated = visits[0].clone();
+    unrelated.project_id = Uuid::now_v7();
+    unrelated.referrer = "https://unrelated.example.test/".into();
+    unrelated.ai_engine.clear();
+    store.upsert_sessions(&[unrelated]).await.unwrap();
+    let source: FieldRef =
+        serde_json::from_value(json!({"kind":"session","name":"source"})).unwrap();
+    let mut query = BreakdownQuery {
+        project_id: pid,
+        range: session_range.clone(),
+        event_name: Some("screen_view".into()),
+        dimension: source.clone(),
+        agg: MetricAgg::Count,
+        agg_field: None,
+        filters: vec![],
+        limit: 1,
+    };
+    let top = store.query_breakdown(&query).await.unwrap();
+    assert_eq!(top.rows.len(), 1);
+    assert_eq!(top.rows[0].key, "chatgpt.com");
+    assert_eq!(top.rows[0].value, 4.0);
+    assert_eq!(top.rows[0].sessions, Some(3));
+    query.filters.push(FilterRule {
+        field: source,
+        op: FilterOp::Eq,
+        value: Some(json!("chatgpt.com")),
+    });
+    let clicked = store.query_breakdown(&query).await.unwrap();
+    assert_eq!(clicked.rows[0].value, 4.0);
+    query.filters[0].value = Some(json!("unrelated.example.test"));
+    assert!(store.query_breakdown(&query).await.unwrap().rows.is_empty());
+    let engine = FieldRef::Session(trackdock_core::SessionField::AiEngine);
+    query.dimension = engine.clone();
+    query.filters = vec![FilterRule {
+        field: engine,
+        op: FilterOp::IsSet,
+        value: None,
+    }];
+    let engines = store.query_breakdown(&query).await.unwrap();
+    assert_eq!(engines.rows[0].key, "chatgpt");
+    assert_eq!(engines.rows[0].value, 4.0);
+    let traffic = FilterRule {
+        field: FieldRef::Column(StandardColumn::Name),
+        op: FilterOp::Eq,
+        value: Some(json!("screen_view")),
+    };
+    let mut metrics = MetricsQuery {
+        project_id: pid,
+        range: session_range.clone(),
+        filters: vec![traffic],
+        compare_previous: true,
+    };
+    let visits_only = store.query_metrics(&metrics).await.unwrap();
+    assert_eq!(
+        (
+            visits_only.total_sessions,
+            visits_only.unique_visitors,
+            visits_only.pageviews
+        ),
+        (4, 4, 7)
+    );
+    assert_eq!(visits_only.avg_session_duration_ms, 25_000.0);
+    metrics.filters.append(&mut query.filters);
+    let ai = store.query_metrics(&metrics).await.unwrap();
+    assert_eq!((ai.total_sessions, ai.pageviews), (3, 4));
+    let trend = store
+        .query_trends(&TrendQuery {
+            project_id: pid,
+            range: session_range.clone(),
+            bucket: TimeBucket::Hour,
+            series: vec![SeriesSpec {
+                id: "ai".into(),
+                event_name: None,
+                agg: MetricAgg::Count,
+                agg_field: None,
+                filters: metrics.filters,
+            }],
+            breakdown: None,
+            breakdown_limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        trend.series[0].points.iter().map(|p| p.value).sum::<f64>(),
+        4.0
+    );
+    let mut corrected = visits[3].clone();
+    corrected.started_at_ms -= 10;
+    corrected.updated_at_ms += 1;
+    corrected.utm_source = "ChatGPT".into();
+    store.upsert_sessions(&[corrected]).await.unwrap();
+    assert!(store
+        .session_page(pid, &session_range, "")
+        .await
+        .unwrap()
+        .iter()
+        .any(|s| s.session_id == "visit_3" && s.utm_source == "ChatGPT"));
+    query.dimension = FieldRef::Session(trackdock_core::SessionField::Channel);
+    let channels = store.query_breakdown(&query).await.unwrap();
+    assert_eq!(channels.rows[0].key, "ai_search");
+    assert_eq!(channels.rows[0].value, 7.0);
 }

@@ -70,8 +70,16 @@ pub fn normalize_referrer(
 /// Classifies incoming traffic into `(channel, ai_engine)` using referrer and `utm_source`.
 /// Captures both global and Chinese generative AI search engines for GEO attribution.
 pub fn classify_traffic(referrer: &str, utm_source: &str) -> (&'static str, &'static str) {
-    let ref_lc = referrer.to_ascii_lowercase();
-    let utm_lc = utm_source.to_ascii_lowercase();
+    let campaign = utm_source.trim();
+    let source = if campaign.is_empty() { referrer } else { campaign };
+    let host = canonical_host(source).unwrap_or_default();
+    let matches_host = |domain: &str| {
+        host == domain || host.strip_suffix(domain).is_some_and(|prefix| prefix.ends_with('.'))
+    };
+
+    if !campaign.is_empty() && matches!(host.as_str(), "openai" | "gpt") {
+        return ("ai_search", "chatgpt");
+    }
 
     let ai_rules: &[(&str, &[&str])] = &[
         ("chatgpt", &["chatgpt.com", "chat.openai.com", "openai.com"]),
@@ -93,26 +101,27 @@ pub fn classify_traffic(referrer: &str, utm_source: &str) -> (&'static str, &'st
     ];
 
     for (engine, needles) in ai_rules {
-        if needles
-            .iter()
-            .any(|n| ref_lc.contains(n) || utm_lc.contains(n))
+        if (!campaign.is_empty() && host == *engine)
+            || needles.iter().any(|domain| matches_host(domain))
         {
             return ("ai_search", engine);
         }
     }
 
-    if trackdock_core::classify_search_engine(referrer).is_some() {
+    if trackdock_core::classify_search_engine(&host).is_some()
+        || (!campaign.is_empty() && matches!(host.as_str(), "google" | "bing" | "duckduckgo" | "yandex" | "baidu"))
+    {
         return ("organic_search", "");
     }
 
     if ["twitter.com", "x.com", "reddit.com", "linkedin.com", "news.ycombinator.com", "zhihu.com"]
         .iter()
-        .any(|s| ref_lc.contains(s))
+        .any(|domain| matches_host(domain))
     {
         return ("social", "");
     }
 
-    if !ref_lc.trim().is_empty() {
+    if !source.trim().is_empty() {
         return ("referral", "");
     }
 
@@ -213,6 +222,15 @@ mod tests {
             ("organic_search", "")
         );
         assert_eq!(classify_traffic("", ""), ("direct", ""));
+    }
+
+    #[test]
+    fn campaign_aliases_override_referrers_and_require_real_host_matches() {
+        assert_eq!(classify_traffic("", "openai"), ("ai_search", "chatgpt"));
+        assert_eq!(classify_traffic("https://www.google.com/", "ChatGPT"), ("ai_search", "chatgpt"));
+        assert_eq!(classify_traffic("https://chatgpt.com/", "google"), ("organic_search", ""));
+        assert_eq!(classify_traffic("https://example.test/?q=chatgpt.com", ""), ("referral", ""));
+        assert_eq!(classify_traffic("https://notchatgpt.com.example.test", ""), ("referral", ""));
     }
 
     #[test]

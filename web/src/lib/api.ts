@@ -24,9 +24,8 @@ export type {
   WidgetType,
 };
 
-export type FieldRefDto =
-  | { kind: 'column'; name: string }
-  | { kind: 'prop'; name: string };
+import type { BackendFieldRef as FieldRefDto } from './overview-filters';
+export { toFieldRef, type BackendFieldRef as FieldRefDto } from './overview-filters';
 
 export interface FilterRuleDto {
   field: FieldRefDto;
@@ -69,6 +68,7 @@ export interface TrendResultDto {
 }
 
 export interface BreakdownRowDto {
+  sessions?: number;
   key: string;
   value: number;
 }
@@ -662,13 +662,6 @@ export function setStoredAuthToken(token: string | null): void {
 }
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
-
-export function toFieldRef(dimensionKey: string): FieldRefDto {
-  if (dimensionKey.startsWith('props.')) {
-    return { kind: 'prop', name: dimensionKey.slice('props.'.length) };
-  }
-  return { kind: 'column', name: dimensionKey };
-}
 
 export function mapChartTypeToBackend(uiType: string): string {
   switch (uiType) {

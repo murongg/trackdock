@@ -587,7 +587,7 @@ export class TrackdockClient<Events extends Record<keyof Events, object> = Recor
       const params = new URLSearchParams(window.location.search);
       const read = (name: string) => this.redactedParams.has(name) ? undefined : params.get(name) ?? undefined;
       return {
-        utmSource: read('utm_source'),
+        utmSource: read('utm_source') || read('ref') || read('utm_referrer'),
         utmMedium: read('utm_medium'),
         utmCampaign: read('utm_campaign'),
         utmTerm: read('utm_term'),

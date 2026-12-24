@@ -82,11 +82,13 @@ impl ShardSessionTracker {
                         if !ev.path.is_empty() {
                             sess.entry_path = ev.path.clone();
                         }
-                        if sess.referrer.is_empty() && !ev.referrer.is_empty() {
-                            sess.referrer = ev.referrer.clone();
-                            sess.channel = ev.channel.clone();
-                            sess.ai_engine = ev.ai_engine.clone();
-                        }
+                        // Late entry beacons replace the entire attribution, including empty values.
+                        sess.referrer.clone_from(&ev.referrer);
+                        sess.channel.clone_from(&ev.channel);
+                        sess.ai_engine.clone_from(&ev.ai_engine);
+                        sess.utm_source.clone_from(&ev.utm_source);
+                        sess.utm_medium.clone_from(&ev.utm_medium);
+                        sess.utm_campaign.clone_from(&ev.utm_campaign);
                     } else if sess.entry_path.is_empty() && !ev.path.is_empty() {
                         sess.entry_path = ev.path.clone();
                     }
@@ -106,6 +108,11 @@ impl ShardSessionTracker {
                 // discards a session update triggered by a late-arriving out-of-order event.
                 sess.updated_at_ms = sess.updated_at_ms.saturating_add(1).max(ev.created_at_ms);
                 sess.clone()
+            }
+            // Passive impressions may attach to a visit but cannot create one or reset idle time.
+            _ if non_interaction && !is_pageview && matches!(ev.source, EventSource::Web) => {
+                ev.session_id.clear();
+                return None;
             }
             _ => {
                 let session_id = if !ev.session_id.is_empty() {
@@ -290,6 +297,37 @@ mod tests {
         let s2 = tracker.process(&mut e2).expect("same session");
         assert_eq!(s2.entry_path, "/welcome");
         assert_eq!(s2.exit_path, "/welcome");
+    }
+
+    #[test]
+    fn passive_impressions_cannot_start_or_renew_web_sessions() {
+        let mut tracker = ShardSessionTracker::new();
+        let pid = Uuid::now_v7();
+        let mut ad = make_event(pid, EventSource::Web, "impression", "/", 100);
+        ad.properties = json!({"nonInteraction":true});
+        assert!(tracker.process(&mut ad).is_none());
+        assert!(ad.session_id.is_empty());
+        let mut pv = make_event(pid, EventSource::Web, "screen_view", "/", 5000);
+        assert_eq!(tracker.process(&mut pv).unwrap().duration_ms, 0);
+        ad.created_at_ms = 5001 + SESSION_IDLE_TIMEOUT_MS;
+        assert!(tracker.process(&mut ad).is_none());
+    }
+
+    #[test]
+    fn late_entry_replaces_all_attribution_fields_together() {
+        let mut tracker = ShardSessionTracker::new();
+        let pid = Uuid::now_v7();
+        let mut later = make_event(pid, EventSource::Web, "screen_view", "/two", 200);
+        tracker.process(&mut later);
+        let mut entry = make_event(pid, EventSource::Web, "screen_view", "/", 100);
+        entry.referrer.clear();
+        entry.utm_source = "synth".into();
+        entry.channel = "referral".into();
+        entry.ai_engine.clear();
+        let session = tracker.process(&mut entry).unwrap();
+        assert_eq!(session.utm_source, "synth");
+        assert!(session.referrer.is_empty() && session.ai_engine.is_empty());
+        assert_eq!(session.channel, "referral");
     }
 
     #[test]

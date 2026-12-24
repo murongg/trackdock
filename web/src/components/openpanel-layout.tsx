@@ -196,6 +196,7 @@ export function BeSelect({
   placeholder = 'Select...',
   className,
   triggerClassName,
+  contentClassName,
   disabled,
 }: {
   value: string;
@@ -204,6 +205,7 @@ export function BeSelect({
   placeholder?: string;
   className?: string;
   triggerClassName?: string;
+  contentClassName?: string;
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -225,7 +227,7 @@ export function BeSelect({
       >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
-      <SelectContent className="max-h-64">
+      <SelectContent className={cn('max-h-64', contentClassName)}>
         {options.map((opt) => (
           <SelectItem key={opt.value} value={opt.value}>
             {opt.label}

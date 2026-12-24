@@ -1051,7 +1051,7 @@ function OrgLayoutShell() {
           {/* OpenPanel Dual-Scope Sidebar: Unified ProjectSelector + Org/Project Navigation */}
           <AnimatedSidebar collapsible="icon">
             <AnimatedSidebarHeader>
-              <div className="flex h-10 items-center gap-2 px-1">
+              <div className="flex h-10 items-center gap-2 px-1 group-data-[state=collapsed]/sidebar:h-auto group-data-[state=collapsed]/sidebar:flex-col">
                 <button
                   type="button"
                   onClick={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}

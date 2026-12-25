@@ -51,7 +51,7 @@ use crate::{ApiError, AppState};
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
-const GOOGLE_API_BASE_URL: &str = "https://www.googleapis.com";
+const GOOGLE_API_BASE_URL: &str = "https://searchconsole.googleapis.com";
 const GSC_SCOPE: &str = "https://www.googleapis.com/auth/webmasters.readonly openid email";
 const GSC_STATE_TTL: Duration = Duration::from_secs(600);
 const GSC_REPORT_CACHE_TTL: Duration = Duration::from_secs(1800);
@@ -631,6 +631,65 @@ struct GscSiteApiItem {
     permission_level: String,
 }
 
+fn format_google_api_error(status: reqwest::StatusCode, action: &str, body: &str) -> String {
+    let mut reason: Option<String> = None;
+    let mut detail: Option<String> = None;
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(err) = v.get("error") {
+            if let Some(msg) = err.get("message").and_then(Value::as_str) {
+                detail = Some(msg.trim().to_string());
+            } else if let Some(msg) = err.as_str() {
+                detail = Some(msg.trim().to_string());
+            }
+            reason = err
+                .get("errors")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("reason"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    err.get("status")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+        }
+    }
+    let clean_detail = detail
+        .unwrap_or_default()
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .chars()
+        .take(280)
+        .collect::<String>();
+    let reason_l = reason.as_deref().unwrap_or("").to_ascii_lowercase();
+    let detail_l = clean_detail.to_ascii_lowercase();
+
+    let hint = if status == reqwest::StatusCode::FORBIDDEN {
+        if reason_l.contains("accessnotconfigured")
+            || detail_l.contains("has not been used in project")
+            || detail_l.contains("it is disabled")
+        {
+            " (Enable 'Google Search Console API' in Google Cloud Console for your OAuth project)"
+        } else if reason_l.contains("insufficientpermissions")
+            || detail_l.contains("insufficient authentication scopes")
+            || detail_l.contains("insufficient permission")
+        {
+            " (Disconnect and reconnect GSC, ensuring the Search Console read permission checkbox is checked)"
+        } else {
+            ""
+        }
+    } else {
+        ""
+    };
+
+    if !clean_detail.is_empty() {
+        format!("Google Search Console returned HTTP {status} when {action}: {clean_detail}{hint}")
+    } else {
+        format!("Google Search Console returned HTTP {status} when {action}{hint}")
+    }
+}
+
 async fn fetch_sites_with_token(
     http: &reqwest::Client,
     api_base_url: &str,
@@ -644,9 +703,12 @@ async fn fetch_sites_with_token(
         .await
         .map_err(|e| TrackdockError::Internal(format!("GSC sites request failed: {e}")))?;
     if !resp.status().is_success() {
-        return Err(TrackdockError::InvalidInput(format!(
-            "Google Search Console returned HTTP {} when listing sites",
-            resp.status()
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(TrackdockError::InvalidInput(format_google_api_error(
+            status,
+            "listing sites",
+            &body,
         )));
     }
     let parsed: GscSitesApiResponse = resp
@@ -784,9 +846,12 @@ async fn query_gsc_dimension(
         .await
         .map_err(|e| TrackdockError::Internal(format!("GSC query failed: {e}")))?;
     if !resp.status().is_success() {
-        return Err(TrackdockError::InvalidInput(format!(
-            "Google Search Console query failed with HTTP {}",
-            resp.status()
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(TrackdockError::InvalidInput(format_google_api_error(
+            status,
+            "querying search analytics",
+            &body,
         )));
     }
     let parsed: GscAnalyticsApiResponse = resp
@@ -1019,5 +1084,26 @@ mod tests {
         let dedicated = resolve_gsc_provider_from_config(&shared_cfg).unwrap();
         assert!(dedicated.is_dedicated);
         assert_eq!(dedicated.redirect_uri, None);
+    }
+
+    #[test]
+    fn formats_google_403_errors_with_actionable_hints() {
+        let disabled_body = r#"{"error":{"code":403,"message":"Google Search Console API has not been used in project 123 before or it is disabled.","errors":[{"reason":"accessNotConfigured"}]}}"#;
+        let msg = format_google_api_error(
+            reqwest::StatusCode::FORBIDDEN,
+            "listing sites",
+            disabled_body,
+        );
+        assert!(msg.contains("has not been used in project 123"));
+        assert!(msg.contains("Enable 'Google Search Console API'"));
+
+        let scope_body = r#"{"error":{"code":403,"message":"Request had insufficient authentication scopes.","errors":[{"reason":"insufficientPermissions"}]}}"#;
+        let msg2 = format_google_api_error(
+            reqwest::StatusCode::FORBIDDEN,
+            "listing sites",
+            scope_body,
+        );
+        assert!(msg2.contains("insufficient authentication scopes"));
+        assert!(msg2.contains("Disconnect and reconnect GSC"));
     }
 }

@@ -211,9 +211,11 @@ export function GeoPage({
         clientId,
         {
           range: dateRange,
-          // PR #31 moved entry attribution to session fields so AI referrals stay aligned with Sessions/Overview.
+          // PR #31 requires `event_name: 'screen_view'` and `agg: 'count'` for session-level
+          // breakdowns; the response includes both `value` (views) and `sessions` (visits).
           dimension: { kind: 'session', name: 'ai_engine' },
-          agg: 'unique_users',
+          event_name: 'screen_view',
+          agg: 'count',
           filters: [{ field: { kind: 'session', name: 'ai_engine' }, op: 'is_set' }],
           limit: 10,
         },
@@ -800,7 +802,7 @@ export function GeoPage({
     },
   ];
 
-  const aiTotalVisitors = aiEngines.reduce((acc, r) => acc + r.value, 0);
+  const aiTotalVisitors = aiEngines.reduce((acc, r) => acc + (r.sessions ?? r.value), 0);
   const detail = detailQuery.data ?? null;
   const detailTotalStatusHits = useMemo(
     () => (detail?.status_codes ?? []).reduce((acc, s) => acc + s.hits, 0),
@@ -1255,7 +1257,7 @@ export function GeoPage({
                 segments={aiEngines.map((e, i) => ({
                   id: e.key,
                   name: e.key,
-                  value: Math.max(1, Math.round(e.value)),
+                  value: Math.max(1, Math.round(e.sessions ?? e.value)),
                   color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#334155', '#cbd5e1'][i % 6],
                 }))}
                 label={t('geo.referralsTitle')}
@@ -1263,7 +1265,7 @@ export function GeoPage({
               >
                 <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,11.5rem)_1fr]">
                   <DonutChartPlot className="mx-auto w-full max-w-[11.5rem]">
-                    <DonutChartCenter totalLabel={t('common.visitors')} />
+                    <DonutChartCenter totalLabel={t('common.sessions')} />
                   </DonutChartPlot>
                   <DonutChartLegend />
                 </div>

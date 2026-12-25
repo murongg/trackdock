@@ -633,31 +633,40 @@ export function GscPanel({
               )}
             </div>
           ) : (
-            <div className="grid gap-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-              <BeSelect
-                value={selectedSite}
-                onValueChange={setSelectedSite}
-                placeholder={t('gsc.selectSitePlaceholder')}
-                options={siteOptions}
-                disabled={!canWrite}
-              />
-              <Input
-                size="sm"
-                value={brandTerms}
-                onChange={setBrandTerms}
-                placeholder={t('gsc.brandTermsPlaceholder')}
-                disabled={!canWrite}
-              />
-              {canWrite && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={savingConfig || !selectedSite}
-                  onClick={handleSaveConfig}
-                >
-                  {savingConfig ? t('common.saving') : t('gsc.saveProperty')}
-                </Button>
+            <div className="space-y-2.5">
+              {sitesQuery.error && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+                  {sitesQuery.error instanceof Error
+                    ? sitesQuery.error.message
+                    : t('gsc.toast.refreshFailed')}
+                </div>
               )}
+              <div className="grid gap-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                <BeSelect
+                  value={selectedSite}
+                  onValueChange={setSelectedSite}
+                  placeholder={t('gsc.selectSitePlaceholder')}
+                  options={siteOptions}
+                  disabled={!canWrite}
+                />
+                <Input
+                  size="sm"
+                  value={brandTerms}
+                  onChange={setBrandTerms}
+                  placeholder={t('gsc.brandTermsPlaceholder')}
+                  disabled={!canWrite}
+                />
+                {canWrite && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={savingConfig || !selectedSite}
+                    onClick={handleSaveConfig}
+                  >
+                    {savingConfig ? t('common.saving') : t('gsc.saveProperty')}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </CardContent>

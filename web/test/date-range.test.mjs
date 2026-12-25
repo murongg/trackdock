@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   MAX_DATE_RANGE_SPAN_MS,
   buildDateRange,
+  buildHeatCalendarDateRange,
   buildHeatCalendarMatrix,
   canStepTimeRangeForward,
   formatBucketLabel,
@@ -17,6 +18,7 @@ import {
   resolveRetentionRange,
   stepTimeRange,
 } from '../src/lib/date-range.ts';
+import { heatCalendarBucket } from '../src/components/charts/heat-calendar/utils.ts';
 
 // Fixed synthetic reference timestamp: 2026-12-21T12:34:20.000Z (Monday)
 const REF_NOW = Date.UTC(2026, 11, 21, 12, 34, 20);
@@ -264,4 +266,37 @@ test('buildHeatCalendarMatrix aligns civil dates to Monday-anchored weeks withou
   assert.equal(sunday.maxCount, 8);
   assert.equal(Math.round(sunday.values[1][6] * sunday.maxCount), 8);
   assert.equal(Math.round(sunday.values[1][0] * sunday.maxCount), 4);
+});
+
+test('buildHeatCalendarDateRange spans the full Monday-anchored calendar window in the project timezone', () => {
+  // Friday 2026-12-25 in Asia/Shanghai: 12-week grid starts Monday 2026-10-05 and ends after 2026-12-25.
+  const shanghai = buildHeatCalendarDateRange('2026-12-25', 12, 'Asia/Shanghai');
+  assert.equal(shanghai.timezone, 'Asia/Shanghai');
+  assert.equal(shanghai.start_ms, projectDayStart('2026-10-05', 'Asia/Shanghai'));
+  assert.equal(shanghai.end_ms, projectDayStart('2026-12-26', 'Asia/Shanghai'));
+  assert.equal(shanghai.end_ms - shanghai.start_ms, 82 * 86_400_000);
+
+  // Monday end date covers 11 full previous weeks + 1 day (78 days).
+  const monday = buildHeatCalendarDateRange('2026-12-21', 12, 'UTC');
+  assert.equal(monday.start_ms, Date.parse('2026-10-05T00:00:00Z'));
+  assert.equal(monday.end_ms, Date.parse('2026-12-22T00:00:00Z'));
+
+  // Sunday end date across US fall-back DST spans 84 civil days (84d + 1h).
+  const ny = buildHeatCalendarDateRange('2026-12-27', 12, 'America/New_York');
+  assert.equal(ny.start_ms, projectDayStart('2026-10-05', 'America/New_York'));
+  assert.equal(ny.end_ms, projectDayStart('2026-12-28', 'America/New_York'));
+  assert.equal(ny.end_ms - ny.start_ms, 84 * 86_400_000 + 3_600_000);
+});
+
+test('heatCalendarBucket keeps non-zero activity visible instead of collapsing low ratios to empty', () => {
+  assert.equal(heatCalendarBucket(0), 0);
+  assert.equal(heatCalendarBucket(-0.1), 0);
+  assert.equal(heatCalendarBucket(0.01), 1);
+  assert.equal(heatCalendarBucket(0.19), 1);
+  assert.equal(heatCalendarBucket(0.25), 1);
+  assert.equal(heatCalendarBucket(0.26), 2);
+  assert.equal(heatCalendarBucket(0.5), 2);
+  assert.equal(heatCalendarBucket(0.75), 3);
+  assert.equal(heatCalendarBucket(0.76), 4);
+  assert.equal(heatCalendarBucket(1), 4);
 });

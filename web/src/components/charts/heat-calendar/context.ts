@@ -7,7 +7,7 @@ import { useHoverCapable } from "@/lib/hooks/use-hover-capable";
 import { useLocale, useMessages } from "@/lib/i18n";
 import { heatCalendarMessages } from "./messages";
 import type { HeatCalendarCell, HeatCalendarProps, HeatCalendarSelection } from "./types";
-import { addDays, CELL, dateFormats, EMPTY, GAP, MONTH_ROW, mondayOf, PITCH, STEPS, startOfDay } from "./utils";
+import { addDays, CELL, dateFormats, EMPTY, GAP, heatCalendarBucket, MONTH_ROW, mondayOf, PITCH, STEPS, startOfDay } from "./utils";
 
 /**
  * Weeks of activity as a single-hue grid with month labels, so
@@ -63,7 +63,7 @@ export function useHeatCalendarModel({
   const start = useMemo(() => (end ? addDays(mondayOf(end), -(weeks - 1) * 7) : null), [end, weeks]);
 
   const level = (w: number, d: number) => Math.max(0, Math.min(1, values?.[w]?.[d] ?? 0));
-  const bucket = (v: number) => Math.min(4, Math.floor(v * 5));
+  const bucket = (v: number) => heatCalendarBucket(v);
   const fill = (b: number) => (b === 0 ? EMPTY : `color-mix(in srgb, ${color} ${STEPS[b]}%, transparent)`);
   const count = (v: number) => Math.round(v * maxCount);
   const dateOf = (w: number, d: number) => (start ? addDays(start, w * 7 + d) : null);

@@ -16,7 +16,10 @@ import {
   Globe,
   Layers,
   Link2,
+  List,
+  Map as MapIcon,
   Network,
+  PieChart,
   Radio,
   Search,
   Server,
@@ -39,10 +42,17 @@ import {
   type SourceDimensionTab,
   type TechDimensionTab,
 } from '@/components/analytics-icons';
+import { BarChart, BarChartPlot, BarChartTooltip } from '@/components/charts/bar-chart';
+import {
+  CompositionChart,
+  CompositionChartLegend,
+  CompositionChartPlot,
+} from '@/components/charts/composition-chart';
 import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from '@/components/charts/donut-chart';
 import { HeatCalendar } from '@/components/charts/heat-calendar';
 import { LineChart } from '@/components/charts/line-chart';
 import { Sparkline } from '@/components/charts/sparkline';
+import { RealtimeWorldMap } from '@/components/realtime-world-map';
 import { toast } from '@/components/motion/animated-toast-stack';
 import { Button } from '@/components/motion/button/base';
 import { CopyButton } from '@/components/motion/copy-button';
@@ -92,7 +102,17 @@ import {
   type TrendResultDto,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
-import { buildHeatCalendarMatrix, getAutoRefreshIntervalMs } from '@/lib/date-range';
+import {
+  buildHeatCalendarDateRange,
+  buildHeatCalendarMatrix,
+  getAutoRefreshIntervalMs,
+} from '@/lib/date-range';
+import {
+  buildCompositionTrendData,
+  buildHourlyActivityDateRange,
+  buildHourlyActivitySeries,
+  buildWeekdayActivitySeries,
+} from '@/lib/overview-charts';
 import {
   invertFilterOp,
   isDimensionValueFiltered,
@@ -251,6 +271,9 @@ export function OverviewPage({
   const [pageTab, setPageTab] = useState<'top' | 'entry' | 'exit'>('top');
   const [pageSort, setPageSort] = useState<'views' | 'secondary'>('views');
   const [geoTab, setGeoTab] = useState<'countries' | 'regions' | 'cities' | 'network_provider' | 'asn'>('countries');
+  const [geoView, setGeoView] = useState<'list' | 'map'>('list');
+  const [mixView, setMixView] = useState<'donut' | 'trend'>('donut');
+  const [activityMode, setActivityMode] = useState<'hour' | 'weekday'>('hour');
   const [techTab, setTechTab] = useState<TechDimensionTab>(profile.overview.defaultTechTab);
   const [techSort, setTechSort] = useState<'views' | 'secondary'>('views');
   const [sourceSearch, setSourceSearch] = useState('');
@@ -322,6 +345,11 @@ export function OverviewPage({
   const dateRange = useMemo(
     () => buildDateRange(range, Date.now(), timezone),
     [range, windowRefreshTick, timezone],
+  );
+  const heatEndIso = projectDate(dateRange.end_ms - 1, timezone);
+  const heatmapDateRange = useMemo(
+    () => buildHeatCalendarDateRange(heatEndIso, 12, timezone),
+    [heatEndIso, timezone],
   );
 
   const toggleFilter = (dimension: string, value: string, op: 'eq' | 'contains' = 'eq') => {
@@ -515,6 +543,44 @@ export function OverviewPage({
     },
   });
 
+  // Query the 12-week heatmap independently in daily buckets so short dashboard ranges
+  // (e.g. today/24h/7d) still populate prior weeks, sub-day buckets never double-count
+  // unique visitors, and weekly/monthly granularity never leaves non-anchor days blank.
+  const heatmapQuery = useQuery({
+    queryKey: [
+      'overview-heatmap',
+      clientId,
+      timezone,
+      heatEndIso,
+      normalizedType,
+      profile.overview.heatmapMetric,
+      filterKey,
+      windowRefreshTick,
+    ] as const,
+    enabled: Boolean(clientId),
+    placeholderData: keepSameProjectData,
+    queryFn: ({ signal }) => {
+      const isEvents = profile.overview.heatmapMetric === 'events';
+      return trackdockApi.queryTrends(
+        clientId,
+        {
+          range: heatmapDateRange,
+          bucket: 'day',
+          series: [
+            {
+              id: isEvents ? 'heatmap_events' : 'heatmap_visitors',
+              event_name: null,
+              agg: isEvents ? 'count' : 'unique_users',
+              agg_field: null,
+              filters: traffic,
+            },
+          ],
+        },
+        signal,
+      );
+    },
+  });
+
   // Per-widget breakdown queries are isolated so clicking a tab in one card only refetches that
   // card (1-2 requests) instead of all overview endpoints.
   const sourceDim = {
@@ -622,12 +688,110 @@ export function OverviewPage({
           dimension: { kind: 'column', name: geoDim },
           agg: 'unique_users',
           filters: geoFilters,
-          limit: 25,
+          limit: geoTab === 'countries' ? 80 : 25,
         },
         signal,
       );
       return res.rows;
     },
+  });
+
+  const geoCountriesQuery = useQuery({
+    queryKey: ['overview-geo-countries', clientId, timezone, range, projectType, filterKey, windowRefreshTick] as const,
+    enabled: Boolean(clientId) && geoView === 'map' && geoTab !== 'countries',
+    placeholderData: keepSameProjectData,
+    queryFn: async ({ signal }) => {
+      const res = await trackdockApi.queryBreakdown(
+        clientId,
+        {
+          range: dateRange,
+          dimension: { kind: 'column', name: 'country' },
+          agg: 'unique_users',
+          filters: traffic,
+          limit: 80,
+        },
+        signal,
+      );
+      return res.rows;
+    },
+  });
+
+  const mixTrendQuery = useQuery({
+    queryKey: [
+      'overview-mix-trend',
+      clientId,
+      timezone,
+      range,
+      interval,
+      normalizedType,
+      filterKey,
+      windowRefreshTick,
+    ] as const,
+    enabled: Boolean(clientId) && mixView === 'trend',
+    placeholderData: keepSameProjectData,
+    queryFn: ({ signal }) => {
+      const isBackend = normalizedType === 'backend';
+      const isApp = normalizedType === 'app';
+      return trackdockApi.queryTrends(
+        clientId,
+        {
+          range: dateRange,
+          bucket: interval,
+          breakdown: {
+            kind: 'column',
+            name: isBackend ? 'name' : isApp ? 'os' : 'channel',
+          },
+          breakdown_limit: 12,
+          series: [
+            {
+              id: 'mix_trend',
+              event_name: null,
+              agg: isBackend ? 'count' : isApp ? 'unique_users' : 'unique_sessions',
+              agg_field: null,
+              filters: isBackend ? filterRules : traffic,
+            },
+          ],
+        },
+        signal,
+      );
+    },
+  });
+
+  const hourlyActivityRange = useMemo(
+    () => buildHourlyActivityDateRange(dateRange),
+    [dateRange],
+  );
+  const hourlyActivityQuery = useQuery({
+    queryKey: [
+      'overview-hourly-activity',
+      clientId,
+      timezone,
+      hourlyActivityRange.start_ms,
+      hourlyActivityRange.end_ms,
+      normalizedType,
+      filterKey,
+      windowRefreshTick,
+    ] as const,
+    enabled: Boolean(clientId) && activityMode === 'hour',
+    placeholderData: keepSameProjectData,
+    queryFn: ({ signal }) =>
+      trackdockApi.queryTrends(
+        clientId,
+        {
+          range: hourlyActivityRange,
+          bucket: 'hour',
+          series: [
+            {
+              id: 'hourly_activity',
+              event_name: normalizedType === 'backend' ? null : 'screen_view',
+              agg: 'count',
+              agg_field: null,
+              filters: traffic,
+            },
+          ],
+        },
+        signal,
+      ),
   });
 
   const techQuery = useQuery({
@@ -1118,28 +1282,167 @@ export function OverviewPage({
     return topProfiles.filter((r) => r.key.toLowerCase().includes(q));
   }, [topProfiles, profilesSearch]);
 
-  // Build 12-week activity matrix from real trend buckets (leading cells stay 0 rather than repeating data)
-  const heatmapPoints = useMemo(() => {
-    const targetSeriesId =
-      profile.overview.heatmapMetric === 'events' ? 'kpi_pageviews' : 'kpi_visitors';
-    return (
-      trends?.series.find((s) => s.id === targetSeriesId)?.points ??
-      trends?.series[0]?.points ??
-      []
-    );
-  }, [trends, profile.overview.heatmapMetric]);
-
   // Align 12-week activity heatmap by real civil dates in the project timezone so Mon–Sat
-  // end dates never clip or shift recent buckets and sub-day buckets aggregate onto their day.
-  const heatEndIso = projectDate(dateRange.end_ms - 1, timezone);
+  // end dates never clip or shift recent buckets.
+  const heatmapSeries = heatmapQuery.data?.series[0];
   const { values: heatValues, maxCount: heatMax } = useMemo(() => {
     const totals = new Map<string, number>();
-    for (const pt of heatmapPoints) {
+    for (const pt of heatmapSeries?.points ?? []) {
       const iso = projectDate(pt.bucket_ms, timezone);
       totals.set(iso, (totals.get(iso) ?? 0) + Math.max(0, pt.value));
     }
     return buildHeatCalendarMatrix(totals, heatEndIso, 12);
-  }, [heatmapPoints, heatEndIso, timezone]);
+  }, [heatmapSeries, heatEndIso, timezone]);
+
+  const selectedCountry = useMemo(() => {
+    const rule = filters.find(
+      (f) => f.dimension === 'country' && f.op === 'eq' && f.values.length === 1,
+    );
+    return rule ? rule.values[0].trim().toUpperCase() : null;
+  }, [filters]);
+
+  const mapCountryRows = geoTab === 'countries' ? geos : (geoCountriesQuery.data ?? EMPTY_ROWS);
+
+  const mixTrendData = useMemo(
+    () =>
+      buildCompositionTrendData(
+        mixTrendQuery.data?.series ?? [],
+        interval,
+        dateRange.end_ms - dateRange.start_ms,
+        timezone,
+        ['#3b82f6', '#10b981', '#8b5cf6', '#f59e0b', '#06b6d4'],
+        t('overview.mix.other'),
+        5,
+      ),
+    [mixTrendQuery.data, interval, dateRange.start_ms, dateRange.end_ms, timezone, t],
+  );
+
+  const hourlyActivity = useMemo(
+    () =>
+      buildHourlyActivitySeries(
+        hourlyActivityQuery.data?.series[0]?.points ?? [],
+        timezone,
+      ),
+    [hourlyActivityQuery.data, timezone],
+  );
+
+  const weekdayActivity = useMemo(
+    () => buildWeekdayActivitySeries(heatmapSeries?.points ?? [], timezone, locale),
+    [heatmapSeries, timezone, locale],
+  );
+
+  const renderGeoViewToggle = () => (
+    <div className="inline-flex shrink-0 rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
+      <button
+        type="button"
+        onClick={() => setGeoView('list')}
+        className={cn(
+          'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors',
+          geoView === 'list'
+            ? 'bg-foreground text-background'
+            : 'text-muted-foreground hover:text-foreground',
+        )}
+        title={t('overview.geo.list')}
+      >
+        <List className="size-3" />
+        <span className="hidden sm:inline">{t('overview.geo.list')}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setGeoView('map')}
+        className={cn(
+          'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors',
+          geoView === 'map'
+            ? 'bg-foreground text-background'
+            : 'text-muted-foreground hover:text-foreground',
+        )}
+        title={t('overview.geo.map')}
+      >
+        <MapIcon className="size-3" />
+        <span className="hidden sm:inline">{t('overview.geo.map')}</span>
+      </button>
+    </div>
+  );
+
+  const renderGeoMap = () => (
+    <div className="flex h-full min-h-0 flex-1 flex-col justify-center">
+      <RealtimeWorldMap
+        countries={mapCountryRows}
+        pulses={[]}
+        selectedCountry={selectedCountry}
+        onSelectCountry={(iso2) => {
+          if (iso2) {
+            toggleFilter('country', iso2);
+          } else if (selectedCountry) {
+            toggleFilter('country', selectedCountry);
+          }
+        }}
+        heightClass="h-[276px]"
+        accent="blue"
+        unitLabel={
+          normalizedType === 'backend'
+            ? t('common.activeProfiles')
+            : normalizedType === 'app'
+              ? t('common.activeUsers')
+              : t('common.visitors')
+        }
+      />
+    </div>
+  );
+
+  const renderMixViewToggle = () => (
+    <div className="inline-flex shrink-0 rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
+      <button
+        type="button"
+        onClick={() => setMixView('donut')}
+        className={cn(
+          'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors',
+          mixView === 'donut'
+            ? 'bg-foreground text-background'
+            : 'text-muted-foreground hover:text-foreground',
+        )}
+        title={t('overview.mix.donut')}
+      >
+        <PieChart className="size-3" />
+        <span className="hidden sm:inline">{t('overview.mix.donut')}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setMixView('trend')}
+        className={cn(
+          'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors',
+          mixView === 'trend'
+            ? 'bg-foreground text-background'
+            : 'text-muted-foreground hover:text-foreground',
+        )}
+        title={t('overview.mix.trend')}
+      >
+        <BarChart3 className="size-3" />
+        <span className="hidden sm:inline">{t('overview.mix.trend')}</span>
+      </button>
+    </div>
+  );
+
+  const renderMixTrend = (label: string) =>
+    mixTrendData.series.length > 0 ? (
+      <CompositionChart
+        className="w-full"
+        view="bar"
+        series={mixTrendData.series}
+        periods={mixTrendData.periods}
+        formatValue={(v) => Math.round(v).toLocaleString()}
+        label={label}
+      >
+        <div className="grid gap-3">
+          <CompositionChartPlot plotClassName="h-44" />
+          <CompositionChartLegend />
+        </div>
+      </CompositionChart>
+    ) : (
+      <div className="w-full py-10 text-center text-xs text-muted-foreground">
+        {mixTrendQuery.isLoading ? t('common.syncing') : t('common.noData')}
+      </div>
+    );
 
   const handleQuickShare = async () => {
     if (!clientId || !canWrite) return;
@@ -1915,7 +2218,7 @@ export function OverviewPage({
               <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <div className="flex items-center gap-2">
                   <span className="inline-flex shrink-0 items-center text-muted-foreground">
-                    {geoTab === 'network_provider' || geoTab === 'asn' ? (
+                    {geoView === 'list' && (geoTab === 'network_provider' || geoTab === 'asn') ? (
                       <Network className="size-3.5" />
                     ) : (
                       <Globe className="size-3.5" />
@@ -1923,7 +2226,10 @@ export function OverviewPage({
                   </span>
                   <Tabs
                     value={geoTab}
-                    onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                    onValueChange={(v) => {
+                      setGeoTab(v as typeof geoTab);
+                      setGeoView('list');
+                    }}
                     variant="underline"
                   >
                     <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
@@ -1935,57 +2241,68 @@ export function OverviewPage({
                     </TabsList>
                   </Tabs>
                 </div>
+                {renderGeoViewToggle()}
               </div>
-              <OpWidgetBody className="min-h-0 overflow-y-auto">
-                <OpRankList
-                  rows={geos}
-                  totalVisitors={
-                    geoTab === 'network_provider' || geoTab === 'asn'
-                      ? metrics?.unique_visitors
-                      : undefined
-                  }
-                  mono={geoTab === 'asn'}
-                  renderIcon={(k) =>
-                    geoTab === 'network_provider' || geoTab === 'asn' ? (
-                      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-                        <Network className="size-3.5" />
-                      </span>
-                    ) : (
-                      <GeoRowIcon kind={geoTab} value={k} />
-                    )
-                  }
-                  isSelected={(k) =>
-                    isFiltered(
-                      geoTab === 'countries'
-                        ? 'country'
-                        : geoTab === 'regions'
-                          ? 'region'
-                          : geoTab === 'cities'
-                            ? 'city'
-                            : geoTab,
-                      k,
-                    )
-                  }
-                  onPick={(k) =>
-                    toggleFilter(
-                      geoTab === 'countries'
-                        ? 'country'
-                        : geoTab === 'regions'
-                          ? 'region'
-                          : geoTab === 'cities'
-                            ? 'city'
-                            : geoTab,
-                      k,
-                    )
-                  }
-                />
+              <OpWidgetBody className={geoView === 'map' ? 'flex min-h-0 flex-1 items-center overflow-hidden p-2' : 'min-h-0 overflow-y-auto'}>
+                {geoView === 'map' ? (
+                  renderGeoMap()
+                ) : (
+                  <OpRankList
+                    rows={geos}
+                    totalVisitors={
+                      geoTab === 'network_provider' || geoTab === 'asn'
+                        ? metrics?.unique_visitors
+                        : undefined
+                    }
+                    mono={geoTab === 'asn'}
+                    renderIcon={(k) =>
+                      geoTab === 'network_provider' || geoTab === 'asn' ? (
+                        <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                          <Network className="size-3.5" />
+                        </span>
+                      ) : (
+                        <GeoRowIcon kind={geoTab} value={k} />
+                      )
+                    }
+                    isSelected={(k) =>
+                      isFiltered(
+                        geoTab === 'countries'
+                          ? 'country'
+                          : geoTab === 'regions'
+                            ? 'region'
+                            : geoTab === 'cities'
+                              ? 'city'
+                              : geoTab,
+                        k,
+                      )
+                    }
+                    onPick={(k) =>
+                      toggleFilter(
+                        geoTab === 'countries'
+                          ? 'country'
+                          : geoTab === 'regions'
+                            ? 'region'
+                            : geoTab === 'cities'
+                              ? 'city'
+                              : geoTab,
+                        k,
+                      )
+                    }
+                  />
+                )}
               </OpWidgetBody>
             </OpWidget>
 
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <OpWidgetHead className="shrink-0" title={t('overview.channelMix')} />
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.channelMix')}
+                actions={renderMixViewToggle()}
+              />
               <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
-                {channels.length > 0 ? (
+                {mixView === 'trend' ? (
+                  renderMixTrend(t('overview.channelMix'))
+                ) : channels.length > 0 ? (
                   <DonutChart
                     className="w-full"
                     segments={channels.map((c, i) => ({
@@ -2006,7 +2323,7 @@ export function OverviewPage({
                     </div>
                   </DonutChart>
                 ) : (
-                  <div className="py-10 text-center text-xs text-muted-foreground">
+                  <div className="w-full py-10 text-center text-xs text-muted-foreground">
                     {t('common.noData')}
                   </div>
                 )}
@@ -2139,9 +2456,15 @@ export function OverviewPage({
             </OpWidget>
 
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <OpWidgetHead className="shrink-0" title={t('overview.osMix')} />
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.osMix')}
+                actions={renderMixViewToggle()}
+              />
               <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
-                {osMix.length > 0 ? (
+                {mixView === 'trend' ? (
+                  renderMixTrend(t('overview.osMix'))
+                ) : osMix.length > 0 ? (
                   <DonutChart
                     className="w-full"
                     segments={osMix.map((c, i) => ({
@@ -2162,7 +2485,7 @@ export function OverviewPage({
                     </div>
                   </DonutChart>
                 ) : (
-                  <div className="py-10 text-center text-xs text-muted-foreground">
+                  <div className="w-full py-10 text-center text-xs text-muted-foreground">
                     {t('common.noData')}
                   </div>
                 )}
@@ -2174,7 +2497,7 @@ export function OverviewPage({
               <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border/80 px-3 scrollbar-hide">
                 <div className="flex items-center gap-2">
                   <span className="inline-flex shrink-0 items-center text-muted-foreground">
-                    {geoTab === 'network_provider' || geoTab === 'asn' ? (
+                    {geoView === 'list' && (geoTab === 'network_provider' || geoTab === 'asn') ? (
                       <Network className="size-3.5" />
                     ) : (
                       <Globe className="size-3.5" />
@@ -2182,7 +2505,10 @@ export function OverviewPage({
                   </span>
                   <Tabs
                     value={geoTab}
-                    onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                    onValueChange={(v) => {
+                      setGeoTab(v as typeof geoTab);
+                      setGeoView('list');
+                    }}
                     variant="underline"
                   >
                     <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
@@ -2194,50 +2520,55 @@ export function OverviewPage({
                     </TabsList>
                   </Tabs>
                 </div>
+                {renderGeoViewToggle()}
               </div>
-              <OpWidgetBody className="min-h-0 overflow-y-auto">
-                <OpRankList
-                  rows={geos}
-                  totalVisitors={
-                    geoTab === 'network_provider' || geoTab === 'asn'
-                      ? metrics?.unique_visitors
-                      : undefined
-                  }
-                  mono={geoTab === 'asn'}
-                  renderIcon={(k) =>
-                    geoTab === 'network_provider' || geoTab === 'asn' ? (
-                      <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-                        <Network className="size-3.5" />
-                      </span>
-                    ) : (
-                      <GeoRowIcon kind={geoTab} value={k} />
-                    )
-                  }
-                  isSelected={(k) =>
-                    isFiltered(
-                      geoTab === 'countries'
-                        ? 'country'
-                        : geoTab === 'regions'
-                          ? 'region'
-                          : geoTab === 'cities'
-                            ? 'city'
-                            : geoTab,
-                      k,
-                    )
-                  }
-                  onPick={(k) =>
-                    toggleFilter(
-                      geoTab === 'countries'
-                        ? 'country'
-                        : geoTab === 'regions'
-                          ? 'region'
-                          : geoTab === 'cities'
-                            ? 'city'
-                            : geoTab,
-                      k,
-                    )
-                  }
-                />
+              <OpWidgetBody className={geoView === 'map' ? 'flex min-h-0 flex-1 items-center overflow-hidden p-2' : 'min-h-0 overflow-y-auto'}>
+                {geoView === 'map' ? (
+                  renderGeoMap()
+                ) : (
+                  <OpRankList
+                    rows={geos}
+                    totalVisitors={
+                      geoTab === 'network_provider' || geoTab === 'asn'
+                        ? metrics?.unique_visitors
+                        : undefined
+                    }
+                    mono={geoTab === 'asn'}
+                    renderIcon={(k) =>
+                      geoTab === 'network_provider' || geoTab === 'asn' ? (
+                        <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                          <Network className="size-3.5" />
+                        </span>
+                      ) : (
+                        <GeoRowIcon kind={geoTab} value={k} />
+                      )
+                    }
+                    isSelected={(k) =>
+                      isFiltered(
+                        geoTab === 'countries'
+                          ? 'country'
+                          : geoTab === 'regions'
+                            ? 'region'
+                            : geoTab === 'cities'
+                              ? 'city'
+                              : geoTab,
+                        k,
+                      )
+                    }
+                    onPick={(k) =>
+                      toggleFilter(
+                        geoTab === 'countries'
+                          ? 'country'
+                          : geoTab === 'regions'
+                            ? 'region'
+                            : geoTab === 'cities'
+                              ? 'city'
+                              : geoTab,
+                        k,
+                      )
+                    }
+                  />
+                )}
               </OpWidgetBody>
             </OpWidget>
 
@@ -2396,9 +2727,15 @@ export function OverviewPage({
             </OpWidget>
 
             <OpWidget className="col-span-6 h-[380px] overflow-hidden md:col-span-3">
-              <OpWidgetHead className="shrink-0" title={t('overview.eventMix')} />
+              <OpWidgetHead
+                className="shrink-0"
+                title={t('overview.eventMix')}
+                actions={renderMixViewToggle()}
+              />
               <OpWidgetBody className="flex min-h-0 items-center overflow-y-auto">
-                {businessEvents.length > 0 ? (
+                {mixView === 'trend' ? (
+                  renderMixTrend(t('overview.eventMix'))
+                ) : businessEvents.length > 0 ? (
                   <DonutChart
                     className="w-full"
                     segments={businessEvents.slice(0, 6).map((c, i) => ({
@@ -2419,7 +2756,7 @@ export function OverviewPage({
                     </div>
                   </DonutChart>
                 ) : (
-                  <div className="py-10 text-center text-xs text-muted-foreground">
+                  <div className="w-full py-10 text-center text-xs text-muted-foreground">
                     {t('common.noData')}
                   </div>
                 )}
@@ -2435,7 +2772,10 @@ export function OverviewPage({
                   </span>
                   <Tabs
                     value={geoTab}
-                    onValueChange={(v) => setGeoTab(v as typeof geoTab)}
+                    onValueChange={(v) => {
+                      setGeoTab(v as typeof geoTab);
+                      setGeoView('list');
+                    }}
                     variant="underline"
                   >
                     <TabsList className="flex gap-1 border-b-0 whitespace-nowrap">
@@ -2445,29 +2785,34 @@ export function OverviewPage({
                     </TabsList>
                   </Tabs>
                 </div>
+                {renderGeoViewToggle()}
               </div>
-              <OpWidgetBody className="min-h-0 overflow-y-auto">
-                <OpRankList
-                  rows={geos}
-                  renderIcon={(k) => (
-                    <GeoRowIcon
-                      kind={geoTab === 'regions' || geoTab === 'cities' ? geoTab : 'countries'}
-                      value={k}
-                    />
-                  )}
-                  isSelected={(k) =>
-                    isFiltered(
-                      geoTab === 'regions' ? 'region' : geoTab === 'cities' ? 'city' : 'country',
-                      k,
-                    )
-                  }
-                  onPick={(k) =>
-                    toggleFilter(
-                      geoTab === 'regions' ? 'region' : geoTab === 'cities' ? 'city' : 'country',
-                      k,
-                    )
-                  }
-                />
+              <OpWidgetBody className={geoView === 'map' ? 'flex min-h-0 flex-1 items-center overflow-hidden p-2' : 'min-h-0 overflow-y-auto'}>
+                {geoView === 'map' ? (
+                  renderGeoMap()
+                ) : (
+                  <OpRankList
+                    rows={geos}
+                    renderIcon={(k) => (
+                      <GeoRowIcon
+                        kind={geoTab === 'regions' || geoTab === 'cities' ? geoTab : 'countries'}
+                        value={k}
+                      />
+                    )}
+                    isSelected={(k) =>
+                      isFiltered(
+                        geoTab === 'regions' ? 'region' : geoTab === 'cities' ? 'city' : 'country',
+                        k,
+                      )
+                    }
+                    onPick={(k) =>
+                      toggleFilter(
+                        geoTab === 'regions' ? 'region' : geoTab === 'cities' ? 'city' : 'country',
+                        k,
+                      )
+                    }
+                  />
+                )}
               </OpWidgetBody>
             </OpWidget>
 
@@ -2504,8 +2849,8 @@ export function OverviewPage({
           </>
         )}
 
-        {/* Row 4: Full-Width Weekly Activity & Live 30m Pulse (`col-span-6`) */}
-        <OpWidget className="col-span-6">
+        {/* Row 4: 12-Week Activity Heatmap + Peak Activity Distribution (`col-span-3` + `col-span-3`) */}
+        <OpWidget className="col-span-6 lg:col-span-3">
           <OpWidgetHead
             title={
               normalizedType === 'backend'
@@ -2514,11 +2859,11 @@ export function OverviewPage({
             }
             icon={<Radio className="size-3.5" />}
             actions={
-              <div className="flex items-center gap-3">
-                <span className="font-mono text-[11px] text-muted-foreground">
+              <div className="flex items-center gap-2.5">
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                   {t('realtime.totalEvents', { count: liveEvents30m })} / 30m
                 </span>
-                <div className="w-36">
+                <div className="w-24 sm:w-28">
                   <Sparkline
                     data={live.per_minute.length >= 2 ? live.per_minute : [0, 0]}
                     label={
@@ -2529,13 +2874,13 @@ export function OverviewPage({
                     variant="area"
                     curve="step"
                     color="#3b82f6"
-                    height={24}
+                    height={22}
                   />
                 </div>
               </div>
             }
           />
-          <OpWidgetBody className="flex items-center justify-between overflow-x-auto">
+          <OpWidgetBody className="flex items-center justify-center overflow-x-auto py-4">
             <HeatCalendar
               weeks={12}
               endDate={new Date(heatEndIso)}
@@ -2550,6 +2895,90 @@ export function OverviewPage({
               }
               color="#3b82f6"
             />
+          </OpWidgetBody>
+        </OpWidget>
+
+        <OpWidget className="col-span-6 lg:col-span-3">
+          <OpWidgetHead
+            title={t('overview.peakActivity')}
+            icon={<Clock className="size-3.5" />}
+            actions={
+              <div className="flex items-center gap-2">
+                {((activityMode === 'hour' && hourlyActivity.peakHour) ||
+                  (activityMode === 'weekday' && weekdayActivity.peakDay)) && (
+                  <span className="hidden font-mono text-[11px] text-muted-foreground tabular-nums sm:inline">
+                    {t('overview.peakActivity.peak', {
+                      slot:
+                        activityMode === 'hour'
+                          ? (hourlyActivity.peakHour ?? '')
+                          : (weekdayActivity.peakDay ?? ''),
+                    })}
+                  </span>
+                )}
+                <div className="inline-flex shrink-0 rounded-full border border-border/80 bg-muted/30 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setActivityMode('hour')}
+                    className={cn(
+                      'cursor-pointer rounded-full px-2 py-0.5 font-medium transition-colors',
+                      activityMode === 'hour'
+                        ? 'bg-foreground text-background'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t('overview.peakActivity.byHour')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActivityMode('weekday')}
+                    className={cn(
+                      'cursor-pointer rounded-full px-2 py-0.5 font-medium transition-colors',
+                      activityMode === 'weekday'
+                        ? 'bg-foreground text-background'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {t('overview.peakActivity.byWeekday')}
+                  </button>
+                </div>
+              </div>
+            }
+          />
+          <OpWidgetBody className="flex flex-col justify-center">
+            <BarChart
+              series={[
+                {
+                  id: activityMode === 'hour' ? 'hourly' : 'weekday',
+                  name:
+                    activityMode === 'hour'
+                      ? normalizedType === 'backend'
+                        ? t('common.events')
+                        : normalizedType === 'app'
+                          ? t('common.screenViews')
+                          : t('common.pageviews')
+                      : normalizedType === 'backend'
+                        ? t('overview.peakActivity.avgEvents')
+                        : normalizedType === 'app'
+                          ? t('overview.peakActivity.avgUsers')
+                          : t('overview.peakActivity.avgVisitors'),
+                  color: '#3b82f6',
+                  values:
+                    activityMode === 'hour' ? hourlyActivity.values : weekdayActivity.values,
+                },
+              ]}
+              categories={
+                activityMode === 'hour'
+                  ? hourlyActivity.categories
+                  : weekdayActivity.categories
+              }
+              formatValue={(v) =>
+                activityMode === 'hour' ? Math.round(v).toLocaleString() : v.toLocaleString()
+              }
+              label={t('overview.peakActivity')}
+            >
+              <BarChartPlot height={192} />
+              <BarChartTooltip />
+            </BarChart>
           </OpWidgetBody>
         </OpWidget>
       </div>

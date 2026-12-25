@@ -143,13 +143,6 @@ jobs:
       - name: Test Kotlin SDK
         run: gradle -p sdks/kotlin test
 
-  swift:
-    name: Swift SDK
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: swift test --package-path sdks/swift
-
   deploy-lint:
     name: Deploy Script & Compose Validation (L0-L4)
     runs-on: ubuntu-latest

@@ -604,6 +604,8 @@ export const deApp: AppDictionary = {
   'geo.audit.missing': 'Fehlt',
   'geo.audit.llmsHint': '/llms.txt im Root für KI-Assistenten bereitstellen',
   'geo.audit.sitemapCoverage': 'Sitemap KI-Abdeckung',
+  'geo.audit.sitemapIndexMeta': 'Index · {fetched}/{discovered} Sitemaps',
+  'geo.audit.sitemapTruncatedShort': 'begrenzt',
   'geo.audit.robotsPolicies': 'robots.txt-Regeln vs. Live-Crawls',
   'geo.audit.verdict.allowed': 'Erlaubt',
   'geo.audit.verdict.disallowed': 'Blockiert',

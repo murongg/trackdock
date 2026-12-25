@@ -604,6 +604,8 @@ export const zhTwApp: AppDictionary = {
   'geo.audit.missing': '缺失',
   'geo.audit.llmsHint': '建議於網站根目錄加入 /llms.txt 整理核心文件',
   'geo.audit.sitemapCoverage': 'Sitemap AI 覆蓋率',
+  'geo.audit.sitemapIndexMeta': '路由索引 · {fetched}/{discovered} 個檔案',
+  'geo.audit.sitemapTruncatedShort': '已達上限',
   'geo.audit.robotsPolicies': 'robots.txt 策略與實測抓取比對',
   'geo.audit.verdict.allowed': '允許',
   'geo.audit.verdict.disallowed': '禁止',

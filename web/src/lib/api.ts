@@ -345,6 +345,11 @@ export interface SitemapAuditDto {
   search_indexed_urls: number;
   coverage_pct: number;
   uncrawled_sample: string[];
+  is_index?: boolean;
+  sitemaps_discovered?: number;
+  sitemaps_fetched?: number;
+  child_sitemaps?: string[];
+  truncated?: boolean;
 }
 
 export interface GeoAuditFindingDto {

@@ -604,6 +604,8 @@ export const frApp: AppDictionary = {
   'geo.audit.missing': 'Absent',
   'geo.audit.llmsHint': 'Ajoutez /llms.txt à la racine pour guider les assistants IA',
   'geo.audit.sitemapCoverage': 'Couverture IA du Sitemap',
+  'geo.audit.sitemapIndexMeta': 'Index · {fetched}/{discovered} sitemaps',
+  'geo.audit.sitemapTruncatedShort': 'plafonné',
   'geo.audit.robotsPolicies': 'Règles robots.txt vs crawls observés',
   'geo.audit.verdict.allowed': 'Autorisé',
   'geo.audit.verdict.disallowed': 'Bloqué',

@@ -3374,6 +3374,7 @@ dependencies = [
  "axum",
  "blake3",
  "chrono",
+ "flate2",
  "futures-core",
  "futures-util",
  "hex",

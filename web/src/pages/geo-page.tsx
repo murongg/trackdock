@@ -1095,6 +1095,20 @@ export function GeoPage({
                     {auditResult.sitemap.crawled_urls.toLocaleString()} /{' '}
                     {auditResult.sitemap.total_urls.toLocaleString()} URLs
                   </div>
+                  {(auditResult.sitemap.is_index ||
+                    (auditResult.sitemap.sitemaps_fetched ?? 0) > 1) && (
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground tabular-nums">
+                      {t('geo.audit.sitemapIndexMeta', {
+                        fetched: auditResult.sitemap.sitemaps_fetched ?? 0,
+                        discovered: auditResult.sitemap.sitemaps_discovered ?? 0,
+                      })}
+                      {auditResult.sitemap.truncated && (
+                        <span className="ml-1 text-amber-600 dark:text-amber-400">
+                          · {t('geo.audit.sitemapTruncatedShort')}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

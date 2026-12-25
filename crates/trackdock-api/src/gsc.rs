@@ -555,12 +555,15 @@ async fn ensure_fresh_access_token_with_secret(
     auth_secret: &str,
     provider: &ResolvedGscOAuth,
     conn: &ProjectGscConnectionRecord,
+    force_refresh: bool,
 ) -> TrackdockResult<String> {
     let now_ms = Utc::now().timestamp_millis();
-    if let (Some(ref enc_access), Some(exp)) = (&conn.encrypted_access_token, conn.token_expires_at_ms) {
-        if exp > now_ms + 30_000 {
-            if let Ok(tok) = decrypt_token(auth_secret, conn.project_id, enc_access) {
-                return Ok(tok);
+    if !force_refresh {
+        if let (Some(ref enc_access), Some(exp)) = (&conn.encrypted_access_token, conn.token_expires_at_ms) {
+            if exp > now_ms + 30_000 {
+                if let Ok(tok) = decrypt_token(auth_secret, conn.project_id, enc_access) {
+                    return Ok(tok);
+                }
             }
         }
     }
@@ -612,9 +615,10 @@ async fn ensure_fresh_access_token(
     state: &AppState,
     provider: &ResolvedGscOAuth,
     conn: &ProjectGscConnectionRecord,
+    force_refresh: bool,
 ) -> TrackdockResult<String> {
     let secret = signing_secret(state);
-    ensure_fresh_access_token_with_secret(&state.meta, &secret, provider, conn).await
+    ensure_fresh_access_token_with_secret(&state.meta, &secret, provider, conn, force_refresh).await
 }
 
 #[derive(Deserialize)]
@@ -705,11 +709,11 @@ async fn fetch_sites_with_token(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(TrackdockError::InvalidInput(format_google_api_error(
-            status,
-            "listing sites",
-            &body,
-        )));
+        let msg = format_google_api_error(status, "listing sites", &body);
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(TrackdockError::Unauthorized(msg));
+        }
+        return Err(TrackdockError::InvalidInput(msg));
     }
     let parsed: GscSitesApiResponse = resp
         .json()
@@ -741,9 +745,17 @@ pub async fn list_gsc_sites(
         .get_project_gsc_connection(project_id)
         .await?
         .ok_or_else(|| TrackdockError::NotFound("Google Search Console is not connected".into()))?;
-    let access_token = ensure_fresh_access_token(&state, &provider, &conn).await?;
+    let access_token = ensure_fresh_access_token(&state, &provider, &conn, false).await?;
     let http = build_gsc_http_client();
-    let sites = fetch_sites_with_token(&http, &provider.api_base_url, &access_token).await?;
+    let sites = match fetch_sites_with_token(&http, &provider.api_base_url, &access_token).await {
+        Ok(s) => s,
+        Err(TrackdockError::Unauthorized(_)) => {
+            // Cached access token may have been invalidated before `token_expires_at_ms`; refresh once.
+            let fresh_token = ensure_fresh_access_token(&state, &provider, &conn, true).await?;
+            fetch_sites_with_token(&http, &provider.api_base_url, &fresh_token).await?
+        }
+        Err(e) => return Err(e.into()),
+    };
     Ok(Json(json!({ "sites": sites })))
 }
 
@@ -837,6 +849,8 @@ async fn query_gsc_dimension(
         "dimensions": [dimension],
         "rowLimit": row_limit,
         "type": "web",
+        // Include fresh preliminary data matching the Google Search Console web UI.
+        "dataState": "all",
     });
     let resp = http
         .post(&url)
@@ -848,11 +862,11 @@ async fn query_gsc_dimension(
     if !resp.status().is_success() {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(TrackdockError::InvalidInput(format_google_api_error(
-            status,
-            "querying search analytics",
-            &body,
-        )));
+        let msg = format_google_api_error(status, "querying search analytics", &body);
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(TrackdockError::Unauthorized(msg));
+        }
+        return Err(TrackdockError::InvalidInput(msg));
     }
     let parsed: GscAnalyticsApiResponse = resp
         .json()
@@ -925,7 +939,8 @@ pub async fn load_gsc_report_with_runtime(
     }
 
     let access_token =
-        ensure_fresh_access_token_with_secret(meta, &runtime.auth_secret, &provider, &conn).await?;
+        ensure_fresh_access_token_with_secret(meta, &runtime.auth_secret, &provider, &conn, false)
+            .await?;
     let http = build_gsc_http_client();
     let base = provider.api_base_url.as_str();
 

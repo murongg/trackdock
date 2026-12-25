@@ -197,15 +197,17 @@ export function GeoPage({
     [range, refreshTick, timezone],
   );
 
+  const geoEnabled = Boolean(clientId) && activeTab === 'geo';
+
   const summaryQuery = useQuery({
     queryKey: ['geo-summary', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.crawlerSummary(clientId, dateRange, signal),
   });
 
   const enginesQuery = useQuery({
     queryKey: ['geo-engines', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) =>
       trackdockApi.queryBreakdown(
         clientId,
@@ -225,25 +227,25 @@ export function GeoPage({
 
   const llmQuery = useQuery({
     queryKey: ['geo-llm', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: () => trackdockApi.aiObservability(clientId, dateRange),
   });
 
   const pagesQuery = useQuery({
     queryKey: ['geo-pages', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.geoPages(clientId, dateRange, 100, signal),
   });
 
   const trendsQuery = useQuery({
     queryKey: ['geo-trends', clientId, timezone, range, bucket, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.geoTrends(clientId, dateRange, bucket, signal),
   });
 
   const searchEnginesQuery = useQuery({
     queryKey: ['geo-search-engines', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.searchEngines(clientId, dateRange, 30, signal),
   });
 
@@ -256,7 +258,7 @@ export function GeoPage({
       selectedRow?.path ?? '',
       refreshTick,
     ] as const,
-    enabled: Boolean(clientId && selectedRow),
+    enabled: Boolean(geoEnabled && selectedRow),
     queryFn: ({ signal }) =>
       trackdockApi.geoPathDetail(clientId, dateRange, selectedRow!.path, signal),
   });
@@ -267,7 +269,8 @@ export function GeoPage({
       enginesQuery.error ||
       llmQuery.error ||
       pagesQuery.error ||
-      trendsQuery.error;
+      trendsQuery.error ||
+      searchEnginesQuery.error;
     if (!err) return;
     toast.error(err instanceof Error ? err.message : 'Failed to load AI & GEO telemetry');
   }, [
@@ -276,6 +279,7 @@ export function GeoPage({
     llmQuery.error,
     pagesQuery.error,
     trendsQuery.error,
+    searchEnginesQuery.error,
   ]);
 
   const invalidateGeo = useCallback(() => {

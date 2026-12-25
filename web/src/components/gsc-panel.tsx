@@ -134,12 +134,14 @@ export function GscPanel({
   const sitesQuery = useQuery({
     queryKey: ['gsc-sites', clientId, status?.connected, refreshTick] as const,
     enabled: Boolean(clientId && status?.connected && canWrite),
+    retry: false,
     queryFn: ({ signal }) => trackdockApi.listGscSites(clientId, signal),
   });
 
   const reportQuery = useQuery({
     queryKey: ['gsc-report', clientId, timezone, range, status?.site_url, refreshTick] as const,
     enabled: Boolean(clientId && status?.connected && status?.site_url),
+    retry: false,
     queryFn: ({ signal }) => trackdockApi.queryGscReport(clientId, dateRange, false, signal),
   });
 
@@ -149,6 +151,8 @@ export function GscPanel({
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', 'seo');
+      url.searchParams.delete('gsc');
+      url.searchParams.delete('gsc_error');
       const returnTo = `${url.pathname}${url.search}`;
       const res = await trackdockApi.startGscOAuth(clientId, returnTo);
       window.location.assign(res.authorize_url);
@@ -598,7 +602,13 @@ export function GscPanel({
           </CardAction>
         </CardHeader>
         <CardContent>
-          {!status || statusQuery.isLoading ? (
+          {statusQuery.error ? (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+              {statusQuery.error instanceof Error
+                ? statusQuery.error.message
+                : t('gsc.toast.refreshFailed')}
+            </div>
+          ) : !status || statusQuery.isLoading ? (
             <div className="py-6 text-center text-xs text-muted-foreground">
               {t('common.loading')}
             </div>

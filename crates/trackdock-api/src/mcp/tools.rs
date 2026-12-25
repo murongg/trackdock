@@ -1120,6 +1120,55 @@ pub(crate) async fn execute_tool(
                 .await?;
             Ok(serde_json::to_value(res).unwrap_or(Value::Null))
         }
+        "query_gsc_overview" | "query_gsc_queries" | "query_gsc_pages" => {
+            let runtime = ctx.gsc.as_ref().ok_or_else(|| {
+                TrackdockError::InvalidInput(
+                    "Google Search Console MCP queries require HTTP MCP server runtime".into(),
+                )
+            })?;
+            let project = resolve_target_project(meta, ctx, &args).await?;
+            let range = range_from_args(&args, 28 * 24)?;
+            let report = crate::gsc::load_gsc_report_with_runtime(
+                meta,
+                events,
+                runtime,
+                project.id,
+                &range,
+                false,
+            )
+            .await?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(50)
+                .clamp(1, 200) as usize;
+            match name {
+                "query_gsc_overview" => Ok(json!({
+                    "site_url": report.site_url,
+                    "start_date": report.start_date,
+                    "end_date": report.end_date,
+                    "overview": report.overview,
+                    "branded_split": report.branded_split,
+                    "daily": report.daily,
+                    "devices": report.devices,
+                    "countries": report.countries,
+                })),
+                "query_gsc_queries" => Ok(json!({
+                    "site_url": report.site_url,
+                    "start_date": report.start_date,
+                    "end_date": report.end_date,
+                    "branded_split": report.branded_split,
+                    "queries": report.queries.into_iter().take(limit).collect::<Vec<_>>(),
+                    "opportunities": report.opportunities,
+                })),
+                _ => Ok(json!({
+                    "site_url": report.site_url,
+                    "start_date": report.start_date,
+                    "end_date": report.end_date,
+                    "pages": report.pages.into_iter().take(limit).collect::<Vec<_>>(),
+                })),
+            }
+        }
         "query_ai_observability" => {
             let project = resolve_target_project(meta, ctx, &args).await?;
             let range = range_from_args(&args, 168)?;

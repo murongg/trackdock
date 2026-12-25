@@ -2742,11 +2742,14 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     .await;
     assert_eq!(st, StatusCode::OK, "list_read={list_read}");
     let read_tools = list_read["result"]["tools"].as_array().unwrap();
-    assert_eq!(read_tools.len(), 35, "read client should expose exactly 35 read tools");
+    assert_eq!(read_tools.len(), 38, "read client should expose exactly 38 read tools");
     assert!(read_tools.iter().any(|t| t["name"] == "query_geo_pages"));
     assert!(read_tools.iter().any(|t| t["name"] == "query_geo_trends"));
     assert!(read_tools.iter().any(|t| t["name"] == "query_geo_path_detail"));
     assert!(read_tools.iter().any(|t| t["name"] == "query_search_engines"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_gsc_overview"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_gsc_queries"));
+    assert!(read_tools.iter().any(|t| t["name"] == "query_gsc_pages"));
     assert!(!read_tools.iter().any(|t| t["name"] == "run_geo_site_audit"));
     assert!(!read_tools.iter().any(|t| t["name"] == "create_dashboard"));
 
@@ -2799,7 +2802,7 @@ async fn mcp_openpanel_parity_token_auth_rbac_tools_resources_and_prompts() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 46);
+    assert_eq!(list_root["result"]["tools"].as_array().unwrap().len(), 49);
 
     // Root client sees both projects and can query second project by project_slug
     let (_, lp_root) = call_mcp(
@@ -5935,4 +5938,271 @@ async fn per_project_payment_webhook_secrets_isolate_projects_and_never_leak_raw
     assert_eq!(st_del, StatusCode::OK, "del_view={del_view}");
     assert_eq!(del_view["source"], "none");
     assert_eq!(del_view["configured"], false);
+}
+
+#[tokio::test]
+async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
+    use axum::routing::{get as axum_get, post as axum_post};
+    use tokio::net::TcpListener;
+
+    // 1. Launch a local synthetic Google OAuth2 + Search Console mock HTTP server.
+    let mock_router = axum::Router::new()
+        .route(
+            "/token",
+            axum_post(|| async {
+                axum::Json(json!({
+                    "access_token": "ya29.synth_access_token",
+                    "refresh_token": "1//synth_refresh_token_secret",
+                    "expires_in": 3600
+                }))
+            }),
+        )
+        .route(
+            "/userinfo",
+            axum_get(|| async {
+                axum::Json(json!({ "email": "seo_owner@example.test" }))
+            }),
+        )
+        .route(
+            "/webmasters/v3/sites",
+            axum_get(|| async {
+                axum::Json(json!({
+                    "siteEntry": [
+                        { "siteUrl": "sc-domain:example.test", "permissionLevel": "siteOwner" },
+                        { "siteUrl": "https://unverified.example.test/", "permissionLevel": "siteUnverifiedUser" }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/webmasters/v3/sites/{site_url}/searchAnalytics/query",
+            axum_post(|axum::Json(body): axum::Json<Value>| async move {
+                let dim = body["dimensions"][0].as_str().unwrap_or("");
+                let start = body["startDate"].as_str().unwrap_or("");
+                let is_curr = start >= "2026-12-10";
+                let rows = match (dim, is_curr) {
+                    ("date", true) => json!([
+                        { "keys": ["2026-12-20"], "clicks": 90.0, "impressions": 1500.0, "ctr": 0.06, "position": 3.8 }
+                    ]),
+                    ("date", false) => json!([
+                        { "keys": ["2026-12-01"], "clicks": 70.0, "impressions": 1200.0, "ctr": 0.058, "position": 4.5 }
+                    ]),
+                    ("query", true) => json!([
+                        { "keys": ["acme analytics"], "clicks": 40.0, "impressions": 100.0, "ctr": 0.4, "position": 1.1 },
+                        { "keys": ["rust analytics"], "clicks": 15.0, "impressions": 500.0, "ctr": 0.03, "position": 7.0 },
+                        { "keys": ["open source geo"], "clicks": 8.0, "impressions": 400.0, "ctr": 0.02, "position": 2.0 }
+                    ]),
+                    ("query", false) => json!([
+                        { "keys": ["rust analytics"], "clicks": 5.0, "impressions": 300.0, "ctr": 0.017, "position": 10.0 }
+                    ]),
+                    ("page", true) => json!([
+                        { "keys": ["https://example.test/docs/geo"], "clicks": 20.0, "impressions": 500.0, "ctr": 0.04, "position": 2.5 },
+                        { "keys": ["https://example.test/docs/install"], "clicks": 45.0, "impressions": 500.0, "ctr": 0.09, "position": 1.8 }
+                    ]),
+                    ("page", false) => json!([
+                        { "keys": ["https://example.test/docs/geo"], "clicks": 50.0, "impressions": 500.0, "ctr": 0.10, "position": 2.4 }
+                    ]),
+                    ("device", _) => json!([
+                        { "keys": ["DESKTOP"], "clicks": 70.0, "impressions": 1100.0, "ctr": 0.064, "position": 3.5 }
+                    ]),
+                    ("country", _) => json!([
+                        { "keys": ["usa"], "clicks": 55.0, "impressions": 900.0, "ctr": 0.061, "position": 3.4 }
+                    ]),
+                    _ => json!([]),
+                };
+                axum::Json(json!({ "rows": rows }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_base = format!("http://{mock_addr}");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    // 2. Boot Trackdock with Google OAuth pointing at our local synthetic mock server.
+    let store = Arc::new(SqliteStore::open_in_memory().await.unwrap());
+    let default_client = store.ensure_default_project().await.unwrap();
+    let project_id = default_client.project_id;
+    let cid = default_client.client_id.clone();
+
+    let meta: Arc<dyn MetadataStore> = store.clone();
+    let mut cfg = TrackdockConfig::from_lookup(|_| None).unwrap();
+    cfg.require_auth = false;
+    cfg.oauth.public_url = Some("https://analytics.example.test".into());
+    cfg.oauth.google = Some(trackdock_core::OAuthProviderConfig {
+        client_id: "synth_google_cid".into(),
+        client_secret: "synth_google_secret".into(),
+        redirect_uri: None,
+        auth_url: Some(format!("{mock_base}/auth")),
+        token_url: Some(format!("{mock_base}/token")),
+        userinfo_url: Some(format!("{mock_base}/userinfo")),
+        emails_url: None,
+    });
+    cfg.oauth.gsc_api_base_url = Some(mock_base.clone());
+
+    let dispatcher = ShardedIngestDispatcher::spawn_with_meta(
+        store.clone(),
+        Some(store.clone()),
+        2,
+        1024,
+        100,
+        Duration::from_millis(20),
+    );
+    let cache = trackdock_api::cache::build_cache(&cfg.cache);
+    let realtime =
+        trackdock_api::realtime::build_realtime_broker(&cfg.queue, &dispatcher).await;
+    let state = AppState {
+        config: Arc::new(cfg),
+        meta: meta.clone(),
+        events: store,
+        dispatcher,
+        geoip: trackdock_ingest::GeoIpResolver::disabled(),
+        asn: Default::default(),
+        crawler_ranges: trackdock_ingest::CrawlerRanges::default(),
+        cache,
+        realtime,
+        auth_secret: "synthetic_gsc_integration_secret_0123456789".into(),
+    };
+    let app = build_router(state);
+
+    // 3. Initial status reports oauth_configured=true, connected=false.
+    let (st, status_before) = send_json(&app, Method::GET, "/v1/gsc/status", &cid, "application/json", None).await;
+    assert_eq!(st, StatusCode::OK, "status={status_before}");
+    assert_eq!(status_before["oauth_configured"], true);
+    assert_eq!(status_before["connected"], false);
+
+    // 4. Start 1-click OAuth flow & extract CSRF state.
+    let (st, start_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/gsc/oauth/start",
+        &cid,
+        "application/json",
+        Some(json!({ "return_to": "/default/default/geo?tab=seo" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "start={start_res}");
+    let auth_url = start_res["authorize_url"].as_str().unwrap();
+    assert!(auth_url.contains("webmasters.readonly"));
+    let state_param = auth_url
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+
+    // 5. Simulate Google OAuth callback -> redirects cleanly & consumes state (replay rejected).
+    let cb_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/v1/gsc/oauth/callback?code=synth_code_123&state={state_param}"))
+        .body(Body::empty())
+        .unwrap();
+    let cb_resp = app.clone().oneshot(cb_req).await.unwrap();
+    assert_eq!(cb_resp.status(), StatusCode::TEMPORARY_REDIRECT);
+    let loc = cb_resp.headers().get(header::LOCATION).unwrap().to_str().unwrap();
+    assert!(loc.contains("/default/default/geo?tab=seo&gsc=connected"), "loc={loc}");
+
+    // Replaying the same state must fail with expired_state.
+    let replay_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("/v1/gsc/oauth/callback?code=synth_code_123&state={state_param}"))
+        .body(Body::empty())
+        .unwrap();
+    let replay_resp = app.clone().oneshot(replay_req).await.unwrap();
+    let replay_loc = replay_resp.headers().get(header::LOCATION).unwrap().to_str().unwrap();
+    assert!(replay_loc.contains("gsc_error=expired_state"), "replay_loc={replay_loc}");
+
+    // 6. Verify stored token is encrypted at rest and never exposed in /v1/gsc/status.
+    let stored = meta.get_project_gsc_connection(project_id).await.unwrap().unwrap();
+    assert!(stored.encrypted_refresh_token.starts_with("v1:"));
+    assert!(!stored.encrypted_refresh_token.contains("synth_refresh_token_secret"));
+
+    let (st, status_after) = send_json(&app, Method::GET, "/v1/gsc/status", &cid, "application/json", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(status_after["connected"], true);
+    assert_eq!(status_after["google_email"], "seo_owner@example.test");
+    assert!(!status_after.to_string().contains("synth_refresh_token_secret"));
+
+    // 7. List verified sites (unverified filtered out) and save config.
+    let (st, sites_res) = send_json(&app, Method::GET, "/v1/gsc/sites", &cid, "application/json", None).await;
+    assert_eq!(st, StatusCode::OK, "sites={sites_res}");
+    assert_eq!(sites_res["sites"].as_array().unwrap().len(), 1);
+    assert_eq!(sites_res["sites"][0]["site_url"], "sc-domain:example.test");
+
+    let (st, cfg_res) = send_json(
+        &app,
+        Method::PUT,
+        "/v1/gsc/config",
+        &cid,
+        "application/json",
+        Some(json!({ "site_url": "sc-domain:example.test", "brand_terms": "acme" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "cfg={cfg_res}");
+    assert_eq!(cfg_res["site_url"], "sc-domain:example.test");
+
+    // 8. Query /v1/gsc/report for 2026-12-15..2026-12-22 -> verify KPIs, branded split, opportunities, signals.
+    let start_ms = chrono::DateTime::parse_from_rfc3339("2026-12-15T00:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let end_ms = chrono::DateTime::parse_from_rfc3339("2026-12-22T00:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let (st, report) = send_json(
+        &app,
+        Method::POST,
+        "/v1/gsc/report",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": start_ms, "end_ms": end_ms, "timezone": "UTC" },
+            "force_refresh": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "report={report}");
+    assert_eq!(report["overview"]["clicks"], 90.0);
+    assert_eq!(report["branded_split"]["branded"]["query_count"], 1);
+    assert_eq!(report["branded_split"]["non_branded"]["query_count"], 2);
+    assert!(report["opportunities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["kind"] == "strike_zone" && o["query"] == "rust analytics"));
+    assert!(report["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["path"] == "/docs/geo" && p["signal"] == "ai_overview_risk"));
+
+    // 9. Query MCP `query_gsc_pages` via /v1/mcp.
+    let (st, mcp_res) = send_json(
+        &app,
+        Method::POST,
+        "/v1/mcp",
+        &cid,
+        "application/json",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "query_gsc_pages",
+                "arguments": { "start_ms": start_ms, "end_ms": end_ms }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "mcp={mcp_res}");
+    assert_ne!(mcp_res["result"]["isError"], true, "mcp={mcp_res}");
+    let mcp_text = mcp_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(mcp_text.contains("/docs/geo"), "mcp_text={mcp_text}");
+
+    // 10. Disconnect cleans up connection.
+    let (st, del_res) = send_json(&app, Method::DELETE, "/v1/gsc/connection", &cid, "application/json", None).await;
+    assert_eq!(st, StatusCode::OK, "del={del_res}");
+    assert_eq!(del_res["deleted"], true);
 }

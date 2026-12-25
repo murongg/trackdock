@@ -747,12 +747,29 @@ pub struct GeoPathDetailResult {
     pub events: Vec<GeoPathEventStat>,
 }
 
+fn matches_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn matches_brand_tld(host: &str, prefixes: &[&str]) -> bool {
+    let suffix = prefixes.iter().find_map(|prefix| host.strip_prefix(prefix));
+    matches!(
+        suffix,
+        Some(tld) if !tld.is_empty() && tld.chars().all(|c| c.is_ascii_lowercase() || c == '.')
+    )
+}
+
 fn is_google_search_host(host: &str) -> bool {
     // Match Google Search country domains (`google.com`, `www.google.co.jp`, `m.google.com.hk`,
     // `scholar.google.com`, etc.) while excluding product subdomains such as OAuth (`accounts.`),
     // Gmail (`mail.`), Docs (`docs.`), Cloud (`console.cloud.`), and Gemini (`gemini.`).
-    let suffix = host.strip_prefix("google.").or_else(|| {
-        [
+    matches_brand_tld(
+        host,
+        &[
+            "google.",
             "www.google.",
             "m.google.",
             "search.google.",
@@ -761,13 +778,7 @@ fn is_google_search_host(host: &str) -> bool {
             "images.google.",
             "cse.google.",
             "lens.google.",
-        ]
-        .iter()
-        .find_map(|prefix| host.strip_prefix(prefix))
-    });
-    matches!(
-        suffix,
-        Some(tld) if !tld.is_empty() && tld.chars().all(|c| c.is_ascii_lowercase() || c == '.')
+        ],
     )
 }
 
@@ -793,28 +804,116 @@ pub fn classify_search_engine(referrer: &str) -> Option<&'static str> {
     if is_google_search_host(host) {
         return Some("google");
     }
-    let rules: &[(&str, &[&str])] = &[
-        ("bing", &["bing.com", "bing."]),
-        ("duckduckgo", &["duckduckgo.com"]),
-        ("baidu", &["baidu.com"]),
-        ("yahoo", &["search.yahoo.", "yahoo.com", "yahoo.co."]),
-        ("yandex", &["yandex."]),
+    if matches_domain(host, "bing.com")
+        || matches_brand_tld(host, &["bing.", "www.bing.", "cn.bing.", "m.bing."])
+    {
+        return Some("bing");
+    }
+    if matches_domain(host, "duckduckgo.com") {
+        return Some("duckduckgo");
+    }
+    if matches_domain(host, "baidu.com") {
+        return Some("baidu");
+    }
+    if matches_domain(host, "yahoo.com")
+        || matches_brand_tld(
+            host,
+            &["search.yahoo.", "yahoo.co.", "www.yahoo.co.", "r.search.yahoo."],
+        )
+    {
+        return Some("yahoo");
+    }
+    if matches_brand_tld(host, &["yandex.", "www.yandex.", "ya.ru"]) || host == "ya.ru" {
+        return Some("yandex");
+    }
+    let exact_domains: &[(&str, &[&str])] = &[
         ("brave", &["search.brave.com"]),
         ("ecosia", &["ecosia.org"]),
         ("kagi", &["kagi.com"]),
-        ("naver", &["search.naver.com", "naver.com"]),
+        ("naver", &["naver.com"]),
         ("sogou", &["sogou.com"]),
+        // Exact/subdomain match avoids false positives like `also.com` or `espresso.com`.
         ("360", &["so.com"]),
         ("qwant", &["qwant.com"]),
         ("startpage", &["startpage.com"]),
         ("seznam", &["seznam.cz"]),
     ];
-    for (engine, needles) in rules {
-        if needles.iter().any(|n| host.contains(n)) {
+    for (engine, domains) in exact_domains {
+        if domains.iter().any(|d| matches_domain(host, d)) {
             return Some(engine);
         }
     }
     None
+}
+
+/// Maps a campaign `utm_source` alias or host into `(category, canonical_engine)` so
+/// UTM-only organic and AI visits align with session entry attribution.
+pub fn classify_utm_search_or_ai(utm_source: &str) -> Option<(&'static str, &'static str)> {
+    let raw = utm_source.trim().to_ascii_lowercase();
+    if raw.is_empty() {
+        return None;
+    }
+    let without_scheme = raw
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .or_else(|| raw.strip_prefix("//"))
+        .unwrap_or(&raw);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    let host = host.strip_prefix("www.").filter(|r| !r.is_empty()).unwrap_or(host);
+    if host.is_empty() {
+        return None;
+    }
+    let ai_aliases: &[(&str, &[&str])] = &[
+        ("chatgpt", &["chatgpt", "chatgpt.com", "chat.openai.com", "openai", "openai.com", "gpt"]),
+        ("perplexity", &["perplexity", "perplexity.ai"]),
+        ("claude", &["claude", "claude.ai"]),
+        ("gemini", &["gemini", "gemini.google.com", "bard.google.com"]),
+        ("notebooklm", &["notebooklm", "notebooklm.google.com"]),
+        ("copilot", &["copilot", "copilot.microsoft.com"]),
+        ("grok", &["grok", "grok.com", "x.ai"]),
+        ("deepseek", &["deepseek", "deepseek.com"]),
+        ("kimi", &["kimi", "kimi.moonshot.cn", "kimi.ai"]),
+        ("qwen", &["qwen", "chat.qwen.ai", "qwen.ai"]),
+        ("zhipu", &["zhipu", "chatglm.cn", "chat.z.ai"]),
+        ("doubao", &["doubao", "doubao.com"]),
+        ("yuanbao", &["yuanbao", "yuanbao.tencent.com"]),
+        ("poe", &["poe", "poe.com"]),
+        ("phind", &["phind", "phind.com"]),
+        ("meta_ai", &["meta_ai", "meta.ai"]),
+    ];
+    for (engine, aliases) in ai_aliases {
+        if aliases.iter().any(|a| matches_domain(host, a)) {
+            return Some(("ai_search", engine));
+        }
+    }
+    if let Some(eng) = classify_search_engine(host) {
+        return Some(("organic_search", eng));
+    }
+    match host {
+        "google" => Some(("organic_search", "google")),
+        "bing" => Some(("organic_search", "bing")),
+        "duckduckgo" => Some(("organic_search", "duckduckgo")),
+        "baidu" => Some(("organic_search", "baidu")),
+        "yahoo" => Some(("organic_search", "yahoo")),
+        "yandex" => Some(("organic_search", "yandex")),
+        "brave" => Some(("organic_search", "brave")),
+        "ecosia" => Some(("organic_search", "ecosia")),
+        "kagi" => Some(("organic_search", "kagi")),
+        "naver" => Some(("organic_search", "naver")),
+        "sogou" => Some(("organic_search", "sogou")),
+        "360" => Some(("organic_search", "360")),
+        "qwant" => Some(("organic_search", "qwant")),
+        "startpage" => Some(("organic_search", "startpage")),
+        "seznam" => Some(("organic_search", "seznam")),
+        _ => None,
+    }
 }
 
 fn default_search_engines_limit() -> u32 {
@@ -883,7 +982,16 @@ impl SearchEnginesAssembler {
         }
     }
 
-    fn resolve_key(ai_engine: &str, referrer: &str, channel: &str) -> Option<(String, String)> {
+    fn resolve_key(
+        ai_engine: &str,
+        referrer: &str,
+        utm_source: &str,
+        channel: &str,
+    ) -> Option<(String, String)> {
+        // Respect session entry attribution precedence: explicit `utm_source` overrides referrer.
+        if let Some((cat, eng)) = classify_utm_search_or_ai(utm_source) {
+            return Some((cat.to_string(), eng.to_string()));
+        }
         let ai = ai_engine.trim().to_ascii_lowercase();
         if !ai.is_empty() {
             return Some(("ai_search".to_string(), ai));
@@ -902,6 +1010,7 @@ impl SearchEnginesAssembler {
         &mut self,
         ai_engine: &str,
         referrer: &str,
+        utm_source: &str,
         channel: &str,
         sessions: u64,
         visitors: u64,
@@ -909,7 +1018,7 @@ impl SearchEnginesAssembler {
         dur_sum_ms: f64,
         dur_count: u64,
     ) {
-        let Some(key) = Self::resolve_key(ai_engine, referrer, channel) else {
+        let Some(key) = Self::resolve_key(ai_engine, referrer, utm_source, channel) else {
             return;
         };
         let acc = self.rows.entry(key).or_default();
@@ -920,10 +1029,12 @@ impl SearchEnginesAssembler {
         acc.dur_count = acc.dur_count.saturating_add(dur_count);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_revenue(
         &mut self,
         ai_engine: &str,
         referrer: &str,
+        utm_source: &str,
         channel: &str,
         currency: &str,
         amount: f64,
@@ -932,7 +1043,7 @@ impl SearchEnginesAssembler {
         if events == 0 && amount <= 0.0 {
             return;
         }
-        let Some(key) = Self::resolve_key(ai_engine, referrer, channel) else {
+        let Some(key) = Self::resolve_key(ai_engine, referrer, utm_source, channel) else {
             return;
         };
         let acc = self.rows.entry(key).or_default();
@@ -1262,5 +1373,14 @@ mod tests {
         assert_eq!(classify_search_engine("https://docs.google.com/"), None);
         assert_eq!(classify_search_engine("https://gemini.google.com/"), None);
         assert_eq!(classify_search_engine("https://console.cloud.google.com/"), None);
+        // Substring traps must never match unrelated hosts (e.g. `so.com` inside `also.com` / `espresso.com`).
+        assert_eq!(classify_search_engine("https://also.com/"), None);
+        assert_eq!(classify_search_engine("https://espresso.com/"), None);
+        assert_eq!(classify_search_engine("https://notbing.example.test/"), None);
+        assert_eq!(classify_search_engine("https://mybaidu.com/"), None);
+        assert_eq!(classify_search_engine("https://www.so.com/s?q=rust"), Some("360"));
+        assert_eq!(classify_search_engine("https://so.com/"), Some("360"));
+        assert_eq!(classify_utm_search_or_ai("google"), Some(("organic_search", "google")));
+        assert_eq!(classify_utm_search_or_ai("openai"), Some(("ai_search", "chatgpt")));
     }
 }

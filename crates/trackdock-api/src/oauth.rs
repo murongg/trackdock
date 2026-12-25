@@ -236,7 +236,7 @@ fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     None
 }
 
-fn derive_public_origin(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+pub(crate) fn derive_public_origin(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
     if let Some(ref public_url) = state.config.oauth.public_url {
         return Ok(public_url.clone());
     }

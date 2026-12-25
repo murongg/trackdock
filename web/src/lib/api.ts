@@ -363,6 +363,130 @@ export interface GeoAuditResultDto {
   findings: GeoAuditFindingDto[];
 }
 
+export interface GscStatusDto {
+  oauth_configured: boolean;
+  connected: boolean;
+  google_email: string | null;
+  site_url: string | null;
+  brand_terms: string;
+  updated_at_ms: number | null;
+}
+
+export interface GscSiteEntryDto {
+  site_url: string;
+  permission_level: string;
+}
+
+export interface GscOverviewMetricsDto {
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  avg_position: number;
+  prev_clicks: number;
+  prev_impressions: number;
+  prev_ctr_pct: number;
+  prev_avg_position: number;
+}
+
+export interface GscDailyPointDto {
+  date: string;
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  position: number;
+}
+
+export interface GscSegmentSummaryDto {
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  avg_position: number;
+  query_count: number;
+}
+
+export interface GscBrandedSplitDto {
+  terms: string[];
+  branded: GscSegmentSummaryDto;
+  non_branded: GscSegmentSummaryDto;
+}
+
+export interface GscQueryRowDto {
+  query: string;
+  branded: boolean;
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  position: number;
+  prev_clicks: number;
+  prev_impressions: number;
+  clicks_delta: number;
+  position_delta: number;
+}
+
+export type GscOpportunityKind = 'strike_zone' | 'low_ctr' | 'rising' | 'falling';
+
+export interface GscOpportunityDto {
+  kind: GscOpportunityKind;
+  query: string;
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  position: number;
+  clicks_delta: number;
+  position_delta: number;
+  expected_ctr_pct: number | null;
+}
+
+export type SeoGeoSignalKey =
+  | 'ai_overview_risk'
+  | 'seo_strong_geo_weak'
+  | 'geo_leading_seo'
+  | 'balanced';
+
+export interface GscPageInsightDto {
+  path: string;
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  position: number;
+  prev_clicks: number;
+  prev_impressions: number;
+  prev_ctr_pct: number;
+  prev_position: number;
+  site_sessions: number;
+  site_bounce_rate: number;
+  site_avg_duration_ms: number;
+  ai_crawler_hits: number;
+  ai_sessions: number;
+  ai_revenue_events: number;
+  ai_revenue: number;
+  ai_revenue_by_currency: Record<string, number>;
+  signal: SeoGeoSignalKey;
+}
+
+export interface GscDimensionRowDto {
+  key: string;
+  clicks: number;
+  impressions: number;
+  ctr_pct: number;
+  position: number;
+}
+
+export interface GscReportDto {
+  site_url: string;
+  start_date: string;
+  end_date: string;
+  overview: GscOverviewMetricsDto;
+  daily: GscDailyPointDto[];
+  branded_split: GscBrandedSplitDto;
+  queries: GscQueryRowDto[];
+  opportunities: GscOpportunityDto[];
+  pages: GscPageInsightDto[];
+  devices: GscDimensionRowDto[];
+  countries: GscDimensionRowDto[];
+  synced_at_ms: number;
+}
+
 export interface AiModelStatDto {
   model: string;
   provider: string;
@@ -1059,6 +1183,41 @@ export const trackdockApi = {
     apiFetch<GeoAuditResultDto>('/v1/geo/audit', cid, {
       method: 'POST',
       body: JSON.stringify({ range, origin: origin?.trim() || undefined }),
+    }),
+
+  gscStatus: (cid: string, signal?: AbortSignal) =>
+    apiFetch<GscStatusDto>('/v1/gsc/status', cid, { signal }),
+
+  startGscOAuth: (cid: string, returnTo?: string) =>
+    apiFetch<{ authorize_url: string }>('/v1/gsc/oauth/start', cid, {
+      method: 'POST',
+      body: JSON.stringify({ return_to: returnTo }),
+    }),
+
+  listGscSites: (cid: string, signal?: AbortSignal) =>
+    apiFetch<{ sites: GscSiteEntryDto[] }>('/v1/gsc/sites', cid, { signal }),
+
+  updateGscConfig: (cid: string, siteUrl: string | null, brandTerms: string) =>
+    apiFetch<GscStatusDto>('/v1/gsc/config', cid, {
+      method: 'PUT',
+      body: JSON.stringify({ site_url: siteUrl, brand_terms: brandTerms }),
+    }),
+
+  deleteGscConnection: (cid: string) =>
+    apiFetch<{ deleted: boolean }>('/v1/gsc/connection', cid, {
+      method: 'DELETE',
+    }),
+
+  queryGscReport: (
+    cid: string,
+    range: DateRangeDto,
+    forceRefresh = false,
+    signal?: AbortSignal,
+  ) =>
+    apiFetch<GscReportDto>('/v1/gsc/report', cid, {
+      method: 'POST',
+      body: JSON.stringify({ range, force_refresh: forceRefresh }),
+      signal,
     }),
 
   ingestCrawlerHit: (cid: string, hit: { path: string; status_code: number; user_agent: string }) =>

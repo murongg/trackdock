@@ -1,6 +1,7 @@
 mod auth;
 pub mod cache;
 mod geo_audit;
+mod gsc;
 pub mod mcp;
 mod oauth;
 mod openpanel;
@@ -209,6 +210,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/geo/pages/detail", post(query_geo_path_detail))
         .route("/v1/geo/search-engines", post(query_search_engines))
         .route("/v1/geo/audit", post(run_geo_audit))
+        // Google Search Console (GSC) 1-click OAuth & SEO × GEO correlation
+        .route("/v1/gsc/status", get(gsc::get_gsc_status))
+        .route("/v1/gsc/oauth/start", post(gsc::start_gsc_oauth))
+        .route("/v1/gsc/oauth/callback", get(gsc::gsc_oauth_callback))
+        .route("/v1/gsc/sites", get(gsc::list_gsc_sites))
+        .route("/v1/gsc/config", put(gsc::update_gsc_config))
+        .route("/v1/gsc/connection", delete(gsc::delete_gsc_connection))
+        .route("/v1/gsc/report", post(gsc::query_gsc_report))
         // Payment Revenue Webhooks (Stripe / Polar / Dodo Payments)
         .route(
             "/v1/webhooks/settings",

@@ -399,6 +399,38 @@ pub(crate) fn mcp_tool_definitions(can_write: bool) -> Value {
             &[],
         ),
         read_tool(
+            "query_gsc_overview",
+            "Query connected Google Search Console overview KPIs (clicks, impressions, CTR, avg position with previous-period deltas), daily trend, branded vs non-branded split, and device/country breakdown.",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 672 / 28d)" }
+            }),
+            &[],
+        ),
+        read_tool(
+            "query_gsc_queries",
+            "Query top Google Search Console search terms with branded flags, period-over-period deltas, and curated SEO opportunities (strike_zone rank 4-15, low_ctr top 5, rising, falling).",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 672 / 28d)" },
+                "limit": { "type": "integer", "description": "Max queries to return (default 50)" }
+            }),
+            &[],
+        ),
+        read_tool(
+            "query_gsc_pages",
+            "Correlate Google Search Console page clicks, impressions, CTR, and rank with Trackdock onsite sessions, AI crawler hits, AI search referrals, revenue, and SEO×GEO diagnostic signals (ai_overview_risk, seo_strong_geo_weak, geo_leading_seo).",
+            json!({
+                "project_id": { "type": "string" },
+                "project_slug": { "type": "string" },
+                "hours": { "type": "integer", "description": "Lookback hours (default 672 / 28d)" },
+                "limit": { "type": "integer", "description": "Max pages to return (default 50)" }
+            }),
+            &[],
+        ),
+        read_tool(
             "query_ai_observability",
             "Summarize LLM $ai_generation calls, token usage, cost_usd, average and P95 latency per model.",
             json!({

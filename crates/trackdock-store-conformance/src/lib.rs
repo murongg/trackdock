@@ -1485,12 +1485,19 @@ async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
         os: "macOS".into(),
         updated_at_ms: ts + dur as i64,
     };
+    let mut utm_bing = make_session("s_utm_bing", "u_utm_bing", "/docs/quickstart", "", "organic_search", day0 + 7_000, 2, 45_000);
+    utm_bing.referrer.clear();
+    utm_bing.utm_source = "bing".into();
+    let mut non_search_also = make_session("s_also", "u_also", "/docs/quickstart", "", "referral", day0 + 8_000, 2, 30_000);
+    non_search_also.referrer = "https://also.com/article".into();
     store
         .upsert_sessions(&[
             make_session("s_ai_1", "u_ai_1", "/docs/quickstart", "chatgpt", "ai_search", day0 + 5_000, 3, 120_000),
             make_session("s_ai_2", "u_ai_2", "/docs/quickstart", "perplexity", "ai_search", day1 + 5_000, 1, 20_000),
             make_session("s_ai_3", "u_ai_3", "/guide/rust", "chatgpt", "ai_search", day1 + 6_000, 2, 80_000),
             make_session("s_org_1", "u_org_1", "/docs/quickstart", "", "organic_search", day0 + 6_000, 2, 60_000),
+            utm_bing,
+            non_search_also,
         ])
         .await
         .expect("upsert geo sessions");
@@ -1618,8 +1625,18 @@ async fn test_geo_pages_trends_and_path_detail<S: EventStore>(store: &S) {
         .await
         .expect("query_search_engines");
 
-    assert_eq!(search_engines.total_organic_sessions, 1);
+    assert_eq!(search_engines.total_organic_sessions, 2);
     assert_eq!(search_engines.total_ai_sessions, 3);
+    assert!(
+        !search_engines.engines.iter().any(|e| e.engine == "360"),
+        "also.com must never misclassify as 360 search"
+    );
+    let bing = search_engines
+        .engines
+        .iter()
+        .find(|e| e.category == "organic_search" && e.engine == "bing")
+        .expect("utm_source=bing organic engine");
+    assert_eq!(bing.sessions, 1);
     let google = search_engines
         .engines
         .iter()

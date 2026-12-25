@@ -76,6 +76,10 @@ pub struct OAuthConfig {
     pub google: Option<OAuthProviderConfig>,
     pub github: Option<OAuthProviderConfig>,
     pub oidc: Option<OidcProviderConfig>,
+    /// Optional dedicated Google OAuth credentials for Search Console (falls back to `google`).
+    pub gsc: Option<OAuthProviderConfig>,
+    /// Optional Google Search Console API base URL override (defaults to `https://www.googleapis.com`).
+    pub gsc_api_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -300,6 +304,23 @@ impl TrackdockConfig {
             Some("TRACKDOCK_OAUTH_GITHUB_EMAILS_URL"),
         )?;
 
+        let gsc = parse_oauth_provider(
+            "Google Search Console",
+            "TRACKDOCK_GSC_CLIENT_ID",
+            "GSC_CLIENT_ID",
+            "TRACKDOCK_GSC_CLIENT_SECRET",
+            "GSC_CLIENT_SECRET",
+            "TRACKDOCK_GSC_REDIRECT_URI",
+            "GSC_REDIRECT_URI",
+            "TRACKDOCK_GSC_AUTH_URL",
+            "TRACKDOCK_GSC_TOKEN_URL",
+            "TRACKDOCK_GSC_USERINFO_URL",
+            None,
+        )?;
+        let gsc_api_base_url = lookup("TRACKDOCK_GSC_API_BASE_URL")
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
+
         let oidc_issuer = lookup("TRACKDOCK_OIDC_ISSUER").map(|u| u.trim_end_matches('/').to_string());
         let oidc_id = lookup("TRACKDOCK_OIDC_CLIENT_ID");
         let oidc_secret = lookup("TRACKDOCK_OIDC_CLIENT_SECRET");
@@ -335,6 +356,8 @@ impl TrackdockConfig {
             google,
             github,
             oidc,
+            gsc,
+            gsc_api_base_url,
         };
 
         Ok(Self {

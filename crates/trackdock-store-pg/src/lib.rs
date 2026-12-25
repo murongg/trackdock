@@ -2229,7 +2229,7 @@ impl EventStore for PgStore {
         q.range.validate()?;
 
         let sess_fut = sqlx::query(
-            "SELECT ai_engine, referrer, channel, \
+            "SELECT ai_engine, referrer, utm_source, channel, \
                     COUNT(*)::BIGINT AS sessions, \
                     COUNT(DISTINCT COALESCE(NULLIF(profile_id, ''), device_id))::BIGINT AS visitors, \
                     COALESCE(SUM(CASE WHEN (pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1) THEN 1 ELSE 0 END), 0)::BIGINT AS bounces, \
@@ -2237,8 +2237,8 @@ impl EventStore for PgStore {
                     COALESCE(SUM(CASE WHEN duration_ms >= 1000 THEN 1 ELSE 0 END), 0)::BIGINT AS dur_cnt \
              FROM sessions \
              WHERE project_id = $1 AND started_at >= $2 AND started_at < $3 \
-               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
-             GROUP BY ai_engine, referrer, channel",
+               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '' OR utm_source != '') \
+             GROUP BY ai_engine, referrer, utm_source, channel",
         )
         .bind(q.project_id)
         .bind(q.range.start_ms)
@@ -2246,18 +2246,18 @@ impl EventStore for PgStore {
         .fetch_all(&self.pool);
 
         let rev_fut = sqlx::query(
-            "SELECT s.ai_engine, s.referrer, s.channel, \
+            "SELECT s.ai_engine, s.referrer, s.utm_source, s.channel, \
                     COALESCE(NULLIF(UPPER(BTRIM(e.currency)), ''), 'XXX') AS cur, \
                     COUNT(*)::BIGINT AS ev_cnt, \
                     COALESCE(SUM(e.revenue), 0.0)::DOUBLE PRECISION AS rev_sum \
              FROM events e \
              INNER JOIN sessions s ON s.project_id = e.project_id AND s.session_id = e.session_id \
              WHERE s.project_id = $1 AND s.started_at >= $2 AND s.started_at < $3 \
-               AND (s.ai_engine != '' OR s.channel = 'organic_search' OR s.referrer != '') \
+               AND (s.ai_engine != '' OR s.channel = 'organic_search' OR s.referrer != '' OR s.utm_source != '') \
                AND e.project_id = $1 AND e.session_id != '' \
                AND e.created_at >= $2 AND e.created_at < $3 \
                AND e.revenue IS NOT NULL AND e.revenue > 0 \
-             GROUP BY s.ai_engine, s.referrer, s.channel, cur",
+             GROUP BY s.ai_engine, s.referrer, s.utm_source, s.channel, cur",
         )
         .bind(q.project_id)
         .bind(q.range.start_ms)
@@ -2270,6 +2270,7 @@ impl EventStore for PgStore {
             asm.record_sessions(
                 &r.get::<String, _>("ai_engine"),
                 &r.get::<String, _>("referrer"),
+                &r.get::<String, _>("utm_source"),
                 &r.get::<String, _>("channel"),
                 r.get::<i64, _>("sessions").max(0) as u64,
                 r.get::<i64, _>("visitors").max(0) as u64,
@@ -2282,6 +2283,7 @@ impl EventStore for PgStore {
             asm.record_revenue(
                 &r.get::<String, _>("ai_engine"),
                 &r.get::<String, _>("referrer"),
+                &r.get::<String, _>("utm_source"),
                 &r.get::<String, _>("channel"),
                 &r.get::<String, _>("cur"),
                 r.get::<f64, _>("rev_sum"),

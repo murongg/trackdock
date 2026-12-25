@@ -1228,6 +1228,7 @@ export const koApp: AppDictionary = {
   'gsc.notConfiguredTitle': '서버에 Google OAuth가 설정되지 않았습니다',
   'gsc.notConfiguredDesc': '서버에 Google OAuth 자격 증명을 한 번만 설정하면 JSON 키 없이 원클릭으로 Search Console을 연결할 수 있습니다.',
   'gsc.emptyConnectDesc': '원클릭으로 Google Search Console을 연결해 검색 쿼리, 4~15위 기회 키워드, Google SEO와 AI 인용의 교차 지표를 확인하세요.',
+  'gsc.callbackUri': '승인된 리디렉션 URI',
   'gsc.emptyData': '이 기간에 Search Console 데이터가 없습니다.',
   'gsc.toast.connected': 'Google Search Console이 연결되었습니다. 아래에서 사이트 속성을 선택하세요.',
   'gsc.toast.oauthFailed': 'Google Search Console 인증 실패',

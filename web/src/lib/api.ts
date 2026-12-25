@@ -375,6 +375,7 @@ export interface GscStatusDto {
   site_url: string | null;
   brand_terms: string;
   updated_at_ms: number | null;
+  redirect_uri?: string | null;
 }
 
 export interface GscSiteEntryDto {

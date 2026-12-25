@@ -30,6 +30,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/motion/card';
+import { CopyButton } from '@/components/motion/copy-button';
 import { Input } from '@/components/motion/input';
 import { NumberTicker } from '@/components/motion/number-ticker';
 import { Table } from '@/components/motion/table';
@@ -133,12 +134,14 @@ export function GscPanel({
   const sitesQuery = useQuery({
     queryKey: ['gsc-sites', clientId, status?.connected, refreshTick] as const,
     enabled: Boolean(clientId && status?.connected && canWrite),
+    retry: false,
     queryFn: ({ signal }) => trackdockApi.listGscSites(clientId, signal),
   });
 
   const reportQuery = useQuery({
     queryKey: ['gsc-report', clientId, timezone, range, status?.site_url, refreshTick] as const,
     enabled: Boolean(clientId && status?.connected && status?.site_url),
+    retry: false,
     queryFn: ({ signal }) => trackdockApi.queryGscReport(clientId, dateRange, false, signal),
   });
 
@@ -148,6 +151,8 @@ export function GscPanel({
     try {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', 'seo');
+      url.searchParams.delete('gsc');
+      url.searchParams.delete('gsc_error');
       const returnTo = `${url.pathname}${url.search}`;
       const res = await trackdockApi.startGscOAuth(clientId, returnTo);
       window.location.assign(res.authorize_url);
@@ -597,7 +602,13 @@ export function GscPanel({
           </CardAction>
         </CardHeader>
         <CardContent>
-          {!status || statusQuery.isLoading ? (
+          {statusQuery.error ? (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+              {statusQuery.error instanceof Error
+                ? statusQuery.error.message
+                : t('gsc.toast.refreshFailed')}
+            </div>
+          ) : !status || statusQuery.isLoading ? (
             <div className="py-6 text-center text-xs text-muted-foreground">
               {t('common.loading')}
             </div>
@@ -607,12 +618,15 @@ export function GscPanel({
               <p className="mt-1">{t('gsc.notConfiguredDesc')}</p>
               <pre className="mt-2.5 overflow-x-auto rounded-lg bg-background/80 p-2.5 font-mono text-[11px] text-foreground">
                 {`TRACKDOCK_OAUTH_GOOGLE_CLIENT_ID=...\nTRACKDOCK_OAUTH_GOOGLE_CLIENT_SECRET=...\n# Callback URI: ${
-                  typeof window !== 'undefined' ? window.location.origin : 'https://analytics.example.com'
-                }/v1/gsc/oauth/callback`}
+                  status.redirect_uri ||
+                  `${
+                    typeof window !== 'undefined' ? window.location.origin : 'https://analytics.example.com'
+                  }/v1/auth/oauth/google/callback`
+                }`}
               </pre>
             </div>
           ) : !status.connected ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 py-8 text-center">
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 px-4 py-8 text-center">
               <p className="max-w-md text-xs text-muted-foreground">{t('gsc.emptyConnectDesc')}</p>
               {canWrite && (
                 <Button size="sm" variant="primary" disabled={connecting} onClick={handleConnect}>
@@ -620,33 +634,49 @@ export function GscPanel({
                   {connecting ? t('gsc.connecting') : t('gsc.connect')}
                 </Button>
               )}
+              {status.redirect_uri && (
+                <div className="mt-1 flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-lg bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground">
+                  <span>{t('gsc.callbackUri')}:</span>
+                  <code className="break-all font-mono text-foreground">{status.redirect_uri}</code>
+                  <CopyButton value={status.redirect_uri} />
+                </div>
+              )}
             </div>
           ) : (
-            <div className="grid gap-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-              <BeSelect
-                value={selectedSite}
-                onValueChange={setSelectedSite}
-                placeholder={t('gsc.selectSitePlaceholder')}
-                options={siteOptions}
-                disabled={!canWrite}
-              />
-              <Input
-                size="sm"
-                value={brandTerms}
-                onChange={setBrandTerms}
-                placeholder={t('gsc.brandTermsPlaceholder')}
-                disabled={!canWrite}
-              />
-              {canWrite && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={savingConfig || !selectedSite}
-                  onClick={handleSaveConfig}
-                >
-                  {savingConfig ? t('common.saving') : t('gsc.saveProperty')}
-                </Button>
+            <div className="space-y-2.5">
+              {sitesQuery.error && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+                  {sitesQuery.error instanceof Error
+                    ? sitesQuery.error.message
+                    : t('gsc.toast.refreshFailed')}
+                </div>
               )}
+              <div className="grid gap-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+                <BeSelect
+                  value={selectedSite}
+                  onValueChange={setSelectedSite}
+                  placeholder={t('gsc.selectSitePlaceholder')}
+                  options={siteOptions}
+                  disabled={!canWrite}
+                />
+                <Input
+                  size="sm"
+                  value={brandTerms}
+                  onChange={setBrandTerms}
+                  placeholder={t('gsc.brandTermsPlaceholder')}
+                  disabled={!canWrite}
+                />
+                {canWrite && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={savingConfig || !selectedSite}
+                    onClick={handleSaveConfig}
+                  >
+                    {savingConfig ? t('common.saving') : t('gsc.saveProperty')}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </CardContent>

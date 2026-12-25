@@ -51,7 +51,7 @@ use crate::{ApiError, AppState};
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
-const GOOGLE_API_BASE_URL: &str = "https://www.googleapis.com";
+const GOOGLE_API_BASE_URL: &str = "https://searchconsole.googleapis.com";
 const GSC_SCOPE: &str = "https://www.googleapis.com/auth/webmasters.readonly openid email";
 const GSC_STATE_TTL: Duration = Duration::from_secs(600);
 const GSC_REPORT_CACHE_TTL: Duration = Duration::from_secs(1800);
@@ -121,6 +121,7 @@ pub(crate) fn decrypt_token(
 }
 
 struct ResolvedGscOAuth {
+    is_dedicated: bool,
     client_id: String,
     client_secret: String,
     auth_url: String,
@@ -137,6 +138,7 @@ fn resolve_gsc_provider_from_config(config: &TrackdockConfig) -> Option<Resolved
         (None, None) => return None,
     };
     Some(ResolvedGscOAuth {
+        is_dedicated,
         client_id: cfg.client_id.clone(),
         client_secret: cfg.client_secret.clone(),
         auth_url: cfg
@@ -156,14 +158,31 @@ fn resolve_gsc_provider_from_config(config: &TrackdockConfig) -> Option<Resolved
             .gsc_api_base_url
             .clone()
             .unwrap_or_else(|| GOOGLE_API_BASE_URL.to_string()),
-        // Only inherit `redirect_uri` from a dedicated GSC config; when reusing login Google OAuth,
-        // the callback route must be `/v1/gsc/oauth/callback` rather than `/v1/auth/oauth/google/callback`.
-        redirect_uri: if is_dedicated {
-            cfg.redirect_uri.clone()
-        } else {
-            None
-        },
+        // Reuse the configured redirect_uri when sharing `TRACKDOCK_OAUTH_GOOGLE_*` so users
+        // who already whitelisted Google Sign-In in Google Cloud Console need zero extra URIs.
+        redirect_uri: cfg.redirect_uri.clone(),
     })
+}
+
+fn default_gsc_callback_path(is_dedicated: bool) -> &'static str {
+    if is_dedicated {
+        "/v1/gsc/oauth/callback"
+    } else {
+        "/v1/auth/oauth/google/callback"
+    }
+}
+
+fn resolve_gsc_redirect_uri(
+    state: &AppState,
+    headers: &HeaderMap,
+    provider: Option<&ResolvedGscOAuth>,
+) -> Result<String, ApiError> {
+    if let Some(r) = provider.and_then(|p| p.redirect_uri.clone()) {
+        return Ok(r);
+    }
+    let origin = derive_public_origin(state, headers)?;
+    let path = default_gsc_callback_path(provider.is_some_and(|p| p.is_dedicated));
+    Ok(format!("{origin}{path}"))
 }
 
 fn resolve_gsc_provider(state: &AppState) -> Option<ResolvedGscOAuth> {
@@ -228,7 +247,9 @@ pub async fn get_gsc_status(
     headers: HeaderMap,
 ) -> Result<Json<GscStatusDto>, ApiError> {
     let project_id = resolve_read_project(&state, &headers).await?;
-    let oauth_configured = resolve_gsc_provider(&state).is_some();
+    let provider = resolve_gsc_provider(&state);
+    let oauth_configured = provider.is_some();
+    let redirect_uri = resolve_gsc_redirect_uri(&state, &headers, provider.as_ref()).ok();
     let conn = state.meta.get_project_gsc_connection(project_id).await?;
     let dto = match conn {
         Some(c) => GscStatusDto {
@@ -238,6 +259,7 @@ pub async fn get_gsc_status(
             site_url: c.site_url,
             brand_terms: c.brand_terms,
             updated_at_ms: Some(c.updated_at_ms),
+            redirect_uri,
         },
         None => GscStatusDto {
             oauth_configured,
@@ -246,6 +268,7 @@ pub async fn get_gsc_status(
             site_url: None,
             brand_terms: String::new(),
             updated_at_ms: None,
+            redirect_uri,
         },
     };
     Ok(Json(dto))
@@ -263,17 +286,16 @@ pub async fn start_gsc_oauth(
             "Google OAuth is not configured; set TRACKDOCK_OAUTH_GOOGLE_CLIENT_ID/SECRET (or TRACKDOCK_GSC_CLIENT_ID/SECRET)".into(),
         )
     })?;
-    let redirect_uri = match provider.redirect_uri {
-        Some(r) => r,
-        None => format!("{}/v1/gsc/oauth/callback", derive_public_origin(&state, &headers)?),
-    };
+    let redirect_uri = resolve_gsc_redirect_uri(&state, &headers, Some(&provider))?;
     let return_to = sanitize_return_to(req.return_to.as_deref());
 
     let rng = SystemRandom::new();
     let mut state_bytes = [0u8; 24];
     rng.fill(&mut state_bytes)
         .map_err(|_| TrackdockError::Internal("failed to generate OAuth state".into()))?;
-    let state_token = hex::encode(state_bytes);
+    // `gsc_` prefix lets `/v1/auth/oauth/google/callback` unambiguously dispatch GSC callbacks
+    // (including expired ones) without colliding with login/account-linking OAuth states.
+    let state_token = format!("gsc_{}", hex::encode(state_bytes));
 
     let pending = PendingGscState {
         project_id,
@@ -533,12 +555,15 @@ async fn ensure_fresh_access_token_with_secret(
     auth_secret: &str,
     provider: &ResolvedGscOAuth,
     conn: &ProjectGscConnectionRecord,
+    force_refresh: bool,
 ) -> TrackdockResult<String> {
     let now_ms = Utc::now().timestamp_millis();
-    if let (Some(ref enc_access), Some(exp)) = (&conn.encrypted_access_token, conn.token_expires_at_ms) {
-        if exp > now_ms + 30_000 {
-            if let Ok(tok) = decrypt_token(auth_secret, conn.project_id, enc_access) {
-                return Ok(tok);
+    if !force_refresh {
+        if let (Some(ref enc_access), Some(exp)) = (&conn.encrypted_access_token, conn.token_expires_at_ms) {
+            if exp > now_ms + 30_000 {
+                if let Ok(tok) = decrypt_token(auth_secret, conn.project_id, enc_access) {
+                    return Ok(tok);
+                }
             }
         }
     }
@@ -590,9 +615,10 @@ async fn ensure_fresh_access_token(
     state: &AppState,
     provider: &ResolvedGscOAuth,
     conn: &ProjectGscConnectionRecord,
+    force_refresh: bool,
 ) -> TrackdockResult<String> {
     let secret = signing_secret(state);
-    ensure_fresh_access_token_with_secret(&state.meta, &secret, provider, conn).await
+    ensure_fresh_access_token_with_secret(&state.meta, &secret, provider, conn, force_refresh).await
 }
 
 #[derive(Deserialize)]
@@ -609,6 +635,65 @@ struct GscSiteApiItem {
     permission_level: String,
 }
 
+fn format_google_api_error(status: reqwest::StatusCode, action: &str, body: &str) -> String {
+    let mut reason: Option<String> = None;
+    let mut detail: Option<String> = None;
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(err) = v.get("error") {
+            if let Some(msg) = err.get("message").and_then(Value::as_str) {
+                detail = Some(msg.trim().to_string());
+            } else if let Some(msg) = err.as_str() {
+                detail = Some(msg.trim().to_string());
+            }
+            reason = err
+                .get("errors")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("reason"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    err.get("status")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+        }
+    }
+    let clean_detail = detail
+        .unwrap_or_default()
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .chars()
+        .take(280)
+        .collect::<String>();
+    let reason_l = reason.as_deref().unwrap_or("").to_ascii_lowercase();
+    let detail_l = clean_detail.to_ascii_lowercase();
+
+    let hint = if status == reqwest::StatusCode::FORBIDDEN {
+        if reason_l.contains("accessnotconfigured")
+            || detail_l.contains("has not been used in project")
+            || detail_l.contains("it is disabled")
+        {
+            " (Enable 'Google Search Console API' in Google Cloud Console for your OAuth project)"
+        } else if reason_l.contains("insufficientpermissions")
+            || detail_l.contains("insufficient authentication scopes")
+            || detail_l.contains("insufficient permission")
+        {
+            " (Disconnect and reconnect GSC, ensuring the Search Console read permission checkbox is checked)"
+        } else {
+            ""
+        }
+    } else {
+        ""
+    };
+
+    if !clean_detail.is_empty() {
+        format!("Google Search Console returned HTTP {status} when {action}: {clean_detail}{hint}")
+    } else {
+        format!("Google Search Console returned HTTP {status} when {action}{hint}")
+    }
+}
+
 async fn fetch_sites_with_token(
     http: &reqwest::Client,
     api_base_url: &str,
@@ -622,10 +707,13 @@ async fn fetch_sites_with_token(
         .await
         .map_err(|e| TrackdockError::Internal(format!("GSC sites request failed: {e}")))?;
     if !resp.status().is_success() {
-        return Err(TrackdockError::InvalidInput(format!(
-            "Google Search Console returned HTTP {} when listing sites",
-            resp.status()
-        )));
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let msg = format_google_api_error(status, "listing sites", &body);
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(TrackdockError::Unauthorized(msg));
+        }
+        return Err(TrackdockError::InvalidInput(msg));
     }
     let parsed: GscSitesApiResponse = resp
         .json()
@@ -657,9 +745,17 @@ pub async fn list_gsc_sites(
         .get_project_gsc_connection(project_id)
         .await?
         .ok_or_else(|| TrackdockError::NotFound("Google Search Console is not connected".into()))?;
-    let access_token = ensure_fresh_access_token(&state, &provider, &conn).await?;
+    let access_token = ensure_fresh_access_token(&state, &provider, &conn, false).await?;
     let http = build_gsc_http_client();
-    let sites = fetch_sites_with_token(&http, &provider.api_base_url, &access_token).await?;
+    let sites = match fetch_sites_with_token(&http, &provider.api_base_url, &access_token).await {
+        Ok(s) => s,
+        Err(TrackdockError::Unauthorized(_)) => {
+            // Cached access token may have been invalidated before `token_expires_at_ms`; refresh once.
+            let fresh_token = ensure_fresh_access_token(&state, &provider, &conn, true).await?;
+            fetch_sites_with_token(&http, &provider.api_base_url, &fresh_token).await?
+        }
+        Err(e) => return Err(e.into()),
+    };
     Ok(Json(json!({ "sites": sites })))
 }
 
@@ -700,13 +796,16 @@ pub async fn update_gsc_config(
         .cache
         .invalidate_prefix(&format!("gsc:report:{project_id}:"))
         .await;
+    let provider = resolve_gsc_provider(&state);
+    let redirect_uri = resolve_gsc_redirect_uri(&state, &headers, provider.as_ref()).ok();
     Ok(Json(GscStatusDto {
-        oauth_configured: resolve_gsc_provider(&state).is_some(),
+        oauth_configured: provider.is_some(),
         connected: true,
         google_email: Some(updated.google_email),
         site_url: updated.site_url,
         brand_terms: updated.brand_terms,
         updated_at_ms: Some(updated.updated_at_ms),
+        redirect_uri,
     }))
 }
 
@@ -750,6 +849,8 @@ async fn query_gsc_dimension(
         "dimensions": [dimension],
         "rowLimit": row_limit,
         "type": "web",
+        // Include fresh preliminary data matching the Google Search Console web UI.
+        "dataState": "all",
     });
     let resp = http
         .post(&url)
@@ -759,10 +860,13 @@ async fn query_gsc_dimension(
         .await
         .map_err(|e| TrackdockError::Internal(format!("GSC query failed: {e}")))?;
     if !resp.status().is_success() {
-        return Err(TrackdockError::InvalidInput(format!(
-            "Google Search Console query failed with HTTP {}",
-            resp.status()
-        )));
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let msg = format_google_api_error(status, "querying search analytics", &body);
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(TrackdockError::Unauthorized(msg));
+        }
+        return Err(TrackdockError::InvalidInput(msg));
     }
     let parsed: GscAnalyticsApiResponse = resp
         .json()
@@ -835,7 +939,8 @@ pub async fn load_gsc_report_with_runtime(
     }
 
     let access_token =
-        ensure_fresh_access_token_with_secret(meta, &runtime.auth_secret, &provider, &conn).await?;
+        ensure_fresh_access_token_with_secret(meta, &runtime.auth_secret, &provider, &conn, false)
+            .await?;
     let http = build_gsc_http_client();
     let base = provider.api_base_url.as_str();
 
@@ -958,5 +1063,62 @@ mod tests {
         assert!(decrypt_token(secret, p2, &enc).is_err());
         // Wrong secret must fail decryption.
         assert!(decrypt_token("wrong_secret", p1, &enc).is_err());
+    }
+
+    #[test]
+    fn resolves_shared_google_and_dedicated_gsc_redirect_uris() {
+        assert_eq!(default_gsc_callback_path(false), "/v1/auth/oauth/google/callback");
+        assert_eq!(default_gsc_callback_path(true), "/v1/gsc/oauth/callback");
+
+        let mut shared_cfg = TrackdockConfig::from_lookup(|_| None).unwrap();
+        shared_cfg.oauth.google = Some(OAuthProviderConfig {
+            client_id: "google_cid".into(),
+            client_secret: "google_secret".into(),
+            redirect_uri: Some("https://analytics.example.test/v1/auth/oauth/google/callback".into()),
+            auth_url: None,
+            token_url: None,
+            userinfo_url: None,
+            emails_url: None,
+        });
+        let shared = resolve_gsc_provider_from_config(&shared_cfg).unwrap();
+        assert!(!shared.is_dedicated);
+        assert_eq!(
+            shared.redirect_uri.as_deref(),
+            Some("https://analytics.example.test/v1/auth/oauth/google/callback")
+        );
+
+        shared_cfg.oauth.gsc = Some(OAuthProviderConfig {
+            client_id: "gsc_cid".into(),
+            client_secret: "gsc_secret".into(),
+            redirect_uri: None,
+            auth_url: None,
+            token_url: None,
+            userinfo_url: None,
+            emails_url: None,
+        });
+        let dedicated = resolve_gsc_provider_from_config(&shared_cfg).unwrap();
+        assert!(dedicated.is_dedicated);
+        assert_eq!(dedicated.redirect_uri, None);
+    }
+
+    #[test]
+    fn formats_google_403_errors_with_actionable_hints() {
+        let disabled_body = r#"{"error":{"code":403,"message":"Google Search Console API has not been used in project 123 before or it is disabled.","errors":[{"reason":"accessNotConfigured"}]}}"#;
+        let msg = format_google_api_error(
+            reqwest::StatusCode::FORBIDDEN,
+            "listing sites",
+            disabled_body,
+        );
+        assert!(msg.contains("has not been used in project 123"));
+        assert!(msg.contains("Enable 'Google Search Console API'"));
+
+        let scope_body = r#"{"error":{"code":403,"message":"Request had insufficient authentication scopes.","errors":[{"reason":"insufficientPermissions"}]}}"#;
+        let msg2 = format_google_api_error(
+            reqwest::StatusCode::FORBIDDEN,
+            "listing sites",
+            scope_body,
+        );
+        assert!(msg2.contains("insufficient authentication scopes"));
+        assert!(msg2.contains("Disconnect and reconnect GSC"));
     }
 }

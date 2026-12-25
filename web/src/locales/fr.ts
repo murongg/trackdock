@@ -1228,6 +1228,7 @@ export const frApp: AppDictionary = {
   'gsc.notConfiguredTitle': 'Google OAuth n’est pas configuré sur ce serveur',
   'gsc.notConfiguredDesc': 'Configurez Google OAuth une seule fois côté serveur pour autoriser Search Console en un clic (aucun fichier JSON requis).',
   'gsc.emptyConnectDesc': 'Connectez Google Search Console en un clic pour analyser vos requêtes, les opportunités en position 4–15 et le lien entre SEO Google et citations IA.',
+  'gsc.callbackUri': 'URI de redirection autorisé',
   'gsc.emptyData': 'Aucune donnée Search Console sur cette période.',
   'gsc.toast.connected': 'Google Search Console connecté — sélectionnez une propriété ci-dessous.',
   'gsc.toast.oauthFailed': 'Échec de l’autorisation Google Search Console',

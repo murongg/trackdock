@@ -197,23 +197,27 @@ export function GeoPage({
     [range, refreshTick, timezone],
   );
 
+  const geoEnabled = Boolean(clientId) && activeTab === 'geo';
+
   const summaryQuery = useQuery({
     queryKey: ['geo-summary', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.crawlerSummary(clientId, dateRange, signal),
   });
 
   const enginesQuery = useQuery({
     queryKey: ['geo-engines', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) =>
       trackdockApi.queryBreakdown(
         clientId,
         {
           range: dateRange,
-          // PR #31 moved entry attribution to session fields so AI referrals stay aligned with Sessions/Overview.
+          // PR #31 requires `event_name: 'screen_view'` and `agg: 'count'` for session-level
+          // breakdowns; the response includes both `value` (views) and `sessions` (visits).
           dimension: { kind: 'session', name: 'ai_engine' },
-          agg: 'unique_users',
+          event_name: 'screen_view',
+          agg: 'count',
           filters: [{ field: { kind: 'session', name: 'ai_engine' }, op: 'is_set' }],
           limit: 10,
         },
@@ -223,25 +227,25 @@ export function GeoPage({
 
   const llmQuery = useQuery({
     queryKey: ['geo-llm', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: () => trackdockApi.aiObservability(clientId, dateRange),
   });
 
   const pagesQuery = useQuery({
     queryKey: ['geo-pages', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.geoPages(clientId, dateRange, 100, signal),
   });
 
   const trendsQuery = useQuery({
     queryKey: ['geo-trends', clientId, timezone, range, bucket, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.geoTrends(clientId, dateRange, bucket, signal),
   });
 
   const searchEnginesQuery = useQuery({
     queryKey: ['geo-search-engines', clientId, timezone, range, refreshTick] as const,
-    enabled: Boolean(clientId),
+    enabled: geoEnabled,
     queryFn: ({ signal }) => trackdockApi.searchEngines(clientId, dateRange, 30, signal),
   });
 
@@ -254,7 +258,7 @@ export function GeoPage({
       selectedRow?.path ?? '',
       refreshTick,
     ] as const,
-    enabled: Boolean(clientId && selectedRow),
+    enabled: Boolean(geoEnabled && selectedRow),
     queryFn: ({ signal }) =>
       trackdockApi.geoPathDetail(clientId, dateRange, selectedRow!.path, signal),
   });
@@ -265,7 +269,8 @@ export function GeoPage({
       enginesQuery.error ||
       llmQuery.error ||
       pagesQuery.error ||
-      trendsQuery.error;
+      trendsQuery.error ||
+      searchEnginesQuery.error;
     if (!err) return;
     toast.error(err instanceof Error ? err.message : 'Failed to load AI & GEO telemetry');
   }, [
@@ -274,6 +279,7 @@ export function GeoPage({
     llmQuery.error,
     pagesQuery.error,
     trendsQuery.error,
+    searchEnginesQuery.error,
   ]);
 
   const invalidateGeo = useCallback(() => {
@@ -800,7 +806,7 @@ export function GeoPage({
     },
   ];
 
-  const aiTotalVisitors = aiEngines.reduce((acc, r) => acc + r.value, 0);
+  const aiTotalVisitors = aiEngines.reduce((acc, r) => acc + (r.sessions ?? r.value), 0);
   const detail = detailQuery.data ?? null;
   const detailTotalStatusHits = useMemo(
     () => (detail?.status_codes ?? []).reduce((acc, s) => acc + s.hits, 0),
@@ -1269,7 +1275,7 @@ export function GeoPage({
                 segments={aiEngines.map((e, i) => ({
                   id: e.key,
                   name: e.key,
-                  value: Math.max(1, Math.round(e.value)),
+                  value: Math.max(1, Math.round(e.sessions ?? e.value)),
                   color: ['#3b82f6', '#475569', '#64748b', '#94a3b8', '#334155', '#cbd5e1'][i % 6],
                 }))}
                 label={t('geo.referralsTitle')}
@@ -1277,7 +1283,7 @@ export function GeoPage({
               >
                 <div className="grid items-center gap-4 sm:grid-cols-[minmax(0,11.5rem)_1fr]">
                   <DonutChartPlot className="mx-auto w-full max-w-[11.5rem]">
-                    <DonutChartCenter totalLabel={t('common.visitors')} />
+                    <DonutChartCenter totalLabel={t('common.sessions')} />
                   </DonutChartPlot>
                   <DonutChartLegend />
                 </div>

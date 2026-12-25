@@ -1228,6 +1228,7 @@ export const esApp: AppDictionary = {
   'gsc.notConfiguredTitle': 'Google OAuth no está configurado en este servidor',
   'gsc.notConfiguredDesc': 'Configura las credenciales de Google OAuth una vez en el servidor para autorizar Search Console con un clic (sin JSON de cuenta de servicio).',
   'gsc.emptyConnectDesc': 'Conecta tu cuenta de Google Search Console en un clic para analizar consultas, oportunidades en posiciones 4–15 y la relación entre SEO y citas de IA.',
+  'gsc.callbackUri': 'URI de redireccionamiento autorizado',
   'gsc.emptyData': 'No hay datos de Search Console en este rango de fechas.',
   'gsc.toast.connected': 'Google Search Console conectado — selecciona una propiedad abajo.',
   'gsc.toast.oauthFailed': 'Error de autorización de Google Search Console',

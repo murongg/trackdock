@@ -1245,6 +1245,7 @@ export const enApp = {
   'gsc.notConfiguredTitle': "Google OAuth is not configured on this server",
   'gsc.notConfiguredDesc': "Configure Google OAuth credentials once on the server so projects can authorize Search Console with one click (no service-account JSON required).",
   'gsc.emptyConnectDesc': "Connect your Google Search Console account in one click to inspect search queries, strike-zone ranking opportunities, and how Google SEO intersects with AI citations.",
+  'gsc.callbackUri': "Authorized Redirect URI",
   'gsc.emptyData': "No Search Console data in this date range.",
   'gsc.toast.connected': "Google Search Console connected — select a site property below.",
   'gsc.toast.oauthFailed': "Google Search Console authorization failed",

@@ -1228,6 +1228,7 @@ export const jaApp: AppDictionary = {
   'gsc.notConfiguredTitle': 'サーバーで Google OAuth が未設定です',
   'gsc.notConfiguredDesc': 'サーバー側で Google OAuth 認証情報を一度設定すると、JSON キー不要でワンクリック連携できます。',
   'gsc.emptyConnectDesc': 'ワンクリックで Google Search Console を連携し、検索クエリ・順位改善の好機・SEO と AI 引用の相関を確認しましょう。',
+  'gsc.callbackUri': '承認済みリダイレクト URI',
   'gsc.emptyData': 'この期間の Search Console データはありません。',
   'gsc.toast.connected': 'Google Search Console を連携しました。下でプロパティを選択してください。',
   'gsc.toast.oauthFailed': 'Google Search Console の認証に失敗しました',

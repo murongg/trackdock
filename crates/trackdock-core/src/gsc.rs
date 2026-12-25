@@ -31,6 +31,9 @@ pub struct GscStatusDto {
     pub site_url: Option<String>,
     pub brand_terms: String,
     pub updated_at_ms: Option<i64>,
+    /// Effective OAuth callback URI that Trackdock sends to Google (helps diagnose/configure Google Console).
+    #[serde(default)]
+    pub redirect_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

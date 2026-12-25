@@ -1227,6 +1227,7 @@ export const zhCnApp: AppDictionary = {
   'gsc.notConfiguredTitle': '服务端尚未配置 Google OAuth',
   'gsc.notConfiguredDesc': '在服务端配置一次 Google OAuth 凭据后，所有项目即可一键授权接入 Search Console（无需上传 JSON 密钥）。',
   'gsc.emptyConnectDesc': '一键授权 Google Search Console，查看搜索关键词、冲刺区机会词，以及 Google SEO 与 AI 引用的联动表现。',
+  'gsc.callbackUri': '授权回调地址 (Redirect URI)',
   'gsc.emptyData': '当前时间范围内暂无 Search Console 数据。',
   'gsc.toast.connected': '已连接 Google Search Console，请在下方选择站点属性。',
   'gsc.toast.oauthFailed': 'Google Search Console 授权失败',

@@ -6067,11 +6067,15 @@ async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
     };
     let app = build_router(state);
 
-    // 3. Initial status reports oauth_configured=true, connected=false.
+    // 3. Initial status reports oauth_configured=true, connected=false, and reuses Google Sign-In callback URI.
     let (st, status_before) = send_json(&app, Method::GET, "/v1/gsc/status", &cid, "application/json", None).await;
     assert_eq!(st, StatusCode::OK, "status={status_before}");
     assert_eq!(status_before["oauth_configured"], true);
     assert_eq!(status_before["connected"], false);
+    assert_eq!(
+        status_before["redirect_uri"],
+        "https://analytics.example.test/v1/auth/oauth/google/callback"
+    );
 
     // 4. Start 1-click OAuth flow & extract CSRF state.
     let (st, start_res) = send_json(
@@ -6086,6 +6090,10 @@ async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
     assert_eq!(st, StatusCode::OK, "start={start_res}");
     let auth_url = start_res["authorize_url"].as_str().unwrap();
     assert!(auth_url.contains("webmasters.readonly"));
+    assert!(
+        auth_url.contains("%2Fv1%2Fauth%2Foauth%2Fgoogle%2Fcallback"),
+        "expected shared Google callback URI in auth_url={auth_url}"
+    );
     let state_param = auth_url
         .split("state=")
         .nth(1)
@@ -6093,11 +6101,12 @@ async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
         .split('&')
         .next()
         .unwrap();
+    assert!(state_param.starts_with("gsc_"), "state={state_param}");
 
-    // 5. Simulate Google OAuth callback -> redirects cleanly & consumes state (replay rejected).
+    // 5. Simulate Google OAuth callback via shared `/v1/auth/oauth/google/callback` -> redirects cleanly & consumes state.
     let cb_req = Request::builder()
         .method(Method::GET)
-        .uri(format!("/v1/gsc/oauth/callback?code=synth_code_123&state={state_param}"))
+        .uri(format!("/v1/auth/oauth/google/callback?code=synth_code_123&state={state_param}"))
         .body(Body::empty())
         .unwrap();
     let cb_resp = app.clone().oneshot(cb_req).await.unwrap();
@@ -6105,10 +6114,10 @@ async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
     let loc = cb_resp.headers().get(header::LOCATION).unwrap().to_str().unwrap();
     assert!(loc.contains("/default/default/geo?tab=seo&gsc=connected"), "loc={loc}");
 
-    // Replaying the same state must fail with expired_state.
+    // Replaying the same state on either callback endpoint must fail with expired_state.
     let replay_req = Request::builder()
         .method(Method::GET)
-        .uri(format!("/v1/gsc/oauth/callback?code=synth_code_123&state={state_param}"))
+        .uri(format!("/v1/auth/oauth/google/callback?code=synth_code_123&state={state_param}"))
         .body(Body::empty())
         .unwrap();
     let replay_resp = app.clone().oneshot(replay_req).await.unwrap();

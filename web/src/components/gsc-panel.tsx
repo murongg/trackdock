@@ -30,6 +30,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/motion/card';
+import { CopyButton } from '@/components/motion/copy-button';
 import { Input } from '@/components/motion/input';
 import { NumberTicker } from '@/components/motion/number-ticker';
 import { Table } from '@/components/motion/table';
@@ -607,18 +608,28 @@ export function GscPanel({
               <p className="mt-1">{t('gsc.notConfiguredDesc')}</p>
               <pre className="mt-2.5 overflow-x-auto rounded-lg bg-background/80 p-2.5 font-mono text-[11px] text-foreground">
                 {`TRACKDOCK_OAUTH_GOOGLE_CLIENT_ID=...\nTRACKDOCK_OAUTH_GOOGLE_CLIENT_SECRET=...\n# Callback URI: ${
-                  typeof window !== 'undefined' ? window.location.origin : 'https://analytics.example.com'
-                }/v1/gsc/oauth/callback`}
+                  status.redirect_uri ||
+                  `${
+                    typeof window !== 'undefined' ? window.location.origin : 'https://analytics.example.com'
+                  }/v1/auth/oauth/google/callback`
+                }`}
               </pre>
             </div>
           ) : !status.connected ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 py-8 text-center">
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 px-4 py-8 text-center">
               <p className="max-w-md text-xs text-muted-foreground">{t('gsc.emptyConnectDesc')}</p>
               {canWrite && (
                 <Button size="sm" variant="primary" disabled={connecting} onClick={handleConnect}>
                   <Link2 className="size-3.5" />
                   {connecting ? t('gsc.connecting') : t('gsc.connect')}
                 </Button>
+              )}
+              {status.redirect_uri && (
+                <div className="mt-1 flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-lg bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground">
+                  <span>{t('gsc.callbackUri')}:</span>
+                  <code className="break-all font-mono text-foreground">{status.redirect_uri}</code>
+                  <CopyButton value={status.redirect_uri} />
+                </div>
               )}
             </div>
           ) : (

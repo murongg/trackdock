@@ -1226,6 +1226,7 @@ export const zhTwApp: AppDictionary = {
   'gsc.notConfiguredTitle': '伺服器尚未設定 Google OAuth',
   'gsc.notConfiguredDesc': '在伺服器端設定一次 Google OAuth 憑證後，即可一鍵授權連線 Search Console（不需上傳 JSON 金鑰）。',
   'gsc.emptyConnectDesc': '一鍵授權 Google Search Console，檢視搜尋關鍵字、衝刺區機會詞，以及 Google SEO 與 AI 引用的關聯表現。',
+  'gsc.callbackUri': '授權重新導向 URI',
   'gsc.emptyData': '此時間範圍內尚無 Search Console 資料。',
   'gsc.toast.connected': '已連線 Google Search Console，請在下方選擇網站資源。',
   'gsc.toast.oauthFailed': 'Google Search Console 授權失敗',

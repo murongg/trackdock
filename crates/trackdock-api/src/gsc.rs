@@ -121,6 +121,7 @@ pub(crate) fn decrypt_token(
 }
 
 struct ResolvedGscOAuth {
+    is_dedicated: bool,
     client_id: String,
     client_secret: String,
     auth_url: String,
@@ -137,6 +138,7 @@ fn resolve_gsc_provider_from_config(config: &TrackdockConfig) -> Option<Resolved
         (None, None) => return None,
     };
     Some(ResolvedGscOAuth {
+        is_dedicated,
         client_id: cfg.client_id.clone(),
         client_secret: cfg.client_secret.clone(),
         auth_url: cfg
@@ -156,14 +158,31 @@ fn resolve_gsc_provider_from_config(config: &TrackdockConfig) -> Option<Resolved
             .gsc_api_base_url
             .clone()
             .unwrap_or_else(|| GOOGLE_API_BASE_URL.to_string()),
-        // Only inherit `redirect_uri` from a dedicated GSC config; when reusing login Google OAuth,
-        // the callback route must be `/v1/gsc/oauth/callback` rather than `/v1/auth/oauth/google/callback`.
-        redirect_uri: if is_dedicated {
-            cfg.redirect_uri.clone()
-        } else {
-            None
-        },
+        // Reuse the configured redirect_uri when sharing `TRACKDOCK_OAUTH_GOOGLE_*` so users
+        // who already whitelisted Google Sign-In in Google Cloud Console need zero extra URIs.
+        redirect_uri: cfg.redirect_uri.clone(),
     })
+}
+
+fn default_gsc_callback_path(is_dedicated: bool) -> &'static str {
+    if is_dedicated {
+        "/v1/gsc/oauth/callback"
+    } else {
+        "/v1/auth/oauth/google/callback"
+    }
+}
+
+fn resolve_gsc_redirect_uri(
+    state: &AppState,
+    headers: &HeaderMap,
+    provider: Option<&ResolvedGscOAuth>,
+) -> Result<String, ApiError> {
+    if let Some(r) = provider.and_then(|p| p.redirect_uri.clone()) {
+        return Ok(r);
+    }
+    let origin = derive_public_origin(state, headers)?;
+    let path = default_gsc_callback_path(provider.is_some_and(|p| p.is_dedicated));
+    Ok(format!("{origin}{path}"))
 }
 
 fn resolve_gsc_provider(state: &AppState) -> Option<ResolvedGscOAuth> {
@@ -228,7 +247,9 @@ pub async fn get_gsc_status(
     headers: HeaderMap,
 ) -> Result<Json<GscStatusDto>, ApiError> {
     let project_id = resolve_read_project(&state, &headers).await?;
-    let oauth_configured = resolve_gsc_provider(&state).is_some();
+    let provider = resolve_gsc_provider(&state);
+    let oauth_configured = provider.is_some();
+    let redirect_uri = resolve_gsc_redirect_uri(&state, &headers, provider.as_ref()).ok();
     let conn = state.meta.get_project_gsc_connection(project_id).await?;
     let dto = match conn {
         Some(c) => GscStatusDto {
@@ -238,6 +259,7 @@ pub async fn get_gsc_status(
             site_url: c.site_url,
             brand_terms: c.brand_terms,
             updated_at_ms: Some(c.updated_at_ms),
+            redirect_uri,
         },
         None => GscStatusDto {
             oauth_configured,
@@ -246,6 +268,7 @@ pub async fn get_gsc_status(
             site_url: None,
             brand_terms: String::new(),
             updated_at_ms: None,
+            redirect_uri,
         },
     };
     Ok(Json(dto))
@@ -263,17 +286,16 @@ pub async fn start_gsc_oauth(
             "Google OAuth is not configured; set TRACKDOCK_OAUTH_GOOGLE_CLIENT_ID/SECRET (or TRACKDOCK_GSC_CLIENT_ID/SECRET)".into(),
         )
     })?;
-    let redirect_uri = match provider.redirect_uri {
-        Some(r) => r,
-        None => format!("{}/v1/gsc/oauth/callback", derive_public_origin(&state, &headers)?),
-    };
+    let redirect_uri = resolve_gsc_redirect_uri(&state, &headers, Some(&provider))?;
     let return_to = sanitize_return_to(req.return_to.as_deref());
 
     let rng = SystemRandom::new();
     let mut state_bytes = [0u8; 24];
     rng.fill(&mut state_bytes)
         .map_err(|_| TrackdockError::Internal("failed to generate OAuth state".into()))?;
-    let state_token = hex::encode(state_bytes);
+    // `gsc_` prefix lets `/v1/auth/oauth/google/callback` unambiguously dispatch GSC callbacks
+    // (including expired ones) without colliding with login/account-linking OAuth states.
+    let state_token = format!("gsc_{}", hex::encode(state_bytes));
 
     let pending = PendingGscState {
         project_id,
@@ -700,13 +722,16 @@ pub async fn update_gsc_config(
         .cache
         .invalidate_prefix(&format!("gsc:report:{project_id}:"))
         .await;
+    let provider = resolve_gsc_provider(&state);
+    let redirect_uri = resolve_gsc_redirect_uri(&state, &headers, provider.as_ref()).ok();
     Ok(Json(GscStatusDto {
-        oauth_configured: resolve_gsc_provider(&state).is_some(),
+        oauth_configured: provider.is_some(),
         connected: true,
         google_email: Some(updated.google_email),
         site_url: updated.site_url,
         brand_terms: updated.brand_terms,
         updated_at_ms: Some(updated.updated_at_ms),
+        redirect_uri,
     }))
 }
 
@@ -958,5 +983,41 @@ mod tests {
         assert!(decrypt_token(secret, p2, &enc).is_err());
         // Wrong secret must fail decryption.
         assert!(decrypt_token("wrong_secret", p1, &enc).is_err());
+    }
+
+    #[test]
+    fn resolves_shared_google_and_dedicated_gsc_redirect_uris() {
+        assert_eq!(default_gsc_callback_path(false), "/v1/auth/oauth/google/callback");
+        assert_eq!(default_gsc_callback_path(true), "/v1/gsc/oauth/callback");
+
+        let mut shared_cfg = TrackdockConfig::from_lookup(|_| None).unwrap();
+        shared_cfg.oauth.google = Some(OAuthProviderConfig {
+            client_id: "google_cid".into(),
+            client_secret: "google_secret".into(),
+            redirect_uri: Some("https://analytics.example.test/v1/auth/oauth/google/callback".into()),
+            auth_url: None,
+            token_url: None,
+            userinfo_url: None,
+            emails_url: None,
+        });
+        let shared = resolve_gsc_provider_from_config(&shared_cfg).unwrap();
+        assert!(!shared.is_dedicated);
+        assert_eq!(
+            shared.redirect_uri.as_deref(),
+            Some("https://analytics.example.test/v1/auth/oauth/google/callback")
+        );
+
+        shared_cfg.oauth.gsc = Some(OAuthProviderConfig {
+            client_id: "gsc_cid".into(),
+            client_secret: "gsc_secret".into(),
+            redirect_uri: None,
+            auth_url: None,
+            token_url: None,
+            userinfo_url: None,
+            emails_url: None,
+        });
+        let dedicated = resolve_gsc_provider_from_config(&shared_cfg).unwrap();
+        assert!(dedicated.is_dedicated);
+        assert_eq!(dedicated.redirect_uri, None);
     }
 }

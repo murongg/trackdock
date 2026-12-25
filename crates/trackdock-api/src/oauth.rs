@@ -933,6 +933,28 @@ pub async fn callback(
     Path(provider): Path<String>,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
+    // When GSC reuses Google Sign-In credentials (`TRACKDOCK_OAUTH_GOOGLE_*`), Google returns
+    // to `/v1/auth/oauth/google/callback` with a `gsc_`-prefixed state token. Dispatch early so
+    // users never need to register a second redirect URI in Google Cloud Console.
+    if provider == "google"
+        && query
+            .state
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| s.starts_with("gsc_"))
+    {
+        return crate::gsc::gsc_oauth_callback(
+            State(state),
+            Query(crate::gsc::GscOAuthCallbackQuery {
+                code: query.code,
+                state: query.state,
+                error: query.error,
+            }),
+        )
+        .await
+        .into_response();
+    }
+
     let resolved = match resolve_provider(&state, &provider, &headers).await {
         Ok(r) => r,
         Err(_) => return redirect_login_error("provider_unavailable", false),

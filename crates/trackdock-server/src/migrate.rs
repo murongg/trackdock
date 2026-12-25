@@ -52,6 +52,11 @@ impl EventStore for DualEventStore {
         Ok(self.primary.has_events().await? || self.secondary.has_events().await?)
     }
 
+    async fn has_project_events(&self, project_id: Uuid) -> TrackdockResult<bool> {
+        Ok(self.primary.has_project_events(project_id).await?
+            || self.secondary.has_project_events(project_id).await?)
+    }
+
     async fn insert_events(
         &self,
         batch: &[EnrichedEvent],

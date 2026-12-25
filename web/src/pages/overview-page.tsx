@@ -87,6 +87,10 @@ import {
 import { ProjectOnboardingCard } from '@/components/project-onboarding-card';
 import { SaasKpiStrip, SaasPillBarChart, type SaasKpiTile } from '@/components/saas-kpi-strip';
 import {
+  needsProjectEventsCheck,
+  shouldShowProjectOnboarding,
+} from '@/lib/overview-onboarding';
+import {
   buildDateRange,
   toFieldRef,
   formatAmount,
@@ -422,6 +426,18 @@ export function OverviewPage({
   }, [metricsQuery.error]);
 
   const metrics = metricsQuery.data ?? null;
+  // Query project-wide event existence only when the selected range has 0 events; omit `range`
+  // from the key so switching between short empty windows (e.g. 30m/1h) reuses the cached result.
+  const projectHasEventsQuery = useQuery({
+    queryKey: ['overview-has-events', clientId, refreshTick] as const,
+    enabled: needsProjectEventsCheck({
+      clientId,
+      totalEvents: metrics?.total_events,
+      filterCount: filters.length,
+      botFilter: effectiveBotFilter,
+    }),
+    queryFn: ({ signal }) => trackdockApi.hasProjectEvents(clientId, signal),
+  });
   const revenueUnits = useMemo(
     () => Object.keys(metrics?.revenue_by_currency ?? {}).sort(),
     [metrics],
@@ -1867,7 +1883,14 @@ export function OverviewPage({
 
       {/* 2. Exact OpenPanel 6-Column Grid (`grid grid-cols-6 gap-4 p-4`) */}
       <div className="grid grid-cols-6 gap-4 p-4">
-        {!loading && metrics && metrics.total_events === 0 && filters.length === 0 && botFilter !== 'only' && clientId && (
+        {shouldShowProjectOnboarding({
+          loading,
+          clientId,
+          totalEvents: metrics?.total_events,
+          filterCount: filters.length,
+          botFilter: effectiveBotFilter,
+          projectHasEvents: projectHasEventsQuery.data?.has_events,
+        }) && (
           <div className="col-span-6">
             <ProjectOnboardingCard
               clientId={clientId}

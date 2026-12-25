@@ -622,6 +622,13 @@ impl EventStore for ClickHouseStore {
             .is_empty())
     }
 
+    async fn has_project_events(&self, project_id: Uuid) -> TrackdockResult<bool> {
+        let mut params = ChParams::new();
+        let pid = params.bind_str(project_id.to_string());
+        let sql = format!("SELECT 1 FROM events WHERE project_id = toUUID({pid}) LIMIT 1");
+        Ok(!self.query_json_params::<Value>(&sql, &params).await?.is_empty())
+    }
+
     async fn insert_events(
         &self,
         batch: &[EnrichedEvent],
@@ -3967,6 +3974,44 @@ mod tests {
             assert!(
                 sql.contains("FROM events AS e FINAL"),
                 "ClickHouse requires alias before FINAL (`FROM events AS e FINAL`): {sql}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn has_project_events_uses_parameterized_project_uuid_filter() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mock = tokio::spawn(async move {
+            let mut reqs = Vec::new();
+            for body in [r#"{"data":[]}"#, r#"{"data":[{"1":1}]}"#] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_request(&mut sock).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                reqs.push(req);
+            }
+            reqs
+        });
+
+        let store = ClickHouseStore::from_url(&format!("http://{addr}/trackdock")).unwrap();
+        let project_id = Uuid::now_v7();
+        assert!(!store.has_project_events(project_id).await.unwrap());
+        assert!(store.has_project_events(project_id).await.unwrap());
+
+        let reqs = mock.await.unwrap();
+        for req in reqs {
+            assert!(
+                req.contains("WHERE project_id = toUUID({p0:String}) LIMIT 1"),
+                "expected parameterized UUID filter: {req}"
+            );
+            assert!(
+                req.contains(&format!("param_p0={project_id}")),
+                "expected project_id query param: {req}"
             );
         }
     }

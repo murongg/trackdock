@@ -77,6 +77,7 @@ pub async fn validate_revenue_aggregation(
 #[async_trait]
 pub trait EventStore: Send + Sync {
     async fn has_events(&self) -> TrackdockResult<bool>;
+    async fn has_project_events(&self, project_id: Uuid) -> TrackdockResult<bool>;
     async fn insert_events(&self, batch: &[EnrichedEvent], idempotent: bool)
         -> TrackdockResult<()>;
     async fn upsert_sessions(&self, batch: &[SessionDelta]) -> TrackdockResult<()>;

@@ -177,6 +177,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/security", get(security::get).put(security::save))
         // Analytics queries
         .route("/v1/query/live", get(query_live_stats))
+        .route("/v1/query/has-events", get(query_has_events))
         .route("/v1/query/metrics", post(query_metrics))
         .route("/v1/query/trends", post(query_trends))
         .route("/v1/query/breakdown", post(query_breakdown))
@@ -951,6 +952,17 @@ async fn query_live_stats(
         .query_live_stats(project_id, Utc::now().timestamp_millis())
         .await?;
     Ok(Json(res))
+}
+
+async fn query_has_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let project_id = resolve_read_project(&state, &headers).await?;
+    // Uncached project-wide existence check so empty-state onboarding reflects newly ingested
+    // or cleared events immediately without depending on the active dashboard time window.
+    let has_events = state.events.has_project_events(project_id).await?;
+    Ok(Json(json!({ "has_events": has_events })))
 }
 
 async fn query_session_breakdown(

@@ -657,6 +657,10 @@ mod tests {
             Ok(false)
         }
 
+        async fn has_project_events(&self, _project_id: Uuid) -> TrackdockResult<bool> {
+            Ok(false)
+        }
+
         async fn insert_events(
             &self,
             batch: &[EnrichedEvent],

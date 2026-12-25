@@ -6206,3 +6206,96 @@ async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
     assert_eq!(st, StatusCode::OK, "del={del_res}");
     assert_eq!(del_res["deleted"], true);
 }
+
+#[tokio::test]
+async fn query_has_events_reports_project_wide_event_existence_independently_of_time_range() {
+    let (app, cid, _) = setup_app().await;
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // 1. Fresh project starts with has_events=false.
+    let (st, empty_res) = send_json(
+        &app,
+        Method::GET,
+        "/v1/query/has-events",
+        &cid,
+        "application/json",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "empty={empty_res}");
+    assert_eq!(empty_res["has_events"], false);
+
+    // 2. Create a second project to verify strict project isolation.
+    let (st, created_proj) = send_json(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &cid,
+        "application/json",
+        Some(json!({ "name": "Other Project", "domain": "other.example.test" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "proj={created_proj}");
+    let other_cid = created_proj["client"]["client_id"].as_str().unwrap().to_string();
+
+    // 3. Ingest an event 2 hours ago on the first project (outside a 30m window).
+    let two_hours_ago = now - 2 * 60 * 60 * 1000;
+    let (st, track_res) = send_json(
+        &app,
+        Method::POST,
+        "/track",
+        &cid,
+        "application/json",
+        Some(json!({
+            "type": "track",
+            "payload": {
+                "name": "screen_view",
+                "path": "/docs",
+                "timestamp": two_hours_ago
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "track={track_res}");
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // 4. Last-30m metrics report 0 events, yet /v1/query/has-events returns true for this project.
+    let (st, metrics_30m) = send_json(
+        &app,
+        Method::POST,
+        "/v1/query/metrics",
+        &cid,
+        "application/json",
+        Some(json!({
+            "range": { "start_ms": now - 30 * 60 * 1000, "end_ms": now }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "metrics={metrics_30m}");
+    assert_eq!(metrics_30m["total_events"], 0);
+
+    let (st, has_res) = send_json(
+        &app,
+        Method::GET,
+        "/v1/query/has-events",
+        &cid,
+        "application/json",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "has={has_res}");
+    assert_eq!(has_res["has_events"], true);
+
+    // 5. The second project still reports has_events=false.
+    let (st, other_res) = send_json(
+        &app,
+        Method::GET,
+        "/v1/query/has-events",
+        &other_cid,
+        "application/json",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "other={other_res}");
+    assert_eq!(other_res["has_events"], false);
+}

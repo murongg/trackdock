@@ -54,6 +54,8 @@ fn synthetic_event(
 pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
     let a = Uuid::now_v7();
     let b = Uuid::now_v7();
+    assert!(!store.has_project_events(a).await.unwrap());
+    assert!(!store.has_project_events(b).await.unwrap());
     for project in [a, b] {
         store
             .insert_events(
@@ -63,9 +65,15 @@ pub async fn run_event_store_conformance<S: EventStore>(store: &S) {
             .await
             .unwrap();
     }
+    assert!(store.has_project_events(a).await.unwrap());
+    assert!(store.has_project_events(b).await.unwrap());
+    assert!(!store.has_project_events(Uuid::now_v7()).await.unwrap());
     store.run_project_maintenance(a, 7).await.unwrap();
+    assert!(!store.has_project_events(a).await.unwrap());
+    assert!(store.has_project_events(b).await.unwrap());
     assert_eq!(store.delete_profile_data(a, "synth").await.unwrap(), 0);
     assert_eq!(store.delete_profile_data(b, "synth").await.unwrap(), 1);
+    assert!(!store.has_project_events(b).await.unwrap());
     test_insert_idempotency_and_metrics(store).await;
     test_multiple_currencies(store).await;
     test_shared_device_erasure(store).await;

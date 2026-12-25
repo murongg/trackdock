@@ -604,6 +604,8 @@ export const koApp: AppDictionary = {
   'geo.audit.missing': '없음',
   'geo.audit.llmsHint': 'AI 어시스턴트를 위해 루트에 /llms.txt를 추가하세요',
   'geo.audit.sitemapCoverage': 'Sitemap AI 커버리지',
+  'geo.audit.sitemapIndexMeta': '인덱스 · {fetched}/{discovered}개 파일',
+  'geo.audit.sitemapTruncatedShort': '상한 도달',
   'geo.audit.robotsPolicies': 'robots.txt 정책 vs 실제 크롤링',
   'geo.audit.verdict.allowed': '허용',
   'geo.audit.verdict.disallowed': '차단',

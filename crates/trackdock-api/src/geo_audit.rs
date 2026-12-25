@@ -1,18 +1,30 @@
+use std::collections::HashSet;
+use std::future::Future;
+use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use flate2::read::GzDecoder;
+use futures_util::stream::{self, StreamExt};
 use trackdock_core::{
     build_geo_audit_result, parse_robots_txt, parse_sitemap_xml, same_origin_sitemap_path,
-    DateRange, EventStore, GeoAuditResult, GeoPagesQuery, MetadataStore, TrackdockError,
-    TrackdockResult,
+    DateRange, EventStore, GeoAuditResult, GeoPagesQuery, MetadataStore, SitemapCrawlMeta,
+    TrackdockError, TrackdockResult,
 };
 use uuid::Uuid;
 
 const MAX_ROBOTS_BYTES: usize = 256 * 1024;
 const MAX_LLMS_BYTES: usize = 512 * 1024;
-const MAX_SITEMAP_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CHILD_SITEMAPS: usize = 3;
+const MAX_SITEMAP_BYTES: usize = 5 * 1024 * 1024;
+const MAX_SITEMAP_DECOMPRESSED_BYTES: usize = 15 * 1024 * 1024;
+const MAX_REDIRECT_HOPS: usize = 3;
+const MAX_SITEMAP_FILES: usize = 50;
+const MAX_SITEMAP_DEPTH: usize = 4;
+const MAX_SITEMAP_URLS: usize = 50_000;
+const MAX_SITEMAP_CONCURRENCY: usize = 6;
+const MAX_CHILD_SITEMAP_LIST: usize = 50;
+const SITEMAP_CRAWL_BUDGET: Duration = Duration::from_secs(15);
 
 /// Normalizes a user- or project-supplied domain/origin into `(origin_url, host)`.
 pub fn normalize_audit_origin(raw: &str) -> TrackdockResult<(String, String)> {
@@ -51,8 +63,8 @@ pub fn normalize_audit_origin(raw: &str) -> TrackdockResult<(String, String)> {
 }
 
 fn build_audit_http_client() -> reqwest::Client {
-    // Disabling redirects prevents an attacker-controlled public domain from bouncing
-    // the audit fetcher onto loopback or cloud metadata IPs.
+    // Keep automatic redirects disabled so every redirect hop can be manually
+    // validated against same-origin + SSRF IP checks before opening a socket.
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(6))
@@ -61,59 +73,416 @@ fn build_audit_http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Resolves `candidate` (absolute or relative) against `base_url` and accepts it only
+/// when it uses `http(s)` and resolves to the same origin as `origin_host` (modulo `www.`).
+fn resolve_same_origin_url(base_url: &str, candidate: &str, origin_host: &str) -> Option<String> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = reqwest::Url::parse(base_url).ok()?;
+    let mut resolved = base.join(trimmed).ok()?;
+    if !matches!(resolved.scheme(), "http" | "https") {
+        return None;
+    }
+    if !resolved.username().is_empty() || resolved.password().is_some() {
+        return None;
+    }
+    resolved.set_fragment(None);
+    let as_str = resolved.as_str();
+    same_origin_sitemap_path(as_str, origin_host)?;
+    Some(as_str.to_string())
+}
+
+/// Canonical deduplication key for a sitemap URL that preserves query parameters
+/// (e.g. `/sitemap.xml?page=1` vs `/sitemap.xml?page=2`) while normalizing host casing.
+fn canonical_sitemap_key(url: &str) -> String {
+    if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        parsed.set_fragment(None);
+        return parsed.into();
+    }
+    url.trim().to_string()
+}
+
+/// Decodes response bytes into UTF-8 text, transparently gunzipping `.xml.gz` or
+/// `Content-Encoding: gzip` payloads with a strict decompressed size cap against gzip bombs.
+fn decode_response_bytes(bytes: &[u8], allow_gzip: bool, max_decompressed: usize) -> Option<String> {
+    if allow_gzip && bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
+        let mut decoder = GzDecoder::new(bytes).take(max_decompressed as u64);
+        let mut out = Vec::new();
+        if decoder.read_to_end(&mut out).is_err() && out.is_empty() {
+            return None;
+        }
+        return Some(String::from_utf8_lossy(&out).into_owned());
+    }
+    Some(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Fetches a text (or optionally gzipped XML) resource with strict byte caps and
+/// SSRF-safe manual same-origin redirect following (up to [`MAX_REDIRECT_HOPS`]).
 async fn fetch_bounded_text(
     client: &reqwest::Client,
     url: &str,
+    origin_host: &str,
     max_bytes: usize,
-) -> (Option<u16>, Option<String>) {
-    // Re-validate every outbound URL against SSRF rules before opening any socket.
-    if trackdock_worker::validate_outbound_webhook_url(url)
-        .await
-        .is_err()
-    {
-        return (None, None);
-    }
-    let Ok(mut resp) = client.get(url).send().await else {
-        return (None, None);
-    };
-    let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        return (Some(status), None);
-    }
-    let mut buf = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        let remaining = max_bytes.saturating_sub(buf.len());
-        if remaining == 0 {
-            break;
+    allow_gzip: bool,
+) -> (String, Option<u16>, Option<String>) {
+    let mut current_url = url.to_string();
+
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        // Re-validate every outbound URL (including redirect targets) against SSRF rules.
+        if trackdock_worker::validate_outbound_webhook_url(&current_url)
+            .await
+            .is_err()
+        {
+            return (current_url, None, None);
         }
-        let take = chunk.len().min(remaining);
-        buf.extend_from_slice(&chunk[..take]);
-        if buf.len() >= max_bytes {
-            break;
+        let Ok(mut resp) = client.get(&current_url).send().await else {
+            return (current_url, None, None);
+        };
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) && hop < MAX_REDIRECT_HOPS {
+            if let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            {
+                if let Some(next_url) = resolve_same_origin_url(&current_url, loc, origin_host) {
+                    if next_url != current_url {
+                        current_url = next_url;
+                        continue;
+                    }
+                }
+            }
+            return (current_url, Some(status), None);
         }
+        if !(200..300).contains(&status) {
+            return (current_url, Some(status), None);
+        }
+        let mut buf = Vec::new();
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if remaining == 0 {
+                break;
+            }
+            let take = chunk.len().min(remaining);
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.len() >= max_bytes {
+                break;
+            }
+        }
+        let text = decode_response_bytes(&buf, allow_gzip, MAX_SITEMAP_DECOMPRESSED_BYTES);
+        return (current_url, Some(status), text);
     }
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    (Some(status), Some(text))
+
+    (current_url, None, None)
 }
 
-async fn check_status_only(client: &reqwest::Client, url: &str) -> Option<u16> {
-    if trackdock_worker::validate_outbound_webhook_url(url)
-        .await
-        .is_err()
-    {
-        return None;
+async fn check_status_only(
+    client: &reqwest::Client,
+    url: &str,
+    origin_host: &str,
+) -> Option<u16> {
+    let mut current_url = url.to_string();
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        if trackdock_worker::validate_outbound_webhook_url(&current_url)
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        let resp = match client.head(&current_url).send().await {
+            Ok(r) if !matches!(r.status().as_u16(), 405 | 501) => r,
+            _ => match client.get(&current_url).send().await {
+                Ok(r) => r,
+                Err(_) => return None,
+            },
+        };
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) && hop < MAX_REDIRECT_HOPS {
+            if let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            {
+                if let Some(next_url) = resolve_same_origin_url(&current_url, loc, origin_host) {
+                    if next_url != current_url {
+                        current_url = next_url;
+                        continue;
+                    }
+                }
+            }
+        }
+        return Some(status);
     }
-    if let Ok(resp) = client.head(url).send().await {
-        let code = resp.status().as_u16();
-        if code != 405 && code != 501 {
-            return Some(code);
+    None
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SitemapCrawlLimits {
+    max_files: usize,
+    max_depth: usize,
+    max_urls: usize,
+    concurrency: usize,
+    budget: Duration,
+}
+
+impl Default for SitemapCrawlLimits {
+    fn default() -> Self {
+        Self {
+            max_files: MAX_SITEMAP_FILES,
+            max_depth: MAX_SITEMAP_DEPTH,
+            max_urls: MAX_SITEMAP_URLS,
+            concurrency: MAX_SITEMAP_CONCURRENCY,
+            budget: SITEMAP_CRAWL_BUDGET,
         }
     }
-    client.get(url).send().await.ok().map(|r| r.status().as_u16())
+}
+
+struct SitemapCrawlOutcome {
+    primary_url: String,
+    primary_status: Option<u16>,
+    urls: Vec<String>,
+    meta: SitemapCrawlMeta,
+}
+
+/// Recursively discovers and traverses single-file, multi-root (`robots.txt`), and
+/// routed/nested `<sitemapindex>` sitemaps via bounded breadth-first search.
+async fn crawl_sitemaps_with_fetcher<F, Fut>(
+    origin: &str,
+    origin_host: &str,
+    robots_sitemaps: &[String],
+    limits: SitemapCrawlLimits,
+    fetcher: F,
+) -> SitemapCrawlOutcome
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = (String, Option<u16>, Option<String>)>,
+{
+    let deadline = Instant::now() + limits.budget;
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut current_wave: Vec<(String, usize)> = Vec::new();
+    let mut urls: Vec<String> = Vec::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut child_sitemaps: Vec<String> = Vec::new();
+    let mut is_index = false;
+    let mut truncated = false;
+    let mut discovered_count: u64 = 0;
+    let mut fetched_count: u64 = 0;
+    let mut fetch_attempts: usize = 0;
+
+    // 1. Collect all same-origin `Sitemap:` directives declared in robots.txt.
+    let mut root_seeds: Vec<String> = Vec::new();
+    for raw in robots_sitemaps {
+        if let Some(resolved) = resolve_same_origin_url(origin, raw, origin_host) {
+            let key = canonical_sitemap_key(&resolved);
+            if visited.insert(key) {
+                root_seeds.push(resolved);
+            }
+        }
+    }
+
+    let mut primary_url: String;
+    let mut primary_status: Option<u16> = None;
+
+    // Helper closure-style processing of a fetched sitemap document.
+    // Note: child `<loc>` URLs inside a `<sitemapindex>` are NEVER added to `urls`
+    // even when depth or file limits are exceeded, so `.xml` index entries never pollute
+    // content page coverage counts.
+    let process_doc = |final_url: &str,
+                           depth: usize,
+                           xml: &str,
+                           next_wave: &mut Vec<(String, usize)>,
+                           visited: &mut HashSet<String>,
+                           discovered_count: &mut u64,
+                           child_sitemaps: &mut Vec<String>,
+                           is_index: &mut bool,
+                           truncated: &mut bool,
+                           urls: &mut Vec<String>,
+                           seen_urls: &mut HashSet<String>| {
+        let (doc_is_index, locs) = parse_sitemap_xml(xml);
+        if doc_is_index {
+            *is_index = true;
+            for loc in locs {
+                let Some(resolved) = resolve_same_origin_url(final_url, &loc, origin_host) else {
+                    continue;
+                };
+                let key = canonical_sitemap_key(&resolved);
+                if visited.insert(key) {
+                    *discovered_count += 1;
+                    if child_sitemaps.len() < MAX_CHILD_SITEMAP_LIST {
+                        child_sitemaps.push(resolved.clone());
+                    }
+                    if depth + 1 > limits.max_depth {
+                        *truncated = true;
+                    } else {
+                        next_wave.push((resolved, depth + 1));
+                    }
+                }
+            }
+        } else {
+            for loc in locs {
+                let Some(resolved) = resolve_same_origin_url(final_url, &loc, origin_host) else {
+                    continue;
+                };
+                if seen_urls.insert(resolved.clone()) {
+                    if urls.len() >= limits.max_urls {
+                        *truncated = true;
+                        break;
+                    }
+                    urls.push(resolved);
+                }
+            }
+        }
+    };
+
+    if root_seeds.is_empty() {
+        // Fallback discovery order when robots.txt declares no same-origin Sitemap:
+        // try `/sitemap.xml`, then common index routes (`/sitemap-index.xml`, `/sitemap_index.xml`).
+        let fallbacks = [
+            format!("{origin}/sitemap.xml"),
+            format!("{origin}/sitemap-index.xml"),
+            format!("{origin}/sitemap_index.xml"),
+        ];
+        primary_url = fallbacks[0].clone();
+
+        for (idx, candidate) in fallbacks.into_iter().enumerate() {
+            if Instant::now() >= deadline {
+                truncated = true;
+                break;
+            }
+            let (final_url, status, body) = fetcher(candidate.clone()).await;
+            if idx == 0 {
+                primary_url = final_url.clone();
+                primary_status = status;
+            }
+            if let Some(xml) = body {
+                primary_url = final_url.clone();
+                primary_status = status;
+                visited.insert(canonical_sitemap_key(&candidate));
+                visited.insert(canonical_sitemap_key(&final_url));
+                discovered_count = 1;
+                fetched_count = 1;
+                fetch_attempts = 1;
+                let mut next_wave = Vec::new();
+                process_doc(
+                    &final_url,
+                    0,
+                    &xml,
+                    &mut next_wave,
+                    &mut visited,
+                    &mut discovered_count,
+                    &mut child_sitemaps,
+                    &mut is_index,
+                    &mut truncated,
+                    &mut urls,
+                    &mut seen_urls,
+                );
+                current_wave = next_wave;
+                break;
+            }
+        }
+    } else {
+        primary_url = root_seeds[0].clone();
+        discovered_count = root_seeds.len() as u64;
+        if root_seeds.len() > 1 {
+            is_index = true;
+            for seed in &root_seeds {
+                if child_sitemaps.len() < MAX_CHILD_SITEMAP_LIST {
+                    child_sitemaps.push(seed.clone());
+                }
+            }
+        }
+        for seed in root_seeds {
+            current_wave.push((seed, 0));
+        }
+    }
+
+    // 2. Breadth-first wave traversal with bounded concurrency.
+    let concurrency = limits.concurrency.max(1);
+    while !current_wave.is_empty() {
+        if urls.len() >= limits.max_urls {
+            truncated = true;
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            truncated = true;
+            break;
+        }
+        let remaining_files = limits.max_files.saturating_sub(fetch_attempts);
+        if remaining_files == 0 {
+            truncated = true;
+            break;
+        }
+        if current_wave.len() > remaining_files {
+            current_wave.truncate(remaining_files);
+            truncated = true;
+        }
+        fetch_attempts += current_wave.len();
+
+        let wave = std::mem::take(&mut current_wave);
+        let remaining_time = deadline.saturating_duration_since(now);
+        let wave_fut = stream::iter(wave)
+            .map(|(url, depth)| {
+                let fut = fetcher(url.clone());
+                async move { (url, depth, fut.await) }
+            })
+            .buffered(concurrency)
+            .collect::<Vec<_>>();
+
+        let results = match tokio::time::timeout(remaining_time, wave_fut).await {
+            Ok(res) => res,
+            Err(_) => {
+                truncated = true;
+                break;
+            }
+        };
+
+        let mut next_wave = Vec::new();
+        for (requested_url, depth, (final_url, status, body)) in results {
+            if primary_status.is_none() && requested_url == primary_url {
+                primary_url = final_url.clone();
+                primary_status = status;
+            }
+            visited.insert(canonical_sitemap_key(&final_url));
+            if let Some(xml) = body {
+                fetched_count += 1;
+                process_doc(
+                    &final_url,
+                    depth,
+                    &xml,
+                    &mut next_wave,
+                    &mut visited,
+                    &mut discovered_count,
+                    &mut child_sitemaps,
+                    &mut is_index,
+                    &mut truncated,
+                    &mut urls,
+                    &mut seen_urls,
+                );
+            }
+        }
+        current_wave = next_wave;
+    }
+
+    SitemapCrawlOutcome {
+        primary_url,
+        primary_status,
+        urls,
+        meta: SitemapCrawlMeta {
+            is_index,
+            sitemaps_discovered: discovered_count,
+            sitemaps_fetched: fetched_count,
+            child_sitemaps,
+            truncated,
+        },
+    }
 }
 
 /// Executes an SSRF-safe GEO readiness audit (`robots.txt`, `llms.txt`, `llms-full.txt`,
-/// `sitemap.xml`) and correlates it against Trackdock's live crawler telemetry for `range`.
+/// `sitemap.xml` / routed `<sitemapindex>` trees) and correlates it against Trackdock's
+/// live crawler telemetry for `range`.
 pub async fn run_site_geo_audit(
     meta: &Arc<dyn MetadataStore>,
     events: &Arc<dyn EventStore>,
@@ -155,15 +524,15 @@ pub async fn run_site_geo_audit(
     };
 
     let (
-        (robots_status, robots_body),
-        (llms_status, llms_body),
+        (robots_final_url, robots_status, robots_body),
+        (llms_final_url, llms_status, llms_body),
         llms_full_status,
         summary_res,
         pages_res,
     ) = tokio::join!(
-        fetch_bounded_text(&client, &robots_url, MAX_ROBOTS_BYTES),
-        fetch_bounded_text(&client, &llms_url, MAX_LLMS_BYTES),
-        check_status_only(&client, &llms_full_url),
+        fetch_bounded_text(&client, &robots_url, &host, MAX_ROBOTS_BYTES, true),
+        fetch_bounded_text(&client, &llms_url, &host, MAX_LLMS_BYTES, true),
+        check_status_only(&client, &llms_full_url, &host),
         events.query_crawler_summary(project_id, range),
         events.query_geo_pages(&geo_pages_query),
     );
@@ -171,60 +540,380 @@ pub async fn run_site_geo_audit(
     let summary = summary_res?;
     let pages = pages_res?;
 
-    // Discover same-origin sitemap URL from robots.txt, falling back to `<origin>/sitemap.xml`.
-    let sitemap_url = robots_body
+    let robots_sitemaps = robots_body
         .as_deref()
-        .and_then(|body| {
-            let (sitemaps, _) = parse_robots_txt(body);
-            sitemaps
-                .into_iter()
-                .find(|u| same_origin_sitemap_path(u, &host).is_some())
-        })
-        .unwrap_or_else(|| format!("{origin}/sitemap.xml"));
+        .map(|body| parse_robots_txt(body).0)
+        .unwrap_or_default();
 
-    let (sitemap_status, sitemap_body) =
-        fetch_bounded_text(&client, &sitemap_url, MAX_SITEMAP_BYTES).await;
-
-    let mut sitemap_urls = Vec::new();
-    if let Some(ref xml) = sitemap_body {
-        let (is_index, locs) = parse_sitemap_xml(xml);
-        if is_index {
-            for child_url in locs
-                .into_iter()
-                .filter(|u| same_origin_sitemap_path(u, &host).is_some())
-                .take(MAX_CHILD_SITEMAPS)
-            {
-                let (_, child_xml) =
-                    fetch_bounded_text(&client, &child_url, MAX_SITEMAP_BYTES).await;
-                if let Some(cxml) = child_xml {
-                    let (_, child_locs) = parse_sitemap_xml(&cxml);
-                    sitemap_urls.extend(child_locs);
-                    if sitemap_urls.len() >= 5_000 {
-                        sitemap_urls.truncate(5_000);
-                        break;
-                    }
-                }
+    let sitemap_outcome = crawl_sitemaps_with_fetcher(
+        &origin,
+        &host,
+        &robots_sitemaps,
+        SitemapCrawlLimits::default(),
+        |target_url| {
+            let client = client.clone();
+            let host = host.clone();
+            async move {
+                fetch_bounded_text(&client, &target_url, &host, MAX_SITEMAP_BYTES, true).await
             }
-        } else {
-            sitemap_urls = locs;
-        }
-    }
+        },
+    )
+    .await;
 
     Ok(build_geo_audit_result(
         &origin,
         &host,
         Utc::now().timestamp_millis(),
-        robots_url,
+        robots_final_url,
         robots_status,
         robots_body.as_deref(),
-        llms_url,
+        llms_final_url,
         llms_status,
         llms_body.as_deref(),
         llms_full_status,
-        sitemap_url,
-        sitemap_status,
-        &sitemap_urls,
+        sitemap_outcome.primary_url,
+        sitemap_outcome.primary_status,
+        &sitemap_outcome.urls,
+        Some(&sitemap_outcome.meta),
         &summary,
         &pages.pages,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::collections::HashMap;
+    use std::io::Write;
+
+    #[tokio::test]
+    async fn traverses_multi_level_routed_sitemap_index_beyond_three_children_with_cycles_and_queries()
+    {
+        let mut fixtures: HashMap<String, (u16, String)> = HashMap::new();
+
+        // Root index routes to 5 child sitemaps: 1 nested sub-index, 2 query-routed sitemaps,
+        // 1 relative path sitemap, 1 cross-origin sitemap (must be ignored), and 1 cycle back to root.
+        fixtures.insert(
+            "https://example.test/sitemap.xml".into(),
+            (
+                200,
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://example.test/en/sitemap.xml</loc></sitemap>
+  <sitemap><loc>https://example.test/sitemap-posts.xml?page=1</loc></sitemap>
+  <sitemap><loc>https://example.test/sitemap-posts.xml?page=2</loc></sitemap>
+  <sitemap><loc>/sitemaps/changelog.xml</loc></sitemap>
+  <sitemap><loc>https://other.test/sitemap.xml</loc></sitemap>
+  <sitemap><loc>https://example.test/sitemap.xml</loc></sitemap>
+</sitemapindex>"#
+                    .into(),
+            ),
+        );
+
+        // Nested sub-index routes to 2 leaf sitemaps + cycles back to root.
+        fixtures.insert(
+            "https://example.test/en/sitemap.xml".into(),
+            (
+                200,
+                r#"<sm:sitemapindex xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sm:sitemap><sm:loc>https://example.test/en/docs-sitemap.xml</sm:loc></sm:sitemap>
+  <sm:sitemap><sm:loc>https://example.test/en/guides-sitemap.xml</sm:loc></sm:sitemap>
+  <sm:sitemap><sm:loc>https://example.test/sitemap.xml</sm:loc></sm:sitemap>
+</sm:sitemapindex>"#
+                    .into(),
+            ),
+        );
+
+        fixtures.insert(
+            "https://example.test/en/docs-sitemap.xml".into(),
+            (
+                200,
+                r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.test/en/docs/intro</loc></url>
+  <url><loc>https://example.test/en/docs/install</loc></url>
+</urlset>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/en/guides-sitemap.xml".into(),
+            (
+                200,
+                r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.test/en/guides/geo</loc></url>
+</urlset>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/sitemap-posts.xml?page=1".into(),
+            (
+                200,
+                r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.test/blog/post-1</loc></url>
+</urlset>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/sitemap-posts.xml?page=2".into(),
+            (
+                200,
+                r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.test/blog/post-2</loc></url>
+</urlset>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/sitemaps/changelog.xml".into(),
+            (
+                200,
+                r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.test/changelog</loc></url>
+</urlset>"#
+                    .into(),
+            ),
+        );
+
+        let fixtures = Arc::new(fixtures);
+        let outcome = crawl_sitemaps_with_fetcher(
+            "https://example.test",
+            "example.test",
+            &["https://example.test/sitemap.xml".into()],
+            SitemapCrawlLimits::default(),
+            |url| {
+                let fixtures = fixtures.clone();
+                async move {
+                    match fixtures.get(&url) {
+                        Some((status, body)) => (url, Some(*status), Some(body.clone())),
+                        None => (url, Some(404), None),
+                    }
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(outcome.primary_status, Some(200));
+        assert!(outcome.meta.is_index);
+        assert!(!outcome.meta.truncated);
+        assert_eq!(outcome.meta.sitemaps_discovered, 7);
+        assert_eq!(outcome.meta.sitemaps_fetched, 7);
+        assert_eq!(outcome.urls.len(), 6);
+        assert!(outcome.urls.contains(&"https://example.test/en/docs/intro".to_string()));
+        assert!(outcome.urls.contains(&"https://example.test/en/docs/install".to_string()));
+        assert!(outcome.urls.contains(&"https://example.test/en/guides/geo".to_string()));
+        assert!(outcome.urls.contains(&"https://example.test/blog/post-1".to_string()));
+        assert!(outcome.urls.contains(&"https://example.test/blog/post-2".to_string()));
+        assert!(outcome.urls.contains(&"https://example.test/changelog".to_string()));
+        // Child sitemap XML URLs must never leak into content page URLs.
+        assert!(!outcome.urls.iter().any(|u| u.ends_with(".xml")));
+    }
+
+    #[tokio::test]
+    async fn crawls_all_robots_sitemaps_and_falls_back_to_sitemap_index_xml() {
+        let mut fixtures: HashMap<String, (u16, String)> = HashMap::new();
+        fixtures.insert(
+            "https://example.test/sitemap-pages.xml".into(),
+            (
+                200,
+                r#"<urlset><url><loc>https://example.test/</loc></url></urlset>"#.into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/sitemap-blog.xml".into(),
+            (
+                200,
+                r#"<urlset><url><loc>https://example.test/blog/launch</loc></url></urlset>"#.into(),
+            ),
+        );
+        let fixtures = Arc::new(fixtures);
+        let multi = crawl_sitemaps_with_fetcher(
+            "https://example.test",
+            "example.test",
+            &[
+                "https://example.test/sitemap-pages.xml".into(),
+                "https://example.test/sitemap-blog.xml".into(),
+            ],
+            SitemapCrawlLimits::default(),
+            |url| {
+                let fixtures = fixtures.clone();
+                async move {
+                    match fixtures.get(&url) {
+                        Some((s, b)) => (url, Some(*s), Some(b.clone())),
+                        None => (url, Some(404), None),
+                    }
+                }
+            },
+        )
+        .await;
+        assert!(multi.meta.is_index);
+        assert_eq!(multi.meta.sitemaps_fetched, 2);
+        assert_eq!(multi.urls.len(), 2);
+
+        // Fallback when robots.txt has no Sitemap and `/sitemap.xml` is 404,
+        // while `/sitemap-index.xml` routes to a child urlset.
+        let mut fb_fixtures: HashMap<String, (u16, String)> = HashMap::new();
+        fb_fixtures.insert(
+            "https://example.test/sitemap-index.xml".into(),
+            (
+                200,
+                r#"<sitemapindex><sitemap><loc>https://example.test/sitemap-0.xml</loc></sitemap></sitemapindex>"#
+                    .into(),
+            ),
+        );
+        fb_fixtures.insert(
+            "https://example.test/sitemap-0.xml".into(),
+            (
+                200,
+                r#"<urlset><url><loc>https://example.test/docs</loc></url></urlset>"#.into(),
+            ),
+        );
+        let fb_fixtures = Arc::new(fb_fixtures);
+        let fb = crawl_sitemaps_with_fetcher(
+            "https://example.test",
+            "example.test",
+            &[],
+            SitemapCrawlLimits::default(),
+            |url| {
+                let fb_fixtures = fb_fixtures.clone();
+                async move {
+                    match fb_fixtures.get(&url) {
+                        Some((s, b)) => (url, Some(*s), Some(b.clone())),
+                        None => (url, Some(404), None),
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(fb.primary_url, "https://example.test/sitemap-index.xml");
+        assert_eq!(fb.primary_status, Some(200));
+        assert!(fb.meta.is_index);
+        assert_eq!(fb.meta.sitemaps_fetched, 2);
+        assert_eq!(fb.urls, vec!["https://example.test/docs"]);
+    }
+
+    #[tokio::test]
+    async fn enforces_depth_and_file_caps_without_leaking_index_urls_into_pages() {
+        let mut fixtures: HashMap<String, (u16, String)> = HashMap::new();
+        fixtures.insert(
+            "https://example.test/sitemap.xml".into(),
+            (
+                200,
+                r#"<sitemapindex>
+  <sitemap><loc>https://example.test/sub-index.xml</loc></sitemap>
+  <sitemap><loc>https://example.test/leaf-1.xml</loc></sitemap>
+  <sitemap><loc>https://example.test/leaf-2.xml</loc></sitemap>
+</sitemapindex>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/sub-index.xml".into(),
+            (
+                200,
+                r#"<sitemapindex>
+  <sitemap><loc>https://example.test/too-deep.xml</loc></sitemap>
+</sitemapindex>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/leaf-1.xml".into(),
+            (
+                200,
+                r#"<urlset><url><loc>https://example.test/p1</loc></url></urlset>"#.into(),
+            ),
+        );
+        fixtures.insert(
+            "https://example.test/leaf-2.xml".into(),
+            (
+                200,
+                r#"<urlset><url><loc>https://example.test/p2</loc></url></urlset>"#.into(),
+            ),
+        );
+        let fixtures = Arc::new(fixtures);
+        let outcome = crawl_sitemaps_with_fetcher(
+            "https://example.test",
+            "example.test",
+            &["https://example.test/sitemap.xml".into()],
+            SitemapCrawlLimits {
+                max_files: 3,
+                max_depth: 1,
+                max_urls: 100,
+                concurrency: 2,
+                budget: Duration::from_secs(5),
+            },
+            |url| {
+                let fixtures = fixtures.clone();
+                async move {
+                    match fixtures.get(&url) {
+                        Some((s, b)) => (url, Some(*s), Some(b.clone())),
+                        None => (url, Some(404), None),
+                    }
+                }
+            },
+        )
+        .await;
+
+        assert!(outcome.meta.truncated);
+        assert_eq!(outcome.meta.sitemaps_fetched, 3);
+        // `too-deep.xml` and `leaf-2.xml` must NOT leak into page URLs.
+        assert_eq!(outcome.urls, vec!["https://example.test/p1"]);
+    }
+
+    #[test]
+    fn decodes_gzipped_sitemap_and_enforces_decompressed_size_cap() {
+        let xml = r#"<urlset><url><loc>https://example.test/gz-page</loc></url></urlset>"#;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(xml.as_bytes()).unwrap();
+        let gz_bytes = encoder.finish().unwrap();
+
+        let decoded = decode_response_bytes(&gz_bytes, true, 1024).expect("gzip decode");
+        let (is_index, urls) = parse_sitemap_xml(&decoded);
+        assert!(!is_index);
+        assert_eq!(urls, vec!["https://example.test/gz-page"]);
+
+        // Capped decompression must not exceed max_decompressed bytes.
+        let capped = decode_response_bytes(&gz_bytes, true, 16).expect("capped decode");
+        assert!(capped.len() <= 16);
+    }
+
+    #[test]
+    fn resolves_same_origin_and_rejects_cross_origin_or_credential_urls() {
+        assert_eq!(
+            resolve_same_origin_url(
+                "https://example.test/sitemaps/index.xml",
+                "posts.xml?page=2#frag",
+                "example.test"
+            ),
+            Some("https://example.test/sitemaps/posts.xml?page=2".into())
+        );
+        assert_eq!(
+            resolve_same_origin_url(
+                "https://example.test/sitemap.xml",
+                "https://www.example.test/sitemap-0.xml",
+                "example.test"
+            ),
+            Some("https://www.example.test/sitemap-0.xml".into())
+        );
+        assert_eq!(
+            resolve_same_origin_url(
+                "https://example.test/sitemap.xml",
+                "https://evil.test/sitemap.xml",
+                "example.test"
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_same_origin_url(
+                "https://example.test/sitemap.xml",
+                "https://user:pass@example.test/sitemap.xml",
+                "example.test"
+            ),
+            None
+        );
+    }
 }

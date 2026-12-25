@@ -604,6 +604,8 @@ export const jaApp: AppDictionary = {
   'geo.audit.missing': '未設置',
   'geo.audit.llmsHint': 'AIアシスタント向けに /llms.txt の設置を推奨します',
   'geo.audit.sitemapCoverage': 'Sitemap AI網羅率',
+  'geo.audit.sitemapIndexMeta': 'インデックス · {fetched}/{discovered} ファイル',
+  'geo.audit.sitemapTruncatedShort': '上限到達',
   'geo.audit.robotsPolicies': 'robots.txtポリシー vs 実測クロール',
   'geo.audit.verdict.allowed': '許可',
   'geo.audit.verdict.disallowed': '拒否',

@@ -669,6 +669,8 @@ export const enApp = {
   'geo.audit.missing': 'Missing',
   'geo.audit.llmsHint': 'Add /llms.txt with key docs links for AI assistants',
   'geo.audit.sitemapCoverage': 'Sitemap AI Coverage',
+  'geo.audit.sitemapIndexMeta': 'Index · {fetched}/{discovered} sitemaps',
+  'geo.audit.sitemapTruncatedShort': 'capped',
   'geo.audit.robotsPolicies': 'robots.txt Policies vs Live Crawler Hits',
   'geo.audit.verdict.allowed': 'Allowed',
   'geo.audit.verdict.disallowed': 'Blocked',

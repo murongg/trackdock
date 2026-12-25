@@ -73,6 +73,31 @@ pub struct SitemapAuditResult {
     pub search_indexed_urls: u64,
     pub coverage_pct: f64,
     pub uncrawled_sample: Vec<String>,
+    /// True when the root sitemap is a `<sitemapindex>` or multiple sitemaps were routed via `robots.txt`.
+    #[serde(default)]
+    pub is_index: bool,
+    /// Total distinct same-origin sitemap files discovered (root + nested child sitemaps).
+    #[serde(default)]
+    pub sitemaps_discovered: u64,
+    /// Number of sitemap files successfully fetched and parsed.
+    #[serde(default)]
+    pub sitemaps_fetched: u64,
+    /// Sample (up to 50) of child / routed sitemap URLs discovered during traversal.
+    #[serde(default)]
+    pub child_sitemaps: Vec<String>,
+    /// True when sitemap traversal hit a safety bound (max files, depth, URLs, or time budget).
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// Optional metadata collected while recursively traversing routed/index sitemaps.
+#[derive(Debug, Clone, Default)]
+pub struct SitemapCrawlMeta {
+    pub is_index: bool,
+    pub sitemaps_discovered: u64,
+    pub sitemaps_fetched: u64,
+    pub child_sitemaps: Vec<String>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,42 +276,196 @@ pub fn analyze_llms_txt(body: &str) -> (bool, u64) {
     (has_h1, links)
 }
 
-/// Parses XML `<loc>...</loc>` URLs from either a `<urlset>` or `<sitemapindex>` document.
+const MAX_PARSED_SITEMAP_URLS: usize = 50_000;
+
+fn strip_xml_comments(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("<!--") {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
+fn unescape_xml_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn is_tag_boundary(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == b'>' || b == b'/'
+}
+
+/// Inspects the XML document for `<urlset>` or `<sitemapindex>` (with optional XML namespace
+/// prefix such as `<sm:sitemapindex>`) and returns `(is_index, optional_ns_prefix)`.
+fn detect_sitemap_root(xml: &str) -> Option<(bool, Option<String>)> {
+    let bytes = xml.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = xml[i..].find('<') else {
+            break;
+        };
+        let lt = i + rel;
+        let next = lt + 1;
+        if next >= bytes.len() {
+            break;
+        }
+        let first = bytes[next];
+        if first == b'?' || first == b'!' || first == b'/' {
+            i = next;
+            continue;
+        }
+        let mut end = next;
+        while end < bytes.len() && !is_tag_boundary(bytes[end]) {
+            end += 1;
+        }
+        let tag_name = &xml[next..end];
+        let (prefix, local) = match tag_name.split_once(':') {
+            Some((p, l)) if !p.is_empty() => (Some(p), l),
+            _ => (None, tag_name),
+        };
+        if local.eq_ignore_ascii_case("sitemapindex") {
+            return Some((true, prefix.map(|p| p.to_string())));
+        }
+        if local.eq_ignore_ascii_case("urlset") {
+            return Some((false, prefix.map(|p| p.to_string())));
+        }
+        i = end;
+    }
+    None
+}
+
+/// Parses XML `<loc>...</loc>` URLs from either a `<urlset>` or `<sitemapindex>` document
+/// (supporting XML namespace prefixes, XML comments, CDATA, and plain-text sitemaps).
 /// Returns `(is_sitemap_index, urls)`.
 pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
-    let lower = body.to_ascii_lowercase();
-    let is_index = lower.contains("<sitemapindex");
+    let trimmed = body.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return (false, Vec::new());
+    }
+
+    let cleaned_xml = strip_xml_comments(trimmed);
+    let xml = cleaned_xml.as_ref();
+    let root = detect_sitemap_root(xml);
+    let (is_index, target_tag) = match root {
+        Some((idx, Some(prefix))) => (idx, format!("{prefix}:loc")),
+        Some((idx, None)) => (idx, "loc".to_string()),
+        None => (false, "loc".to_string()),
+    };
+
     let mut urls = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut rest = body;
-    let mut rest_lower = lower.as_str();
+    let bytes = xml.as_bytes();
+    let target_len = target_tag.len();
+    let mut pos = 0;
 
-    while let Some(open_idx) = rest_lower.find("<loc") {
-        let after_tag = &rest[open_idx..];
-        let Some(gt_offset) = after_tag.find('>') else {
+    // Only match the sitemap namespace's own `<loc>` tag (exact tag name boundary) so
+    // extension tags like `<image:loc>` or unrelated `<location>` tags never pollute URLs.
+    while pos < bytes.len() {
+        let Some(rel_lt) = xml[pos..].find('<') else {
             break;
         };
-        let value_start = open_idx + gt_offset + 1;
-        let tail_lower = &rest_lower[value_start..];
-        let Some(close_offset) = tail_lower.find("</loc>") else {
+        let lt = pos + rel_lt;
+        let name_start = lt + 1;
+        let name_end = name_start + target_len;
+        if name_end > bytes.len() {
+            break;
+        }
+        if !xml[name_start..name_end].eq_ignore_ascii_case(&target_tag)
+            || (name_end < bytes.len() && !is_tag_boundary(bytes[name_end]))
+        {
+            pos = name_start;
+            continue;
+        }
+
+        let Some(gt_rel) = xml[name_end..].find('>') else {
             break;
         };
-        let raw = rest[value_start..value_start + close_offset].trim();
-        let cleaned = raw
+        let open_gt = name_end + gt_rel;
+        // Skip self-closing `<loc/>`.
+        if xml[name_end..open_gt].trim_end().ends_with('/') {
+            pos = open_gt + 1;
+            continue;
+        }
+        let value_start = open_gt + 1;
+
+        // Scan forward for matching `</{target_tag}>`.
+        let mut scan = value_start;
+        let mut close_match: Option<(usize, usize)> = None;
+        while scan < bytes.len() {
+            let Some(rel_close) = xml[scan..].find("</") else {
+                break;
+            };
+            let close_lt = scan + rel_close;
+            let cname_start = close_lt + 2;
+            let cname_end = cname_start + target_len;
+            if cname_end > bytes.len() {
+                break;
+            }
+            if xml[cname_start..cname_end].eq_ignore_ascii_case(&target_tag) {
+                let mut after = cname_end;
+                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                    after += 1;
+                }
+                if after < bytes.len() && bytes[after] == b'>' {
+                    close_match = Some((close_lt, after + 1));
+                    break;
+                }
+            }
+            scan = cname_start;
+        }
+
+        let Some((close_lt, next_pos)) = close_match else {
+            break;
+        };
+        let raw = xml[value_start..close_lt].trim();
+        let unwrapped = raw
             .strip_prefix("<![CDATA[")
             .and_then(|s| s.strip_suffix("]]>"))
             .unwrap_or(raw)
-            .trim()
-            .replace("&amp;", "&");
+            .trim();
+        let cleaned = unescape_xml_entities(unwrapped);
         if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
             urls.push(cleaned);
-            if urls.len() >= 5_000 {
+            if urls.len() >= MAX_PARSED_SITEMAP_URLS {
                 break;
             }
         }
-        let advance = value_start + close_offset + "</loc>".len();
-        rest = &rest[advance..];
-        rest_lower = &rest_lower[advance..];
+        pos = next_pos;
+    }
+
+    // Fallback for plain-text sitemaps (one `http(s)://` URL per line, valid per sitemaps.org).
+    if !is_index && urls.is_empty() && !trimmed.starts_with('<') {
+        for line in trimmed.lines() {
+            let candidate = line.trim();
+            if (candidate.starts_with("https://") || candidate.starts_with("http://"))
+                && !candidate.contains(char::is_whitespace)
+                && seen.insert(candidate.to_string())
+            {
+                urls.push(candidate.to_string());
+                if urls.len() >= MAX_PARSED_SITEMAP_URLS {
+                    break;
+                }
+            }
+        }
     }
 
     (is_index, urls)
@@ -346,6 +525,7 @@ pub fn build_geo_audit_result(
     sitemap_url: String,
     sitemap_status: Option<u16>,
     sitemap_urls: &[String],
+    sitemap_meta: Option<&SitemapCrawlMeta>,
     crawler_summary: &CrawlerSummaryResult,
     geo_pages: &[GeoPageRow],
 ) -> GeoAuditResult {
@@ -456,7 +636,18 @@ pub fn build_geo_audit_result(
     };
 
     // 3. Sitemap AI index coverage evaluation
-    let sitemap_found = sitemap_status.is_some_and(|s| (200..300).contains(&s));
+    let meta = sitemap_meta.cloned().unwrap_or_else(|| {
+        let found = sitemap_status.is_some_and(|s| (200..300).contains(&s));
+        SitemapCrawlMeta {
+            is_index: false,
+            sitemaps_discovered: u64::from(found),
+            sitemaps_fetched: u64::from(found),
+            child_sitemaps: Vec::new(),
+            truncated: false,
+        }
+    });
+    let sitemap_found =
+        sitemap_status.is_some_and(|s| (200..300).contains(&s)) || meta.sitemaps_fetched > 0;
     let mut unique_paths = BTreeSet::new();
     for raw in sitemap_urls {
         if let Some(p) = same_origin_sitemap_path(raw, origin_host) {
@@ -496,6 +687,11 @@ pub fn build_geo_audit_result(
         search_indexed_urls,
         coverage_pct,
         uncrawled_sample,
+        is_index: meta.is_index,
+        sitemaps_discovered: meta.sitemaps_discovered,
+        sitemaps_fetched: meta.sitemaps_fetched,
+        child_sitemaps: meta.child_sitemaps,
+        truncated: meta.truncated,
     };
 
     // 4. Score (0..=100) + Actionable findings
@@ -579,6 +775,16 @@ pub fn build_geo_audit_result(
                 detail: format!(
                     "Only {}/{} sitemap URLs ({:.1}%) have been crawled by AI bots",
                     sitemap.crawled_urls, sitemap.total_urls, sitemap.coverage_pct
+                ),
+            });
+        }
+        if sitemap.truncated {
+            findings.push(GeoAuditFinding {
+                code: "sitemap_truncated".into(),
+                severity: AuditSeverity::Warn,
+                detail: format!(
+                    "Sitemap index reached audit limit ({}/{} sitemaps fetched, {} URLs collected)",
+                    sitemap.sitemaps_fetched, sitemap.sitemaps_discovered, sitemap.total_urls
                 ),
             });
         }
@@ -697,6 +903,7 @@ Sitemap: https://example.test/sitemap.xml
             "https://example.test/sitemap.xml".into(),
             Some(200),
             &urls,
+            None,
             &summary,
             &pages,
         );
@@ -712,5 +919,64 @@ Sitemap: https://example.test/sitemap.xml
         assert!((report.sitemap.coverage_pct - 33.3).abs() < 0.2);
         assert_eq!(report.sitemap.uncrawled_sample, vec!["/", "/pricing"]);
         assert!(report.findings.iter().any(|f| f.code == "robots_waf_conflict"));
+    }
+
+    #[test]
+    fn parses_namespaced_sitemap_index_and_ignores_image_loc_and_location_tags() {
+        let index_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!-- <urlset> commented out should not confuse parser -->
+<sm:sitemapindex xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sm:sitemap>
+    <sm:loc>https://example.test/sitemaps/pages.xml</sm:loc>
+    <sm:lastmod>2026-01-01</sm:lastmod>
+  </sm:sitemap>
+  <sm:sitemap>
+    <sm:loc><![CDATA[https://example.test/sitemaps/posts.xml?page=1&lang=en]]></sm:loc>
+  </sm:sitemap>
+</sm:sitemapindex>"#;
+
+        let (is_index, child_sitemaps) = parse_sitemap_xml(index_xml);
+        assert!(is_index, "namespaced <sm:sitemapindex> must be detected as index");
+        assert_eq!(
+            child_sitemaps,
+            vec![
+                "https://example.test/sitemaps/pages.xml",
+                "https://example.test/sitemaps/posts.xml?page=1&lang=en",
+            ]
+        );
+
+        let urlset_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <!-- <loc>https://example.test/commented-out</loc> -->
+  <url>
+    <location>ignored-non-loc-tag</location>
+    <loc>https://example.test/guide?a=1&amp;b=2</loc>
+    <image:image>
+      <image:loc>https://example.test/assets/hero.png</image:loc>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://example.test/pricing</loc>
+  </url>
+</urlset>"#;
+
+        let (is_index2, page_urls) = parse_sitemap_xml(urlset_xml);
+        assert!(!is_index2);
+        assert_eq!(
+            page_urls,
+            vec![
+                "https://example.test/guide?a=1&b=2",
+                "https://example.test/pricing",
+            ]
+        );
+
+        let plain_txt = "https://example.test/a\nhttps://example.test/b\n";
+        let (is_index3, txt_urls) = parse_sitemap_xml(plain_txt);
+        assert!(!is_index3);
+        assert_eq!(
+            txt_urls,
+            vec!["https://example.test/a", "https://example.test/b"]
+        );
     }
 }

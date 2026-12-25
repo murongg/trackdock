@@ -604,6 +604,8 @@ export const esApp: AppDictionary = {
   'geo.audit.missing': 'Ausente',
   'geo.audit.llmsHint': 'Añade /llms.txt con enlaces clave para asistentes IA',
   'geo.audit.sitemapCoverage': 'Cobertura IA del Sitemap',
+  'geo.audit.sitemapIndexMeta': 'Índice · {fetched}/{discovered} sitemaps',
+  'geo.audit.sitemapTruncatedShort': 'limitado',
   'geo.audit.robotsPolicies': 'Políticas robots.txt vs rastreos reales',
   'geo.audit.verdict.allowed': 'Permitido',
   'geo.audit.verdict.disallowed': 'Bloqueado',

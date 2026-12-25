@@ -1489,6 +1489,9 @@ async fn query_geo_pages(
     Json(mut q): Json<trackdock_core::GeoPagesQuery>,
 ) -> Result<Json<trackdock_core::GeoPagesResult>, ApiError> {
     q.project_id = resolve_read_project(&state, &headers).await?;
+    // Keep public HTTP endpoint bounded to 200 rows while allowing internal GEO audits
+    // to fetch up to 50,000 crawled paths for accurate large-sitemap coverage.
+    q.limit = q.limit.clamp(1, 200);
     let range = q.range.clone();
     let res = cache::cached_query(
         &state.cache,

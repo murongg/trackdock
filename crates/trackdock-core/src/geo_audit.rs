@@ -314,9 +314,17 @@ fn is_tag_boundary(b: u8) -> bool {
     b.is_ascii_whitespace() || b == b'>' || b == b'/'
 }
 
-/// Inspects the XML document for `<urlset>` or `<sitemapindex>` (with optional XML namespace
-/// prefix such as `<sm:sitemapindex>`) and returns `(is_index, optional_ns_prefix)`.
-fn detect_sitemap_root(xml: &str) -> Option<(bool, Option<String>)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SitemapDocKind {
+    SitemapIndex(Option<String>),
+    UrlSet(Option<String>),
+    Rss,
+    Atom,
+}
+
+/// Inspects the XML document for `<urlset>`, `<sitemapindex>` (with optional XML namespace
+/// prefix such as `<sm:sitemapindex>`), RSS (`<rss>`/`<rdf:RDF>`), or Atom (`<feed>`).
+fn detect_sitemap_root(xml: &str) -> Option<SitemapDocKind> {
     let bytes = xml.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -343,43 +351,43 @@ fn detect_sitemap_root(xml: &str) -> Option<(bool, Option<String>)> {
             _ => (None, tag_name),
         };
         if local.eq_ignore_ascii_case("sitemapindex") {
-            return Some((true, prefix.map(|p| p.to_string())));
+            return Some(SitemapDocKind::SitemapIndex(prefix.map(str::to_string)));
         }
         if local.eq_ignore_ascii_case("urlset") {
-            return Some((false, prefix.map(|p| p.to_string())));
+            return Some(SitemapDocKind::UrlSet(prefix.map(str::to_string)));
+        }
+        if local.eq_ignore_ascii_case("rss") || local.eq_ignore_ascii_case("rdf") {
+            return Some(SitemapDocKind::Rss);
+        }
+        if local.eq_ignore_ascii_case("feed") {
+            return Some(SitemapDocKind::Atom);
         }
         i = end;
     }
     None
 }
 
-/// Parses XML `<loc>...</loc>` URLs from either a `<urlset>` or `<sitemapindex>` document
-/// (supporting XML namespace prefixes, XML comments, CDATA, and plain-text sitemaps).
-/// Returns `(is_sitemap_index, urls)`.
-pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
-    let trimmed = body.trim_start_matches('\u{feff}').trim();
-    if trimmed.is_empty() {
-        return (false, Vec::new());
+fn push_unique_url(url: String, seen: &mut BTreeSet<String>, urls: &mut Vec<String>) -> bool {
+    if !url.is_empty() && seen.insert(url.clone()) {
+        urls.push(url);
+        return urls.len() >= MAX_PARSED_SITEMAP_URLS;
     }
+    false
+}
 
-    let cleaned_xml = strip_xml_comments(trimmed);
-    let xml = cleaned_xml.as_ref();
-    let root = detect_sitemap_root(xml);
-    let (is_index, target_tag) = match root {
-        Some((idx, Some(prefix))) => (idx, format!("{prefix}:loc")),
-        Some((idx, None)) => (idx, "loc".to_string()),
-        None => (false, "loc".to_string()),
-    };
-
-    let mut urls = Vec::new();
-    let mut seen = BTreeSet::new();
+/// Extracts inner text from `<{target_tag}>...</{target_tag}>` elements using strict
+/// tag-name boundaries (so `<loc>` never matches `<location>` or `<image:loc>`).
+fn extract_tag_inner_texts(
+    xml: &str,
+    target_tag: &str,
+    seen: &mut BTreeSet<String>,
+    urls: &mut Vec<String>,
+) {
     let bytes = xml.as_bytes();
     let target_len = target_tag.len();
     let mut pos = 0;
 
-    // Only match the sitemap namespace's own `<loc>` tag (exact tag name boundary) so
-    // extension tags like `<image:loc>` or unrelated `<location>` tags never pollute URLs.
-    while pos < bytes.len() {
+    while pos < bytes.len() && urls.len() < MAX_PARSED_SITEMAP_URLS {
         let Some(rel_lt) = xml[pos..].find('<') else {
             break;
         };
@@ -389,7 +397,7 @@ pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
         if name_end > bytes.len() {
             break;
         }
-        if !xml[name_start..name_end].eq_ignore_ascii_case(&target_tag)
+        if !xml[name_start..name_end].eq_ignore_ascii_case(target_tag)
             || (name_end < bytes.len() && !is_tag_boundary(bytes[name_end]))
         {
             pos = name_start;
@@ -400,14 +408,12 @@ pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
             break;
         };
         let open_gt = name_end + gt_rel;
-        // Skip self-closing `<loc/>`.
         if xml[name_end..open_gt].trim_end().ends_with('/') {
             pos = open_gt + 1;
             continue;
         }
         let value_start = open_gt + 1;
 
-        // Scan forward for matching `</{target_tag}>`.
         let mut scan = value_start;
         let mut close_match: Option<(usize, usize)> = None;
         while scan < bytes.len() {
@@ -420,7 +426,7 @@ pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
             if cname_end > bytes.len() {
                 break;
             }
-            if xml[cname_start..cname_end].eq_ignore_ascii_case(&target_tag) {
+            if xml[cname_start..cname_end].eq_ignore_ascii_case(target_tag) {
                 let mut after = cname_end;
                 while after < bytes.len() && bytes[after].is_ascii_whitespace() {
                     after += 1;
@@ -443,14 +449,246 @@ pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
             .unwrap_or(raw)
             .trim();
         let cleaned = unescape_xml_entities(unwrapped);
-        if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
-            urls.push(cleaned);
-            if urls.len() >= MAX_PARSED_SITEMAP_URLS {
-                break;
-            }
+        if push_unique_url(cleaned, seen, urls) {
+            break;
         }
         pos = next_pos;
     }
+}
+
+/// Extracts an XML attribute value (single- or double-quoted) by ASCII case-insensitive name.
+fn extract_xml_attr(attrs: &str, attr_name: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let name_len = attr_name.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let key = &attrs[key_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1; // skip '='
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let quote = bytes[i];
+        if quote != b'"' && quote != b'\'' {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1; // skip opening quote
+        let val_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        let val = &attrs[val_start..i];
+        if i < bytes.len() {
+            i += 1; // skip closing quote
+        }
+        if key.len() == name_len && key.eq_ignore_ascii_case(attr_name) {
+            return Some(unescape_xml_entities(val.trim()));
+        }
+    }
+    None
+}
+
+/// Iterates over inner bodies of `<{container}>...</{container}>` blocks (e.g. RSS `<item>`
+/// or Atom `<entry>`).
+fn for_each_xml_block<'a>(xml: &'a str, container: &str, mut f: impl FnMut(&'a str)) {
+    let bytes = xml.as_bytes();
+    let tag_len = container.len();
+    let mut pos = 0;
+
+    while pos < bytes.len() {
+        let Some(rel_lt) = xml[pos..].find('<') else {
+            break;
+        };
+        let lt = pos + rel_lt;
+        let name_start = lt + 1;
+        let name_end = name_start + tag_len;
+        if name_end > bytes.len() {
+            break;
+        }
+        if !xml[name_start..name_end].eq_ignore_ascii_case(container)
+            || (name_end < bytes.len() && !is_tag_boundary(bytes[name_end]))
+        {
+            pos = name_start;
+            continue;
+        }
+        let Some(gt_rel) = xml[name_end..].find('>') else {
+            break;
+        };
+        let open_gt = name_end + gt_rel;
+        if xml[name_end..open_gt].trim_end().ends_with('/') {
+            pos = open_gt + 1;
+            continue;
+        }
+        let body_start = open_gt + 1;
+
+        let mut scan = body_start;
+        let mut close_match: Option<(usize, usize)> = None;
+        while scan < bytes.len() {
+            let Some(rel_close) = xml[scan..].find("</") else {
+                break;
+            };
+            let close_lt = scan + rel_close;
+            let cname_start = close_lt + 2;
+            let cname_end = cname_start + tag_len;
+            if cname_end > bytes.len() {
+                break;
+            }
+            if xml[cname_start..cname_end].eq_ignore_ascii_case(container) {
+                let mut after = cname_end;
+                while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                    after += 1;
+                }
+                if after < bytes.len() && bytes[after] == b'>' {
+                    close_match = Some((close_lt, after + 1));
+                    break;
+                }
+            }
+            scan = cname_start;
+        }
+
+        let Some((close_lt, next_pos)) = close_match else {
+            break;
+        };
+        f(&xml[body_start..close_lt]);
+        pos = next_pos;
+    }
+}
+
+/// Scans `<link ...>` or `<prefix:link ...>` tags and invokes `filter(rel, hreflang, href)`.
+fn extract_xml_link_hrefs(
+    xml: &str,
+    require_hreflang: bool,
+    seen: &mut BTreeSet<String>,
+    urls: &mut Vec<String>,
+) {
+    let bytes = xml.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() && urls.len() < MAX_PARSED_SITEMAP_URLS {
+        let Some(rel_lt) = xml[pos..].find('<') else {
+            break;
+        };
+        let lt = pos + rel_lt;
+        let next = lt + 1;
+        if next >= bytes.len() {
+            break;
+        }
+        if matches!(bytes[next], b'?' | b'!' | b'/') {
+            pos = next;
+            continue;
+        }
+        let mut end = next;
+        while end < bytes.len() && !is_tag_boundary(bytes[end]) {
+            end += 1;
+        }
+        let tag_name = &xml[next..end];
+        let local = tag_name
+            .rsplit_once(':')
+            .map(|(_, l)| l)
+            .unwrap_or(tag_name);
+        if !local.eq_ignore_ascii_case("link") {
+            pos = end;
+            continue;
+        }
+        let Some(gt_rel) = xml[end..].find('>') else {
+            break;
+        };
+        let open_gt = end + gt_rel;
+        let attrs = xml[end..open_gt].trim_end_matches('/').trim();
+        let rel = extract_xml_attr(attrs, "rel");
+        let href = extract_xml_attr(attrs, "href");
+        if let Some(href_val) = href {
+            let keep = if require_hreflang {
+                // Only extract `<xhtml:link rel="alternate" hreflang="..." href="..."/>`
+                // so canonical/stylesheet links are never miscounted as localized pages.
+                rel.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("alternate"))
+                    && extract_xml_attr(attrs, "hreflang")
+                        .as_deref()
+                        .is_some_and(|hl| !hl.is_empty())
+            } else {
+                // RFC 4287 (Atom 1.0): missing `rel` defaults to `"alternate"`.
+                rel.as_deref()
+                    .map(|r| r.eq_ignore_ascii_case("alternate"))
+                    .unwrap_or(true)
+            };
+            if keep && push_unique_url(href_val, seen, urls) {
+                break;
+            }
+        }
+        pos = open_gt + 1;
+    }
+}
+
+/// Parses URLs from `<urlset>` (including multilingual `<xhtml:link rel="alternate" hreflang>`),
+/// `<sitemapindex>`, RSS 2.0 (`<rss>`), Atom 1.0 (`<feed>`), or plain-text sitemaps.
+/// Returns `(is_sitemap_index, urls)`.
+pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
+    let trimmed = body.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return (false, Vec::new());
+    }
+
+    let cleaned_xml = strip_xml_comments(trimmed);
+    let xml = cleaned_xml.as_ref();
+    let root = detect_sitemap_root(xml);
+
+    let mut urls = Vec::new();
+    let mut seen = BTreeSet::new();
+    let is_index = match root {
+        Some(SitemapDocKind::SitemapIndex(prefix)) => {
+            let tag = match prefix {
+                Some(p) => format!("{p}:loc"),
+                None => "loc".to_string(),
+            };
+            extract_tag_inner_texts(xml, &tag, &mut seen, &mut urls);
+            true
+        }
+        Some(SitemapDocKind::UrlSet(prefix)) => {
+            let tag = match prefix {
+                Some(p) => format!("{p}:loc"),
+                None => "loc".to_string(),
+            };
+            extract_tag_inner_texts(xml, &tag, &mut seen, &mut urls);
+            extract_xml_link_hrefs(xml, true, &mut seen, &mut urls);
+            false
+        }
+        Some(SitemapDocKind::Rss) => {
+            for_each_xml_block(xml, "item", |item_xml| {
+                extract_tag_inner_texts(item_xml, "link", &mut seen, &mut urls);
+            });
+            false
+        }
+        Some(SitemapDocKind::Atom) => {
+            for_each_xml_block(xml, "entry", |entry_xml| {
+                extract_xml_link_hrefs(entry_xml, false, &mut seen, &mut urls);
+            });
+            false
+        }
+        None => {
+            extract_tag_inner_texts(xml, "loc", &mut seen, &mut urls);
+            false
+        }
+    };
 
     // Fallback for plain-text sitemaps (one `http(s)://` URL per line, valid per sitemaps.org).
     if !is_index && urls.is_empty() && !trimmed.starts_with('<') {
@@ -458,12 +696,9 @@ pub fn parse_sitemap_xml(body: &str) -> (bool, Vec<String>) {
             let candidate = line.trim();
             if (candidate.starts_with("https://") || candidate.starts_with("http://"))
                 && !candidate.contains(char::is_whitespace)
-                && seen.insert(candidate.to_string())
+                && push_unique_url(candidate.to_string(), &mut seen, &mut urls)
             {
-                urls.push(candidate.to_string());
-                if urls.len() >= MAX_PARSED_SITEMAP_URLS {
-                    break;
-                }
+                break;
             }
         }
     }
@@ -977,6 +1212,80 @@ Sitemap: https://example.test/sitemap.xml
         assert_eq!(
             txt_urls,
             vec!["https://example.test/a", "https://example.test/b"]
+        );
+    }
+
+    #[test]
+    fn parses_rss_atom_feeds_and_urlset_hreflang_alternates() {
+        let rss_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Synthetic Blog</title>
+    <link>https://example.test/</link>
+    <item>
+      <title>Post One</title>
+      <link>https://example.test/blog/post-1</link>
+    </item>
+    <item>
+      <title>Post Two</title>
+      <link><![CDATA[https://example.test/blog/post-2?ref=rss&v=1]]></link>
+    </item>
+  </channel>
+</rss>"#;
+        let (rss_is_index, rss_urls) = parse_sitemap_xml(rss_xml);
+        assert!(!rss_is_index);
+        assert_eq!(
+            rss_urls,
+            vec![
+                "https://example.test/blog/post-1",
+                "https://example.test/blog/post-2?ref=rss&v=1",
+            ]
+        );
+
+        let atom_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Synthetic Feed</title>
+  <link href="https://example.test/atom.xml" rel="self"/>
+  <entry>
+    <title>Entry One</title>
+    <link rel="alternate" type="text/html" href="https://example.test/docs/getting-started"/>
+    <link rel="enclosure" href="https://example.test/media/audio.mp3"/>
+  </entry>
+  <entry>
+    <title>Entry Two</title>
+    <link href='https://example.test/docs/api?lang=en&amp;v=2'/>
+  </entry>
+</feed>"#;
+        let (atom_is_index, atom_urls) = parse_sitemap_xml(atom_xml);
+        assert!(!atom_is_index);
+        assert_eq!(
+            atom_urls,
+            vec![
+                "https://example.test/docs/getting-started",
+                "https://example.test/docs/api?lang=en&v=2",
+            ]
+        );
+
+        let hreflang_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://example.test/en/docs</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://example.test/en/docs"/>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://example.test/zh/docs"/>
+    <xhtml:link rel="alternate" hreflang="ja" href="https://example.test/ja/docs"/>
+    <xhtml:link rel="canonical" href="https://example.test/ignored-canonical"/>
+  </url>
+</urlset>"#;
+        let (hl_is_index, hl_urls) = parse_sitemap_xml(hreflang_xml);
+        assert!(!hl_is_index);
+        assert_eq!(
+            hl_urls,
+            vec![
+                "https://example.test/en/docs",
+                "https://example.test/zh/docs",
+                "https://example.test/ja/docs",
+            ]
         );
     }
 }

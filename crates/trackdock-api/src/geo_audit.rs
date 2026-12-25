@@ -73,9 +73,43 @@ fn build_audit_http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-/// Resolves `candidate` (absolute or relative) against `base_url` and accepts it only
-/// when it uses `http(s)` and resolves to the same origin as `origin_host` (modulo `www.`).
-fn resolve_same_origin_url(base_url: &str, candidate: &str, origin_host: &str) -> Option<String> {
+/// Checks whether `candidate_host` is either the audited site's host (ignoring `www.`)
+/// or a strict descendant subdomain (e.g. `sitemaps.example.com` for `example.com` /
+/// `www.example.com`). Sibling subdomains (e.g. `other.github.io` for `myorg.github.io`)
+/// and unrelated hosts are rejected to prevent cross-tenant fetches.
+fn is_allowed_sitemap_host(candidate_host: &str, origin_host: &str) -> bool {
+    let cand = candidate_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let orig = origin_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if cand.is_empty() || orig.is_empty() {
+        return false;
+    }
+    fn norm(h: &str) -> &str {
+        h.strip_prefix("www.").filter(|r| !r.is_empty()).unwrap_or(h)
+    }
+    let norm_cand = norm(&cand);
+    let norm_orig = norm(&orig);
+    if norm_cand == norm_orig {
+        return true;
+    }
+    // Only allow strict descendant subdomains when `norm_orig` is a multi-label DNS name
+    // (not a bare hostname or IP literal).
+    if !norm_orig.contains('.') || norm_orig.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
+    cand.len() > norm_orig.len() + 1
+        && cand.ends_with(norm_orig)
+        && cand.as_bytes()[cand.len() - norm_orig.len() - 1] == b'.'
+}
+
+/// Resolves `candidate` (absolute or relative) against `base_url` and accepts it when it
+/// uses `http(s)` without credentials and resides on `origin_host` (or, when
+/// `allow_subdomains` is true, a strict descendant subdomain such as `sitemaps.<origin>`).
+fn resolve_scoped_url(
+    base_url: &str,
+    candidate: &str,
+    origin_host: &str,
+    allow_subdomains: bool,
+) -> Option<String> {
     let trimmed = candidate.trim();
     if trimmed.is_empty() {
         return None;
@@ -90,8 +124,26 @@ fn resolve_same_origin_url(base_url: &str, candidate: &str, origin_host: &str) -
     }
     resolved.set_fragment(None);
     let as_str = resolved.as_str();
-    same_origin_sitemap_path(as_str, origin_host)?;
+    if allow_subdomains {
+        let host = resolved.host_str()?;
+        if !is_allowed_sitemap_host(host, origin_host) {
+            return None;
+        }
+    } else {
+        same_origin_sitemap_path(as_str, origin_host)?;
+    }
     Some(as_str.to_string())
+}
+
+/// Resolves a page URL against `base_url`, requiring exact same-origin (modulo `www.`).
+fn resolve_same_origin_url(base_url: &str, candidate: &str, origin_host: &str) -> Option<String> {
+    resolve_scoped_url(base_url, candidate, origin_host, false)
+}
+
+/// Resolves a sitemap file URL (or redirect target), permitting strict descendant
+/// subdomains (e.g. `sitemaps.example.com` / `cdn.example.com`).
+fn resolve_sitemap_fetch_url(base_url: &str, candidate: &str, origin_host: &str) -> Option<String> {
+    resolve_scoped_url(base_url, candidate, origin_host, true)
 }
 
 /// Canonical deduplication key for a sitemap URL that preserves query parameters
@@ -126,6 +178,7 @@ async fn fetch_bounded_text(
     origin_host: &str,
     max_bytes: usize,
     allow_gzip: bool,
+    allow_subdomain_redirects: bool,
 ) -> (String, Option<u16>, Option<String>) {
     let mut current_url = url.to_string();
 
@@ -147,7 +200,9 @@ async fn fetch_bounded_text(
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
             {
-                if let Some(next_url) = resolve_same_origin_url(&current_url, loc, origin_host) {
+                if let Some(next_url) =
+                    resolve_scoped_url(&current_url, loc, origin_host, allow_subdomain_redirects)
+                {
                     if next_url != current_url {
                         current_url = next_url;
                         continue;
@@ -271,10 +326,10 @@ where
     let mut fetched_count: u64 = 0;
     let mut fetch_attempts: usize = 0;
 
-    // 1. Collect all same-origin `Sitemap:` directives declared in robots.txt.
+    // 1. Collect all same-origin or descendant-subdomain `Sitemap:` directives from robots.txt.
     let mut root_seeds: Vec<String> = Vec::new();
     for raw in robots_sitemaps {
-        if let Some(resolved) = resolve_same_origin_url(origin, raw, origin_host) {
+        if let Some(resolved) = resolve_sitemap_fetch_url(origin, raw, origin_host) {
             let key = canonical_sitemap_key(&resolved);
             if visited.insert(key) {
                 root_seeds.push(resolved);
@@ -304,7 +359,7 @@ where
         if doc_is_index {
             *is_index = true;
             for loc in locs {
-                let Some(resolved) = resolve_same_origin_url(final_url, &loc, origin_host) else {
+                let Some(resolved) = resolve_sitemap_fetch_url(final_url, &loc, origin_host) else {
                     continue;
                 };
                 let key = canonical_sitemap_key(&resolved);
@@ -337,12 +392,14 @@ where
     };
 
     if root_seeds.is_empty() {
-        // Fallback discovery order when robots.txt declares no same-origin Sitemap:
-        // try `/sitemap.xml`, then common index routes (`/sitemap-index.xml`, `/sitemap_index.xml`).
+        // Fallback discovery order when robots.txt declares no Sitemap:
+        // try `/sitemap.xml`, common index routes, WordPress core index, and gzipped root.
         let fallbacks = [
             format!("{origin}/sitemap.xml"),
             format!("{origin}/sitemap-index.xml"),
             format!("{origin}/sitemap_index.xml"),
+            format!("{origin}/wp-sitemap.xml"),
+            format!("{origin}/sitemap.xml.gz"),
         ];
         primary_url = fallbacks[0].clone();
 
@@ -520,7 +577,7 @@ pub async fn run_site_geo_audit(
     let geo_pages_query = GeoPagesQuery {
         project_id,
         range: range.clone(),
-        limit: 200,
+        limit: MAX_SITEMAP_URLS as u32,
     };
 
     let (
@@ -530,8 +587,8 @@ pub async fn run_site_geo_audit(
         summary_res,
         pages_res,
     ) = tokio::join!(
-        fetch_bounded_text(&client, &robots_url, &host, MAX_ROBOTS_BYTES, true),
-        fetch_bounded_text(&client, &llms_url, &host, MAX_LLMS_BYTES, true),
+        fetch_bounded_text(&client, &robots_url, &host, MAX_ROBOTS_BYTES, true, false),
+        fetch_bounded_text(&client, &llms_url, &host, MAX_LLMS_BYTES, true, false),
         check_status_only(&client, &llms_full_url, &host),
         events.query_crawler_summary(project_id, range),
         events.query_geo_pages(&geo_pages_query),
@@ -554,7 +611,7 @@ pub async fn run_site_geo_audit(
             let client = client.clone();
             let host = host.clone();
             async move {
-                fetch_bounded_text(&client, &target_url, &host, MAX_SITEMAP_BYTES, true).await
+                fetch_bounded_text(&client, &target_url, &host, MAX_SITEMAP_BYTES, true, true).await
             }
         },
     )
@@ -915,5 +972,128 @@ mod tests {
             ),
             None
         );
+
+        // Sitemap file fetches allow strict descendant subdomains (e.g. sitemaps.example.test)
+        // while rejecting sibling subdomains on shared hosting (e.g. victim.github.io).
+        assert_eq!(
+            resolve_sitemap_fetch_url(
+                "https://www.example.test/robots.txt",
+                "https://sitemaps.example.test/index.xml",
+                "www.example.test"
+            ),
+            Some("https://sitemaps.example.test/index.xml".into())
+        );
+        assert_eq!(
+            resolve_sitemap_fetch_url(
+                "https://myorg.github.io/robots.txt",
+                "https://victim.github.io/sitemap.xml",
+                "myorg.github.io"
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn supports_subdomain_sitemaps_wp_fallback_rss_atom_and_hreflang() {
+        // 1. Subdomain-hosted sitemap index routing to CDN child sitemaps + RSS feed + hreflang
+        let mut fixtures: HashMap<String, (u16, String)> = HashMap::new();
+        fixtures.insert(
+            "https://sitemaps.example.test/root.xml".into(),
+            (
+                200,
+                r#"<sitemapindex>
+  <sitemap><loc>https://cdn.example.test/docs.xml</loc></sitemap>
+  <sitemap><loc>https://cdn.example.test/rss.xml</loc></sitemap>
+  <sitemap><loc>https://evil.test/sitemap.xml</loc></sitemap>
+</sitemapindex>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://cdn.example.test/docs.xml".into(),
+            (
+                200,
+                r#"<urlset xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://example.test/en/docs</loc>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://example.test/zh/docs"/>
+  </url>
+</urlset>"#
+                    .into(),
+            ),
+        );
+        fixtures.insert(
+            "https://cdn.example.test/rss.xml".into(),
+            (
+                200,
+                r#"<rss version="2.0"><channel><item><link>https://example.test/blog/hello</link></item></channel></rss>"#
+                    .into(),
+            ),
+        );
+        let fixtures = Arc::new(fixtures);
+        let outcome = crawl_sitemaps_with_fetcher(
+            "https://example.test",
+            "example.test",
+            &["https://sitemaps.example.test/root.xml".into()],
+            SitemapCrawlLimits::default(),
+            |url| {
+                let fixtures = fixtures.clone();
+                async move {
+                    match fixtures.get(&url) {
+                        Some((s, b)) => (url, Some(*s), Some(b.clone())),
+                        None => (url, Some(404), None),
+                    }
+                }
+            },
+        )
+        .await;
+        assert!(outcome.meta.is_index);
+        assert_eq!(outcome.meta.sitemaps_fetched, 3);
+        assert_eq!(
+            outcome.urls,
+            vec![
+                "https://example.test/en/docs",
+                "https://example.test/zh/docs",
+                "https://example.test/blog/hello",
+            ]
+        );
+
+        // 2. Fallback to /wp-sitemap.xml when /sitemap.xml and /sitemap-index.xml are 404
+        let mut wp_fixtures: HashMap<String, (u16, String)> = HashMap::new();
+        wp_fixtures.insert(
+            "https://example.test/wp-sitemap.xml".into(),
+            (
+                200,
+                r#"<sitemapindex><sitemap><loc>https://example.test/wp-sitemap-posts-post-1.xml</loc></sitemap></sitemapindex>"#
+                    .into(),
+            ),
+        );
+        wp_fixtures.insert(
+            "https://example.test/wp-sitemap-posts-post-1.xml".into(),
+            (
+                200,
+                r#"<urlset><url><loc>https://example.test/hello-world</loc></url></urlset>"#
+                    .into(),
+            ),
+        );
+        let wp_fixtures = Arc::new(wp_fixtures);
+        let wp = crawl_sitemaps_with_fetcher(
+            "https://example.test",
+            "example.test",
+            &[],
+            SitemapCrawlLimits::default(),
+            |url| {
+                let wp_fixtures = wp_fixtures.clone();
+                async move {
+                    match wp_fixtures.get(&url) {
+                        Some((s, b)) => (url, Some(*s), Some(b.clone())),
+                        None => (url, Some(404), None),
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(wp.primary_url, "https://example.test/wp-sitemap.xml");
+        assert_eq!(wp.urls, vec!["https://example.test/hello-world"]);
     }
 }

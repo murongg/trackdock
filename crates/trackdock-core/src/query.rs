@@ -686,7 +686,9 @@ impl GeoPagesAssembler {
                 .then_with(|| b.crawler_hits.cmp(&a.crawler_hits))
                 .then_with(|| a.path.cmp(&b.path))
         });
-        pages.truncate(limit.clamp(1, 200) as usize);
+        // Allow internal callers (e.g. GEO site audit correlating large sitemaps) to fetch
+        // up to 50,000 crawled paths; public HTTP/MCP endpoints clamp `q.limit` to 200.
+        pages.truncate(limit.clamp(1, 50_000) as usize);
         GeoPagesResult { pages }
     }
 }

@@ -28,6 +28,8 @@ pub struct McpContext {
     pub can_list_org_projects: bool,
     /// Optional public origin (e.g. `https://analytics.example.com`) for generating clickable UI links.
     pub base_url: Option<String>,
+    /// Optional runtime handle enabling live Google Search Console MCP queries.
+    pub gsc: Option<Arc<crate::gsc::GscRuntime>>,
 }
 
 impl McpContext {
@@ -38,6 +40,7 @@ impl McpContext {
             can_write: true,
             can_list_org_projects: true,
             base_url: None,
+            gsc: None,
         }
     }
 }

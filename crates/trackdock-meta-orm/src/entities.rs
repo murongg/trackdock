@@ -520,3 +520,28 @@ pub mod project_payment_webhooks {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod project_gsc_connections {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel, serde::Serialize, serde::Deserialize)]
+    #[sea_orm(table_name = "project_gsc_connections")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: Uuid,
+        pub project_id: Uuid,
+        pub google_email: String,
+        pub site_url: Option<String>,
+        pub brand_terms: String,
+        pub encrypted_refresh_token: String,
+        pub encrypted_access_token: Option<String>,
+        pub token_expires_at: Option<i64>,
+        pub created_at: i64,
+        pub updated_at: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

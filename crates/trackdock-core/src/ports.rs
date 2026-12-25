@@ -15,7 +15,7 @@ use crate::{
     LiveStatsResult, MaintenanceStats, MetricsQuery, MetricsResult, OrgInviteRecord,
     OrgMemberRecord, OrgMembershipSummary, OrgRole, OrganizationRecord, PagesQuery, PagesResult,
     PaymentWebhookProvider, ProfileListPage, ProfileListQuery, ProfileMutation,
-    ProfileTimelineQuery, ProjectPaymentWebhookRecord, ProjectRecord, ProjectSettings,
+    ProfileTimelineQuery, ProjectGscConnectionRecord, ProjectPaymentWebhookRecord, ProjectRecord, ProjectSettings,
     ProjectWidgetRecord, ReplaySegment, ReplaySessionSummary, RetentionQuery,
     RetentionResult, SearchEnginesQuery, SearchEnginesResult, SessionBreakdownQuery, SessionDelta,
     SessionListPage, SessionListQuery,
@@ -432,6 +432,39 @@ pub trait MetadataStore: Send + Sync {
         project_id: Uuid,
         provider: PaymentWebhookProvider,
     ) -> TrackdockResult<bool>;
+
+    async fn get_project_gsc_connection(
+        &self,
+        _project_id: Uuid,
+    ) -> TrackdockResult<Option<ProjectGscConnectionRecord>> {
+        Ok(None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_project_gsc_connection(
+        &self,
+        _project_id: Uuid,
+        _google_email: &str,
+        _site_url: Option<&str>,
+        _brand_terms: &str,
+        _encrypted_refresh_token: &str,
+        _encrypted_access_token: Option<&str>,
+        _token_expires_at_ms: Option<i64>,
+    ) -> TrackdockResult<ProjectGscConnectionRecord> {
+        Err(crate::TrackdockError::NotImplemented(
+            "gsc connections not implemented".into(),
+        ))
+    }
+    async fn update_project_gsc_config(
+        &self,
+        _project_id: Uuid,
+        _site_url: Option<&str>,
+        _brand_terms: &str,
+    ) -> TrackdockResult<Option<ProjectGscConnectionRecord>> {
+        Ok(None)
+    }
+    async fn delete_project_gsc_connection(&self, _project_id: Uuid) -> TrackdockResult<bool> {
+        Ok(false)
+    }
 
     async fn count_users(&self) -> TrackdockResult<u64>;
     async fn register_user(

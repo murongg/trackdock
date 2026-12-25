@@ -19,8 +19,8 @@ use trackdock_core::{
     AdminUserSummary, AdminUserUpdate, AlertDeliveryRecord, AlertRuleRecord, ChartReportRecord,
     ClientMode, ClientRecord, CreatedClient, DashboardRecord, EventClaim, InstanceSettings,
     LinkOAuthResult, MetadataStore, OrgInviteRecord, OrgMemberRecord, OrgMembershipSummary,
-    OrgRole, OrganizationRecord, PaymentWebhookProvider, ProjectPaymentWebhookRecord,
-    ProjectRecord, ProjectSettings, ProjectType, ProjectWidgetRecord, ShareLinkRecord,
+    OrgRole, OrganizationRecord, PaymentWebhookProvider, ProjectGscConnectionRecord,
+    ProjectPaymentWebhookRecord, ProjectRecord, ProjectSettings, ProjectType, ProjectWidgetRecord, ShareLinkRecord,
     TrackdockError, TrackdockResult, UserOAuthAccountRecord, UserRecord, WidgetOptions,
     WidgetType,
 };
@@ -29,8 +29,9 @@ use uuid::Uuid;
 
 use crate::entities::{
     alert_deliveries, alert_rules, analytics_groups, chart_reports, clients, dashboards,
-    event_receipts, org_invitations, org_members, organizations, project_payment_webhooks,
-    project_widgets, projects, share_links, system_state, user_oauth_accounts, users,
+    event_receipts, org_invitations, org_members, organizations, project_gsc_connections,
+    project_payment_webhooks, project_widgets, projects, share_links, system_state,
+    user_oauth_accounts, users,
 };
 
 fn role_rank(role: OrgRole) -> u8 {
@@ -468,6 +469,21 @@ fn to_payment_webhook_record(m: project_payment_webhooks::Model) -> ProjectPayme
         provider,
         signing_secret: m.signing_secret,
         secret_hint: m.secret_hint,
+        created_at_ms: m.created_at,
+        updated_at_ms: m.updated_at,
+    }
+}
+
+fn to_gsc_connection_record(m: project_gsc_connections::Model) -> ProjectGscConnectionRecord {
+    ProjectGscConnectionRecord {
+        id: m.id,
+        project_id: m.project_id,
+        google_email: m.google_email,
+        site_url: m.site_url,
+        brand_terms: m.brand_terms,
+        encrypted_refresh_token: m.encrypted_refresh_token,
+        encrypted_access_token: m.encrypted_access_token,
+        token_expires_at_ms: m.token_expires_at,
         created_at_ms: m.created_at,
         updated_at_ms: m.updated_at,
     }
@@ -1677,6 +1693,104 @@ impl MetadataStore for SeaOrmMetadataStore {
         Ok(res.rows_affected > 0)
     }
 
+    async fn get_project_gsc_connection(
+        &self,
+        project_id: Uuid,
+    ) -> TrackdockResult<Option<ProjectGscConnectionRecord>> {
+        let row = project_gsc_connections::Entity::find()
+            .filter(project_gsc_connections::Column::ProjectId.eq(project_id))
+            .one(&self.read_db)
+            .await
+            .map_err(map_db)?;
+        Ok(row.map(to_gsc_connection_record))
+    }
+
+    async fn upsert_project_gsc_connection(
+        &self,
+        project_id: Uuid,
+        google_email: &str,
+        site_url: Option<&str>,
+        brand_terms: &str,
+        encrypted_refresh_token: &str,
+        encrypted_access_token: Option<&str>,
+        token_expires_at_ms: Option<i64>,
+    ) -> TrackdockResult<ProjectGscConnectionRecord> {
+        let now = Utc::now().timestamp_millis();
+        let existing = project_gsc_connections::Entity::find()
+            .filter(project_gsc_connections::Column::ProjectId.eq(project_id))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?;
+
+        if let Some(row) = existing {
+            let mut active: project_gsc_connections::ActiveModel = row.into();
+            active.google_email = Set(google_email.to_string());
+            if site_url.is_some() {
+                active.site_url = Set(site_url.map(ToOwned::to_owned));
+            }
+            if !brand_terms.is_empty() {
+                active.brand_terms = Set(brand_terms.to_string());
+            }
+            active.encrypted_refresh_token = Set(encrypted_refresh_token.to_string());
+            active.encrypted_access_token = Set(encrypted_access_token.map(ToOwned::to_owned));
+            active.token_expires_at = Set(token_expires_at_ms);
+            active.updated_at = Set(now);
+            let updated = active.update(&self.write_db).await.map_err(map_db)?;
+            return Ok(to_gsc_connection_record(updated));
+        }
+
+        let inserted = project_gsc_connections::ActiveModel {
+            id: Set(Uuid::now_v7()),
+            project_id: Set(project_id),
+            google_email: Set(google_email.to_string()),
+            site_url: Set(site_url.map(ToOwned::to_owned)),
+            brand_terms: Set(brand_terms.to_string()),
+            encrypted_refresh_token: Set(encrypted_refresh_token.to_string()),
+            encrypted_access_token: Set(encrypted_access_token.map(ToOwned::to_owned)),
+            token_expires_at: Set(token_expires_at_ms),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&self.write_db)
+        .await
+        .map_err(map_db)?;
+        Ok(to_gsc_connection_record(inserted))
+    }
+
+    async fn update_project_gsc_config(
+        &self,
+        project_id: Uuid,
+        site_url: Option<&str>,
+        brand_terms: &str,
+    ) -> TrackdockResult<Option<ProjectGscConnectionRecord>> {
+        let Some(row) = project_gsc_connections::Entity::find()
+            .filter(project_gsc_connections::Column::ProjectId.eq(project_id))
+            .one(&self.write_db)
+            .await
+            .map_err(map_db)?
+        else {
+            return Ok(None);
+        };
+        let mut active: project_gsc_connections::ActiveModel = row.into();
+        active.site_url = Set(site_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned));
+        active.brand_terms = Set(brand_terms.trim().to_string());
+        active.updated_at = Set(Utc::now().timestamp_millis());
+        let updated = active.update(&self.write_db).await.map_err(map_db)?;
+        Ok(Some(to_gsc_connection_record(updated)))
+    }
+
+    async fn delete_project_gsc_connection(&self, project_id: Uuid) -> TrackdockResult<bool> {
+        let res = project_gsc_connections::Entity::delete_many()
+            .filter(project_gsc_connections::Column::ProjectId.eq(project_id))
+            .exec(&self.write_db)
+            .await
+            .map_err(map_db)?;
+        Ok(res.rows_affected > 0)
+    }
+
     async fn count_users(&self) -> TrackdockResult<u64> {
         users::Entity::find()
             .count(&self.read_db)
@@ -2656,6 +2770,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             "share_links": share_links::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "project_widgets": project_widgets::Entity::find().all(&self.read_db).await.map_err(map_db)?,
             "project_payment_webhooks": project_payment_webhooks::Entity::find().all(&self.read_db).await.map_err(map_db)?,
+            "project_gsc_connections": project_gsc_connections::Entity::find().all(&self.read_db).await.map_err(map_db)?,
         }))
     }
 
@@ -2706,6 +2821,10 @@ impl MetadataStore for SeaOrmMetadataStore {
         let payment_webhooks: Vec<project_payment_webhooks::Model> =
             serde_json::from_value(parse_vec("project_payment_webhooks")).map_err(|e| {
                 TrackdockError::InvalidInput(format!("snapshot project_payment_webhooks: {e}"))
+            })?;
+        let gsc_connections: Vec<project_gsc_connections::Model> =
+            serde_json::from_value(parse_vec("project_gsc_connections")).map_err(|e| {
+                TrackdockError::InvalidInput(format!("snapshot project_gsc_connections: {e}"))
             })?;
 
         let project_count = projs.len();
@@ -2851,6 +2970,17 @@ impl MetadataStore for SeaOrmMetadataStore {
             let _ = project_payment_webhooks::Entity::insert(am)
                 .on_conflict(
                     OnConflict::column(project_payment_webhooks::Column::Id)
+                        .do_nothing()
+                        .to_owned(),
+                )
+                .exec(&tx)
+                .await;
+        }
+        for row in gsc_connections {
+            let am: project_gsc_connections::ActiveModel = row.into();
+            let _ = project_gsc_connections::Entity::insert(am)
+                .on_conflict(
+                    OnConflict::column(project_gsc_connections::Column::Id)
                         .do_nothing()
                         .to_owned(),
                 )
@@ -3276,6 +3406,50 @@ macro_rules! delegate_metadata_store {
                 self.$field
                     .delete_project_payment_webhook(project_id, provider)
                     .await
+            }
+            async fn get_project_gsc_connection(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectGscConnectionRecord>> {
+                self.$field.get_project_gsc_connection(project_id).await
+            }
+            async fn upsert_project_gsc_connection(
+                &self,
+                project_id: uuid::Uuid,
+                google_email: &str,
+                site_url: Option<&str>,
+                brand_terms: &str,
+                encrypted_refresh_token: &str,
+                encrypted_access_token: Option<&str>,
+                token_expires_at_ms: Option<i64>,
+            ) -> trackdock_core::TrackdockResult<trackdock_core::ProjectGscConnectionRecord> {
+                self.$field
+                    .upsert_project_gsc_connection(
+                        project_id,
+                        google_email,
+                        site_url,
+                        brand_terms,
+                        encrypted_refresh_token,
+                        encrypted_access_token,
+                        token_expires_at_ms,
+                    )
+                    .await
+            }
+            async fn update_project_gsc_config(
+                &self,
+                project_id: uuid::Uuid,
+                site_url: Option<&str>,
+                brand_terms: &str,
+            ) -> trackdock_core::TrackdockResult<Option<trackdock_core::ProjectGscConnectionRecord>> {
+                self.$field
+                    .update_project_gsc_config(project_id, site_url, brand_terms)
+                    .await
+            }
+            async fn delete_project_gsc_connection(
+                &self,
+                project_id: uuid::Uuid,
+            ) -> trackdock_core::TrackdockResult<bool> {
+                self.$field.delete_project_gsc_connection(project_id).await
             }
             async fn count_users(&self) -> trackdock_core::TrackdockResult<u64> {
                 self.$field.count_users().await

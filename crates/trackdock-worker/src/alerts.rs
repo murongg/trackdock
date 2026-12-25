@@ -418,7 +418,7 @@ pub async fn evaluate_scheduled_alerts(
                         project_id: rule.project_id,
                         range,
                         filters: vec![FilterRule {
-                            field: FieldRef::Column(StandardColumn::Channel),
+                            field: FieldRef::Session(trackdock_core::SessionField::Channel),
                             op: FilterOp::Eq,
                             value: Some(Value::String(channel.to_string())),
                         }],

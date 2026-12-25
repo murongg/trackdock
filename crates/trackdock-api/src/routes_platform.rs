@@ -2142,6 +2142,7 @@ async fn resolve_mcp_context(
             can_write: is_root,
             can_list_org_projects: is_root,
             base_url,
+            gsc: Some(std::sync::Arc::new(crate::gsc::GscRuntime::from_state(state))),
         });
     }
 
@@ -2176,6 +2177,7 @@ async fn resolve_mcp_context(
         can_write,
         can_list_org_projects,
         base_url,
+        gsc: Some(std::sync::Arc::new(crate::gsc::GscRuntime::from_state(state))),
     })
 }
 

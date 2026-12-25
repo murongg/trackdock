@@ -24,6 +24,7 @@ import {
 } from '@/components/charts/donut-chart';
 import { LineChart } from '@/components/charts/line-chart';
 import { GranularityControl } from '@/components/date-range-picker';
+import { GscPanel } from '@/components/gsc-panel';
 import {
   AnimatedBadge,
   type AnimatedBadgeStatus,
@@ -142,6 +143,29 @@ export function GeoPage({
   const timezone = useProjectTimezone();
   const queryClient = useQueryClient();
 
+  const [activeTab, setActiveTab] = useState<'geo' | 'seo'>(() => {
+    if (typeof window === 'undefined') return 'geo';
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'seo' || params.has('gsc') || params.has('gsc_error')) {
+      return 'seo';
+    }
+    return 'geo';
+  });
+
+  const handleTabChange = (next: string) => {
+    const val: 'geo' | 'seo' = next === 'seo' ? 'seo' : 'geo';
+    setActiveTab(val);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (val === 'seo') {
+        url.searchParams.set('tab', 'seo');
+      } else {
+        url.searchParams.delete('tab');
+      }
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
+
   const [bucket, setBucket] = useState<TimeBucketKey>(() =>
     getDefaultBucket(range, Date.now(), timezone),
   );
@@ -187,9 +211,10 @@ export function GeoPage({
         clientId,
         {
           range: dateRange,
-          dimension: { kind: 'column', name: 'ai_engine' },
+          // PR #31 moved entry attribution to session fields so AI referrals stay aligned with Sessions/Overview.
+          dimension: { kind: 'session', name: 'ai_engine' },
           agg: 'unique_users',
-          filters: [{ field: { kind: 'column', name: 'ai_engine' }, op: 'is_set' }],
+          filters: [{ field: { kind: 'session', name: 'ai_engine' }, op: 'is_set' }],
           limit: 10,
         },
         signal,
@@ -784,8 +809,26 @@ export function GeoPage({
 
   return (
     <div className="space-y-5">
-      {/* KPI Header */}
-      <section className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Tabs value={activeTab} onValueChange={handleTabChange} variant="pill">
+          <TabsList>
+            <TabsTrigger value="geo">{t('geo.tabs.geoAi')}</TabsTrigger>
+            <TabsTrigger value="seo">{t('geo.tabs.searchConsole')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </div>
+
+      {activeTab === 'seo' ? (
+        <GscPanel
+          clientId={clientId}
+          canWrite={canWrite}
+          range={range}
+          refreshTick={refreshTick}
+        />
+      ) : (
+        <>
+          {/* KPI Header */}
+          <section className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <Card size="compact">
           <CardHeader className="pb-1">
             <CardDescription className="text-[11px]">{t('geo.aiVisitors')}</CardDescription>
@@ -1567,6 +1610,8 @@ export function GeoPage({
           )}
         </CenterMorphModalContent>
       </CenterMorphModal>
+        </>
+      )}
     </div>
   );
 }

@@ -2720,6 +2720,7 @@ impl EventStore for ClickHouseStore {
         struct SessRow {
             ai_engine: String,
             referrer: String,
+            utm_source: String,
             channel: String,
             sessions: Value,
             visitors: Value,
@@ -2731,6 +2732,7 @@ impl EventStore for ClickHouseStore {
         struct RevRow {
             ai_engine: String,
             referrer: String,
+            utm_source: String,
             channel: String,
             cur: String,
             ev_cnt: Value,
@@ -2738,7 +2740,7 @@ impl EventStore for ClickHouseStore {
         }
 
         let sess_sql = format!(
-            "SELECT ai_engine, referrer, channel, \
+            "SELECT ai_engine, referrer, utm_source, channel, \
                     toUInt64(count()) AS sessions, \
                     toUInt64(uniqExactIf(if(profile_id != '', profile_id, device_id), if(profile_id != '', profile_id, device_id) != '')) AS visitors, \
                     toUInt64(countIf((pageview_count > 0 AND pageview_count <= 1) OR (pageview_count = 0 AND event_count <= 1))) AS bounces, \
@@ -2746,25 +2748,25 @@ impl EventStore for ClickHouseStore {
                     toUInt64(countIf(duration_ms >= 1000)) AS dur_cnt \
              FROM sessions FINAL \
              WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
-               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
-             GROUP BY ai_engine, referrer, channel"
+               AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '' OR utm_source != '') \
+             GROUP BY ai_engine, referrer, utm_source, channel"
         );
         let rev_sql = format!(
-            "SELECT s.ai_engine AS ai_engine, s.referrer AS referrer, s.channel AS channel, \
+            "SELECT s.ai_engine AS ai_engine, s.referrer AS referrer, s.utm_source AS utm_source, s.channel AS channel, \
                     if(trimBoth(ifNull(e.currency, '')) = '', 'XXX', upper(trimBoth(ifNull(e.currency, '')))) AS cur, \
                     toUInt64(count()) AS ev_cnt, \
                     toFloat64(sum(ifNull(e.revenue, 0.0))) AS rev_sum \
              FROM {events_e} \
              INNER JOIN ( \
-                 SELECT session_id, ai_engine, referrer, channel \
+                 SELECT session_id, ai_engine, referrer, utm_source, channel \
                  FROM sessions FINAL \
                  WHERE project_id = toUUID({pid}) AND started_at >= {start} AND started_at < {end} \
-                   AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '') \
+                   AND (ai_engine != '' OR channel = 'organic_search' OR referrer != '' OR utm_source != '') \
              ) AS s ON e.session_id = s.session_id \
              WHERE e.project_id = toUUID({pid}) AND e.session_id != '' \
                AND e.created_at >= {start} AND e.created_at < {end} \
                AND e.revenue IS NOT NULL AND e.revenue > 0 \
-             GROUP BY ai_engine, referrer, channel, cur"
+             GROUP BY ai_engine, referrer, utm_source, channel, cur"
         );
 
         let (sess_rows, rev_rows) = tokio::try_join!(
@@ -2777,6 +2779,7 @@ impl EventStore for ClickHouseStore {
             asm.record_sessions(
                 &r.ai_engine,
                 &r.referrer,
+                &r.utm_source,
                 &r.channel,
                 val_u64(&r.sessions),
                 val_u64(&r.visitors),
@@ -2789,6 +2792,7 @@ impl EventStore for ClickHouseStore {
             asm.record_revenue(
                 &r.ai_engine,
                 &r.referrer,
+                &r.utm_source,
                 &r.channel,
                 &r.cur,
                 val_f64(&r.rev_sum),

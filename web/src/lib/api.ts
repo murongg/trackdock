@@ -933,6 +933,9 @@ export const trackdockApi = {
 
   liveStats: (cid: string) => apiFetch<LiveStatsDto>('/v1/query/live', cid),
 
+  hasProjectEvents: (cid: string, signal?: AbortSignal) =>
+    apiFetch<{ has_events: boolean }>('/v1/query/has-events', cid, { signal }),
+
   queryMetrics: (
     cid: string,
     range: DateRangeDto,

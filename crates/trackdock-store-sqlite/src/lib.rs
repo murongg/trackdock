@@ -313,6 +313,17 @@ impl EventStore for SqliteStore {
             .is_some())
     }
 
+    async fn has_project_events(&self, project_id: Uuid) -> TrackdockResult<bool> {
+        Ok(
+            sqlx::query("SELECT 1 FROM events WHERE project_id = ?1 LIMIT 1")
+                .bind(project_id.to_string())
+                .fetch_optional(&self.read_pool)
+                .await
+                .map_err(map_sqlx)?
+                .is_some(),
+        )
+    }
+
     async fn insert_events(
         &self,
         batch: &[EnrichedEvent],

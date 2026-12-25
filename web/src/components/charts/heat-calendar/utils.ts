@@ -1,6 +1,10 @@
 /** Five buckets: 0 is the neutral empty cell, 1 to 4 mix the one hue in harder. */
 export const STEPS = [0, 24, 46, 70, 94] as const;
 
+/** Reserve bucket 0 strictly for zero activity so low-volume days stay tinted even next to a large spike. */
+export const heatCalendarBucket = (v: number) =>
+  v <= 0 ? 0 : Math.min(4, Math.max(1, Math.ceil(v * 4)));
+
 export const EMPTY = "color-mix(in srgb, var(--foreground) 6%, transparent)";
 
 /** Cell size and gap; every position in the grid and the tooltip derive from these. */

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { geoNaturalEarth1, geoPath, type GeoPermissibleObjects } from 'd3-geo';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
 import { feature } from 'topojson-client';
@@ -68,6 +68,9 @@ interface RealtimeWorldMapProps {
   pulses: LiveMapPulse[];
   selectedCountry: string | null;
   onSelectCountry: (iso2: string | null) => void;
+  heightClass?: string;
+  unitLabel?: string;
+  accent?: 'emerald' | 'blue';
 }
 
 interface CountryGeometry {
@@ -86,8 +89,14 @@ export function RealtimeWorldMap({
   pulses,
   selectedCountry,
   onSelectCountry,
+  heightClass = 'h-[250px] sm:h-[300px]',
+  unitLabel,
+  accent = 'emerald',
 }: RealtimeWorldMapProps) {
   const t = useT();
+  const patternPrefix = useId().replace(/:/g, '');
+  const dotsId = `${patternPrefix}-dots`;
+  const activeDotsId = `${patternPrefix}-dots-active`;
   const [zoom, setZoom] = useState(1);
   const [hovered, setHovered] = useState<{
     iso2: string;
@@ -257,13 +266,13 @@ export function RealtimeWorldMap({
 
       <svg
         viewBox={viewBox}
-        className="relative z-[1] block h-[250px] w-full select-none sm:h-[300px]"
+        className={`relative z-[1] block w-full select-none ${heightClass}`}
         role="img"
         aria-label={t('realtime.map.ariaLabel')}
       >
         <defs>
           <pattern
-            id="td-world-dots"
+            id={dotsId}
             width="8"
             height="8"
             patternUnits="userSpaceOnUse"
@@ -276,12 +285,17 @@ export function RealtimeWorldMap({
             />
           </pattern>
           <pattern
-            id="td-world-dots-active"
+            id={activeDotsId}
             width="8"
             height="8"
             patternUnits="userSpaceOnUse"
           >
-            <circle cx="4" cy="4" r="1.6" className="fill-emerald-400/80" />
+            <circle
+              cx="4"
+              cy="4"
+              r="1.6"
+              className={accent === 'blue' ? 'fill-blue-400/85' : 'fill-emerald-400/80'}
+            />
           </pattern>
         </defs>
 
@@ -291,6 +305,7 @@ export function RealtimeWorldMap({
             const count = g.iso2 ? countByIso2.get(g.iso2) ?? 0 : 0;
             const isSelected = Boolean(g.iso2 && selectedCountry === g.iso2);
             const isHovered = Boolean(g.iso2 && hovered?.iso2 === g.iso2);
+            const hasTraffic = count > 0;
             return (
               <path
                 key={g.numericId}
@@ -313,9 +328,16 @@ export function RealtimeWorldMap({
                 }}
                 className={g.iso2 ? 'cursor-pointer' : undefined}
                 fill={
+                  isSelected || isHovered || hasTraffic
+                    ? `url(#${activeDotsId})`
+                    : `url(#${dotsId})`
+                }
+                fillOpacity={
                   isSelected || isHovered
-                    ? 'url(#td-world-dots-active)'
-                    : 'url(#td-world-dots)'
+                    ? 1
+                    : hasTraffic
+                      ? Math.max(0.38, Math.min(0.95, 0.35 + Math.sqrt(count / maxCount) * 0.6))
+                      : 1
                 }
                 stroke="none"
               />
@@ -323,11 +345,27 @@ export function RealtimeWorldMap({
           })}
         </g>
 
-        {/* Glowing emerald live visitor pins */}
+        {/* Glowing visitor pins */}
         <g>
           {activeMarkers.map((m) => {
             const r = (4.8 + Math.min(3.8, Math.sqrt(m.count / maxCount) * 3.8)) / zoom;
             const selected = selectedCountry === m.iso2;
+            const haloFill =
+              accent === 'blue'
+                ? selected
+                  ? 'rgba(96, 165, 250, 0.32)'
+                  : 'rgba(59, 130, 246, 0.2)'
+                : selected
+                  ? 'rgba(52, 211, 153, 0.28)'
+                  : 'rgba(16, 185, 129, 0.18)';
+            const pinFill =
+              accent === 'blue'
+                ? selected
+                  ? '#60a5fa'
+                  : '#3b82f6'
+                : selected
+                  ? '#34d399'
+                  : '#10b981';
             return (
               <g
                 key={m.iso2}
@@ -347,12 +385,12 @@ export function RealtimeWorldMap({
               >
                 <circle
                   r={r * 2.15}
-                  fill={selected ? 'rgba(52, 211, 153, 0.28)' : 'rgba(16, 185, 129, 0.18)'}
-                  className="animate-pulse"
+                  fill={haloFill}
+                  className={pulses.length > 0 ? 'animate-pulse' : undefined}
                 />
                 <circle
                   r={r}
-                  fill={selected ? '#34d399' : '#10b981'}
+                  fill={pinFill}
                 />
               </g>
             );
@@ -404,7 +442,7 @@ export function RealtimeWorldMap({
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
             <span className="font-semibold text-foreground">{Math.round(hovered.visitors)}</span>{' '}
-            {t('realtime.col.visitors')}
+            {unitLabel ?? t('realtime.col.visitors')}
             {totalMappedVisitors > 0 && hovered.visitors > 0 && (
               <span> · {Math.round((hovered.visitors / totalMappedVisitors) * 100)}%</span>
             )}

@@ -9,7 +9,13 @@ import { useCompositionChart } from "./context";
 import { compositionArea } from "./model";
 import { CompositionTooltipContent } from "./tooltip-content";
 
-export function CompositionChartPlot({ className }: { className?: string }) {
+export function CompositionChartPlot({
+  className,
+  plotClassName = "h-64 sm:h-80",
+}: {
+  className?: string;
+  plotClassName?: string;
+}) {
   const { columns, rows, column, index, select, view, highlight, reduce, canHover, t } =
     useCompositionChart();
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -47,7 +53,10 @@ export function CompositionChartPlot({ className }: { className?: string }) {
       <div
         ref={anchorRef}
         onPointerLeave={() => setTooltipOpen(false)}
-        className="relative h-64 has-focus-visible:outline-2 has-focus-visible:outline-offset-4 has-focus-visible:outline-ring sm:h-80"
+        className={cn(
+          "relative has-focus-visible:outline-2 has-focus-visible:outline-offset-4 has-focus-visible:outline-ring",
+          plotClassName,
+        )}
         onPointerEnter={(event) => {
           if (event.pointerType !== "touch" && !event.buttons) {
             inspectPointer(event);

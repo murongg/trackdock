@@ -494,6 +494,30 @@ export function formatSpanBadge(startMs: number, endMs: number): string {
 }
 
 /**
+ * Builds the exclusive `[start_ms, end_ms)` DateRange covering every civil day in a
+ * Monday-anchored `weeks`-column HeatCalendar ending on `endIsoDate` (inclusive),
+ * so the heatmap queries its full historical window in daily buckets regardless of
+ * the active dashboard range or granularity.
+ */
+export function buildHeatCalendarDateRange(
+  endIsoDate: string,
+  weeks: number,
+  timeZone = 'UTC',
+): DateRangeDto {
+  const safeWeeks = Math.max(1, Math.floor(weeks));
+  const endUtc = Date.parse(`${endIsoDate}T00:00:00Z`);
+  if (!Number.isFinite(endUtc)) {
+    const fallbackEnd = projectDate(Date.now(), timeZone);
+    return buildHeatCalendarDateRange(fallbackEnd, safeWeeks, timeZone);
+  }
+  const endWeekday = (new Date(endUtc).getUTCDay() + 6) % 7; // Mon=0 .. Sun=6
+  const startOffsetDays = -(endWeekday + (safeWeeks - 1) * 7);
+  const start_ms = projectDayStart(endIsoDate, timeZone, startOffsetDays);
+  const end_ms = projectDayStart(endIsoDate, timeZone, 1);
+  return { ...clampSpan(start_ms, end_ms), timezone: timeZone };
+}
+
+/**
  * Aligns a map of civil `YYYY-MM-DD -> count` totals onto HeatCalendar's Monday-anchored
  * `[week][weekday]` grid ending on `endIsoDate`, so Mon–Sat end dates never clip or shift
  * recent activity and `maxCount` always matches the normalized visible cells.

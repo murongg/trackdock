@@ -15,6 +15,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
+import { CrawlerBrandIcon, SourceRowIcon } from '@/components/analytics-icons';
 import { BarChart } from '@/components/charts/bar-chart';
 import {
   DonutChart,
@@ -610,7 +611,12 @@ export function GeoPage({
       key: 'engine',
       header: t('geo.searchEngines.engine'),
       sortable: true,
-      cell: (r) => <span className="font-mono text-xs font-semibold capitalize">{r.engine}</span>,
+      cell: (r) => (
+        <span className="inline-flex items-center gap-2 font-mono text-xs font-semibold capitalize">
+          <SourceRowIcon tab={r.category === 'ai_search' ? 'ai_engines' : 'refs'} value={r.engine} />
+          <span>{r.engine}</span>
+        </span>
+      ),
     },
     {
       key: 'category',
@@ -687,7 +693,12 @@ export function GeoPage({
       key: 'bot_name',
       header: t('geo.bot'),
       sortable: true,
-      cell: (r) => <span className="font-mono text-xs font-semibold">{r.bot_name}</span>,
+      cell: (r) => (
+        <span className="inline-flex items-center gap-2 font-mono text-xs font-semibold">
+          <CrawlerBrandIcon botName={r.bot_name} />
+          <span>{r.bot_name}</span>
+        </span>
+      ),
     },
     {
       key: 'bot_category',
@@ -768,7 +779,17 @@ export function GeoPage({
       sortable: true,
       cell: (r) => <span className="font-mono text-xs font-semibold">{r.model}</span>,
     },
-    { key: 'provider', header: 'Provider', width: '100px' },
+    {
+      key: 'provider',
+      header: 'Provider',
+      width: '125px',
+      cell: (r) => (
+        <span className="inline-flex items-center gap-1.5 text-xs capitalize">
+          <SourceRowIcon tab="ai_engines" value={r.provider} />
+          <span className="truncate">{r.provider}</span>
+        </span>
+      ),
+    },
     {
       key: 'calls',
       header: 'Calls',

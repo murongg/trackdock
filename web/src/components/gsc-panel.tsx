@@ -6,6 +6,7 @@ import {
   Eye,
   Globe,
   Link2,
+  Monitor,
   MousePointerClick,
   Percent,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
   TrendingUp,
   Unlink,
 } from 'lucide-react';
+import { GeoRowIcon, SiteFavicon, TechRowIcon } from '@/components/analytics-icons';
 import { LineChart } from '@/components/charts/line-chart';
 import {
   AnimatedBadge,
@@ -48,7 +50,8 @@ import {
   type SeoGeoSignalKey,
   type TimeRangeKey,
 } from '@/lib/api';
-import { useT } from '@/lib/app-i18n';
+import { useAppI18n } from '@/lib/app-i18n';
+import { formatCountryName } from '@/lib/country-codes';
 import { useProjectTimezone } from '@/lib/timezone';
 
 function pctChange(curr: number, prev: number): number | null {
@@ -80,7 +83,7 @@ export function GscPanel({
   range?: TimeRangeKey;
   refreshTick: number;
 }) {
-  const t = useT();
+  const { t, locale } = useAppI18n();
   const timezone = useProjectTimezone();
   const queryClient = useQueryClient();
 
@@ -558,7 +561,7 @@ export function GscPanel({
       <Card size="compact">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-sm">
-            <Globe className="size-4 text-muted-foreground" />
+            <SiteFavicon domain="google.com" size={16} />
             {t('gsc.title')}
             {status?.connected && (
               <AnimatedBadge status="success" size="sm" showIcon={false}>
@@ -1003,27 +1006,57 @@ export function GscPanel({
           <section className="grid gap-4 lg:grid-cols-2">
             <Card size="compact">
               <CardHeader>
-                <CardTitle className="text-sm">{t('gsc.devicesTitle')}</CardTitle>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <Monitor className="size-4 text-muted-foreground" />
+                  {t('gsc.devicesTitle')}
+                </CardTitle>
               </CardHeader>
               <CardContent>
-                {report && report.devices.length > 0 ? (
-                  <div className="space-y-2">
-                    {report.devices.map((d) => (
-                      <div
-                        key={d.key}
-                        className="flex items-center justify-between text-xs"
-                      >
-                        <span className="font-mono font-medium uppercase">{d.key}</span>
-                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                          <span className="font-semibold text-foreground">
-                            {Math.round(d.clicks).toLocaleString()}
-                          </span>{' '}
-                          {t('gsc.kpi.clicks')} · {d.ctr_pct.toFixed(1)}% · #{d.position.toFixed(1)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
+                {report && report.devices.length > 0 ? (() => {
+                  const maxClicks = Math.max(...report.devices.map((d) => d.clicks), 1);
+                  const formatDeviceLabel = (raw: string) => {
+                    const key = raw.trim().toLowerCase();
+                    if (key === 'desktop') return t('gsc.device.desktop');
+                    if (key === 'mobile') return t('gsc.device.mobile');
+                    if (key === 'tablet') return t('gsc.device.tablet');
+                    return raw;
+                  };
+                  return (
+                    <div className="space-y-1.5">
+                      {report.devices.map((d) => {
+                        const barWidth = Math.max(3, Math.round((d.clicks / maxClicks) * 100));
+                        const rawCode = d.key.trim().toUpperCase();
+                        const label = formatDeviceLabel(d.key);
+                        return (
+                          <div
+                            key={d.key}
+                            className="relative flex items-center justify-between gap-3 overflow-hidden rounded-lg px-2.5 py-1.5 text-xs"
+                          >
+                            <div
+                              className="pointer-events-none absolute inset-y-0 left-0 rounded-r bg-muted/55 transition-all"
+                              style={{ width: `${barWidth}%` }}
+                            />
+                            <span className="relative z-10 flex min-w-0 items-center gap-2">
+                              <TechRowIcon kind="devices" value={d.key} />
+                              <span className="truncate font-medium text-foreground">{label}</span>
+                              {label.toUpperCase() !== rawCode && (
+                                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/75">
+                                  {rawCode}
+                                </span>
+                              )}
+                            </span>
+                            <span className="relative z-10 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                              <span className="font-semibold text-foreground">
+                                {Math.round(d.clicks).toLocaleString()}
+                              </span>{' '}
+                              {t('gsc.kpi.clicks')} · {d.ctr_pct.toFixed(1)}% · #{d.position.toFixed(1)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })() : (
                   <div className="py-6 text-center text-xs text-muted-foreground">
                     {t('gsc.emptyData')}
                   </div>
@@ -1032,27 +1065,54 @@ export function GscPanel({
             </Card>
             <Card size="compact">
               <CardHeader>
-                <CardTitle className="text-sm">{t('gsc.countriesTitle')}</CardTitle>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <Globe className="size-4 text-muted-foreground" />
+                  {t('gsc.countriesTitle')}
+                </CardTitle>
               </CardHeader>
               <CardContent>
-                {report && report.countries.length > 0 ? (
-                  <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
-                    {report.countries.slice(0, 10).map((c) => (
-                      <div
-                        key={c.key}
-                        className="flex items-center justify-between text-xs"
-                      >
-                        <span className="font-mono font-medium uppercase">{c.key}</span>
-                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                          <span className="font-semibold text-foreground">
-                            {Math.round(c.clicks).toLocaleString()}
-                          </span>{' '}
-                          {t('gsc.kpi.clicks')} · {c.ctr_pct.toFixed(1)}% · #{c.position.toFixed(1)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
+                {report && report.countries.length > 0 ? (() => {
+                  const topCountries = report.countries.slice(0, 10);
+                  const maxClicks = Math.max(...topCountries.map((c) => c.clicks), 1);
+                  return (
+                    <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                      {topCountries.map((c) => {
+                        const barWidth = Math.max(3, Math.round((c.clicks / maxClicks) * 100));
+                        const rawCode = c.key.trim().toUpperCase();
+                        const countryName = formatCountryName(c.key, locale);
+                        return (
+                          <div
+                            key={c.key}
+                            title={`${countryName} (${rawCode})`}
+                            className="relative flex items-center justify-between gap-3 overflow-hidden rounded-lg px-2.5 py-1.5 text-xs"
+                          >
+                            <div
+                              className="pointer-events-none absolute inset-y-0 left-0 rounded-r bg-muted/55 transition-all"
+                              style={{ width: `${barWidth}%` }}
+                            />
+                            <span className="relative z-10 flex min-w-0 items-center gap-2">
+                              <GeoRowIcon kind="countries" value={c.key} />
+                              <span className="truncate font-medium text-foreground">
+                                {countryName}
+                              </span>
+                              {countryName.toUpperCase() !== rawCode && (
+                                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/75">
+                                  {rawCode}
+                                </span>
+                              )}
+                            </span>
+                            <span className="relative z-10 shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                              <span className="font-semibold text-foreground">
+                                {Math.round(c.clicks).toLocaleString()}
+                              </span>{' '}
+                              {t('gsc.kpi.clicks')} · {c.ctr_pct.toFixed(1)}% · #{c.position.toFixed(1)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })() : (
                   <div className="py-6 text-center text-xs text-muted-foreground">
                     {t('gsc.emptyData')}
                   </div>

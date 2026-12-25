@@ -47,9 +47,20 @@ import {
 } from '@/lib/api';
 import { useT } from '@/lib/app-i18n';
 
+const relativeTimeCache = new Map<string, Intl.RelativeTimeFormat>();
+
+function getRelativeTimeFormat(locale: string): Intl.RelativeTimeFormat {
+  let fmt = relativeTimeCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.RelativeTimeFormat(locale || undefined, { style: 'short' });
+    relativeTimeCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
 function formatAgo(ts: number): string {
   const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  const fmt = new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, { style: 'short' });
+  const fmt = getRelativeTimeFormat(document.documentElement.lang || '');
   if (sec < 60) return fmt.format(-sec, 'second');
   if (sec < 3600) return fmt.format(-Math.floor(sec / 60), 'minute');
   if (sec < 86_400) return fmt.format(-Math.floor(sec / 3600), 'hour');
@@ -468,21 +479,31 @@ export function ProfilesPage({
   const t = useT();
   const timezone = useProjectTimezone();
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [profiles, setProfiles] = useState<ProfileSummaryDto[]>([]);
   const [totalProfiles, setTotalProfiles] = useState(0);
   const [selectedProfile, setSelectedProfile] = useState<ProfileSummaryDto | null>(null);
   const [timeline, setTimeline] = useState<TimelinePageDto | null>(null);
   const [appliedInitialId, setAppliedInitialId] = useState<string | null>(null);
 
-  const loadProfiles = useCallback(async () => {
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 220);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const loadProfiles = useCallback(async (signal?: AbortSignal) => {
     if (!clientId) return;
     try {
-      const res = await trackdockApi.queryProfiles(clientId, search, 60, 0);
+      const res = await trackdockApi.queryProfiles(clientId, debouncedSearch, 60, 0, signal);
+      if (signal?.aborted) return;
       let list = res.profiles;
       const shouldApplyInitial = Boolean(initialProfileId && initialProfileId !== appliedInitialId);
       if (shouldApplyInitial && initialProfileId && !list.some((p) => p.profile_id === initialProfileId)) {
         // Deep-linked profile may be anonymous or beyond page 1: fetch exact match or synthesize stub so timeline loads.
-        const exact = await trackdockApi.queryProfiles(clientId, initialProfileId, 5, 0).catch(() => null);
+        const exact = await trackdockApi
+          .queryProfiles(clientId, initialProfileId, 5, 0, signal)
+          .catch(() => null);
+        if (signal?.aborted) return;
         const found = exact?.profiles.find((p) => p.profile_id === initialProfileId);
         const stub: ProfileSummaryDto = found ?? {
           profile_id: initialProfileId,
@@ -516,23 +537,30 @@ export function ProfilesPage({
         return list[0] ?? null;
       });
     } catch (err) {
+      if (signal?.aborted) return;
       toast.error(err instanceof Error ? err.message : 'Failed to load profiles');
     }
-  }, [clientId, search, initialProfileId, appliedInitialId]);
+  }, [clientId, debouncedSearch, initialProfileId, appliedInitialId]);
 
   useEffect(() => {
-    void loadProfiles();
+    const controller = new AbortController();
+    void loadProfiles(controller.signal);
+    return () => controller.abort();
   }, [loadProfiles, refreshTick]);
 
   useEffect(() => {
     setTimeline(null);
     if (!clientId || !selectedProfile) return;
-    let active = true;
+    const controller = new AbortController();
     void trackdockApi
-      .profileTimeline(clientId, selectedProfile.profile_id, 80)
-      .then((page) => { if (active) setTimeline(page); })
-      .catch(() => { if (active) setTimeline(null); });
-    return () => { active = false; };
+      .profileTimeline(clientId, selectedProfile.profile_id, 80, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted) setTimeline(page);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setTimeline(null);
+      });
+    return () => controller.abort();
   }, [clientId, selectedProfile]);
 
   const latestNetwork = timeline?.events.find((event) => event.network_provider || event.asn);

@@ -6,7 +6,8 @@ import worldAtlas from 'world-atlas/countries-110m.json';
 import { countryCodeToFlag } from '@/components/analytics-icons';
 import { Button } from '@/components/motion/button/base';
 import type { BreakdownRowDto } from '@/lib/api';
-import { useT } from '@/lib/app-i18n';
+import { useAppI18n } from '@/lib/app-i18n';
+import { formatCountryName } from '@/lib/country-codes';
 
 // Full ISO 3166-1 numeric (world-atlas 110m feature id) -> ISO-2 country code map
 const NUMERIC_TO_ISO2: Record<string, string> = {
@@ -33,18 +34,6 @@ const NUMERIC_TO_ISO2: Record<string, string> = {
   '792': 'TR', '795': 'TM', '800': 'UG', '804': 'UA', '807': 'MK', '818': 'EG', '826': 'GB', '834': 'TZ',
   '840': 'US', '854': 'BF', '858': 'UY', '860': 'UZ', '862': 'VE', '887': 'YE', '894': 'ZM',
 };
-
-const regionDisplayNames =
-  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
-    ? new Intl.DisplayNames(['en'], { type: 'region' })
-    : null;
-
-const ISO2_LABELS: Record<string, string> = Object.fromEntries(
-  Object.values(NUMERIC_TO_ISO2).map((code) => [
-    code,
-    (regionDisplayNames && regionDisplayNames.of(code)) || code,
-  ]),
-);
 
 // Explicit [lon, lat] fallback for city-states/small territories absent from 110m polygons (e.g. SG, HK)
 const SMALL_TERRITORY_COORDS: Record<string, [number, number]> = {
@@ -84,6 +73,72 @@ interface CountryGeometry {
 const VIEW_W = 960;
 const VIEW_H = 440;
 
+interface CachedWorldGeometry {
+  geometries: CountryGeometry[];
+  centroidByIso2: Map<string, [number, number]>;
+}
+
+let cachedWorldGeometry: CachedWorldGeometry | null = null;
+
+// TopoJSON decoding + Natural Earth projection is static for the lifetime of the page;
+// caching at module level avoids recomputing 170+ SVG paths across tab/view toggles.
+function getWorldGeometry(): CachedWorldGeometry {
+  if (cachedWorldGeometry) return cachedWorldGeometry;
+  const atlas = worldAtlas as unknown as Parameters<typeof feature>[0] & {
+    objects: { countries: Parameters<typeof feature>[1] };
+  };
+  const fc = feature(atlas, atlas.objects.countries) as unknown as {
+    type: 'FeatureCollection';
+    features: Array<{
+      id?: string | number;
+      properties?: { name?: string };
+      geometry: GeoPermissibleObjects;
+    }>;
+  };
+  // Exclude Antarctica (010) so populated regions fill the viewport cleanly like OpenPanel.
+  const inhabited = {
+    type: 'FeatureCollection' as const,
+    features: fc.features.filter((f) => String(f.id ?? '').padStart(3, '0') !== '010'),
+  };
+  const projection = geoNaturalEarth1().fitExtent(
+    [
+      [16, 12],
+      [VIEW_W - 16, VIEW_H - 12],
+    ],
+    inhabited as unknown as GeoPermissibleObjects,
+  );
+  const pathGen = geoPath(projection);
+
+  const list: CountryGeometry[] = [];
+  const centroids = new Map<string, [number, number]>();
+
+  for (const f of inhabited.features) {
+    const numericId = String(f.id ?? '').padStart(3, '0');
+    const iso2 = NUMERIC_TO_ISO2[numericId] ?? null;
+    const geoObj = f as unknown as GeoPermissibleObjects;
+    const d = pathGen(geoObj) ?? '';
+    if (!d) continue;
+    const c = pathGen.centroid(geoObj);
+    const centroid: [number, number] =
+      Number.isFinite(c[0]) && Number.isFinite(c[1]) ? [c[0], c[1]] : [VIEW_W / 2, VIEW_H / 2];
+    const name = (f.properties?.name as string | undefined) ?? iso2 ?? numericId;
+    list.push({ numericId, iso2, name, d, centroid });
+    if (iso2) {
+      centroids.set(iso2, centroid);
+    }
+  }
+
+  for (const [iso2, lonLat] of Object.entries(SMALL_TERRITORY_COORDS)) {
+    const projected = projection(lonLat);
+    if (projected && Number.isFinite(projected[0]) && Number.isFinite(projected[1])) {
+      centroids.set(iso2, [projected[0], projected[1]]);
+    }
+  }
+
+  cachedWorldGeometry = { geometries: list, centroidByIso2: centroids };
+  return cachedWorldGeometry;
+}
+
 export function RealtimeWorldMap({
   countries,
   pulses,
@@ -93,7 +148,7 @@ export function RealtimeWorldMap({
   unitLabel,
   accent = 'emerald',
 }: RealtimeWorldMapProps) {
-  const t = useT();
+  const { t, locale } = useAppI18n();
   const patternPrefix = useId().replace(/:/g, '');
   const dotsId = `${patternPrefix}-dots`;
   const activeDotsId = `${patternPrefix}-dots-active`;
@@ -106,64 +161,7 @@ export function RealtimeWorldMap({
     y: number;
   } | null>(null);
 
-  const { geometries, centroidByIso2 } = useMemo(() => {
-    const atlas = worldAtlas as unknown as Parameters<typeof feature>[0] & {
-      objects: { countries: Parameters<typeof feature>[1] };
-    };
-    const fc = feature(atlas, atlas.objects.countries) as unknown as {
-      type: 'FeatureCollection';
-      features: Array<{
-        id?: string | number;
-        properties?: { name?: string };
-        geometry: GeoPermissibleObjects;
-      }>;
-    };
-    // Exclude Antarctica (010) so populated regions fill the viewport cleanly like OpenPanel.
-    const inhabited = {
-      type: 'FeatureCollection' as const,
-      features: fc.features.filter((f) => String(f.id ?? '').padStart(3, '0') !== '010'),
-    };
-    const projection = geoNaturalEarth1().fitExtent(
-      [
-        [16, 12],
-        [VIEW_W - 16, VIEW_H - 12],
-      ],
-      inhabited as unknown as GeoPermissibleObjects,
-    );
-    const pathGen = geoPath(projection);
-
-    const list: CountryGeometry[] = [];
-    const centroids = new Map<string, [number, number]>();
-
-    for (const f of inhabited.features) {
-      const numericId = String(f.id ?? '').padStart(3, '0');
-      const iso2 = NUMERIC_TO_ISO2[numericId] ?? null;
-      const geoObj = f as unknown as GeoPermissibleObjects;
-      const d = pathGen(geoObj) ?? '';
-      if (!d) continue;
-      const c = pathGen.centroid(geoObj);
-      const centroid: [number, number] =
-        Number.isFinite(c[0]) && Number.isFinite(c[1]) ? [c[0], c[1]] : [VIEW_W / 2, VIEW_H / 2];
-      const name =
-        (iso2 ? ISO2_LABELS[iso2] : undefined) ??
-        (f.properties?.name as string | undefined) ??
-        iso2 ??
-        numericId;
-      list.push({ numericId, iso2, name, d, centroid });
-      if (iso2) {
-        centroids.set(iso2, centroid);
-      }
-    }
-
-    for (const [iso2, lonLat] of Object.entries(SMALL_TERRITORY_COORDS)) {
-      const projected = projection(lonLat);
-      if (projected && Number.isFinite(projected[0]) && Number.isFinite(projected[1])) {
-        centroids.set(iso2, [projected[0], projected[1]]);
-      }
-    }
-
-    return { geometries: list, centroidByIso2: centroids };
-  }, []);
+  const { geometries, centroidByIso2 } = useMemo(() => getWorldGeometry(), []);
 
   const countByIso2 = useMemo(() => {
     const map = new Map<string, number>();
@@ -197,14 +195,14 @@ export function RealtimeWorldMap({
       if (!pos) continue;
       out.push({
         iso2,
-        name: ISO2_LABELS[iso2] ?? iso2,
+        name: formatCountryName(iso2, locale),
         count,
         x: pos[0],
         y: pos[1],
       });
     }
     return out;
-  }, [countByIso2, centroidByIso2]);
+  }, [countByIso2, centroidByIso2, locale]);
 
   const activePulses = useMemo(() => {
     const out: Array<LiveMapPulse & { x: number; y: number }> = [];
@@ -227,10 +225,12 @@ export function RealtimeWorldMap({
 
   return (
     <div className="group/map relative overflow-hidden">
-      {/* Subtle Zoom Controls (revealed cleanly on hover or when zoomed) */}
+      {/* Subtle Zoom Controls (always visible on touch/zoomed; hover/focus on desktop) */}
       <div
         className={`absolute right-1 top-1 z-10 flex items-center gap-1 transition-opacity duration-200 ${
-          zoom > 1 ? 'opacity-100' : 'opacity-0 group-hover/map:opacity-100'
+          zoom > 1
+            ? 'opacity-100'
+            : 'opacity-100 sm:opacity-0 sm:group-hover/map:opacity-100 sm:group-focus-within/map:opacity-100'
         }`}
       >
         <Button
@@ -314,7 +314,7 @@ export function RealtimeWorldMap({
                   if (g.iso2) {
                     setHovered({
                       iso2: g.iso2,
-                      name: g.name,
+                      name: formatCountryName(g.iso2, locale),
                       visitors: count,
                       x: g.centroid[0],
                       y: g.centroid[1],

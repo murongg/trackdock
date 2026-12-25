@@ -75,44 +75,94 @@ export function RevenuePage({
       const filters = unit && (unit !== 'XXX' || units.length > 1)
         ? [{ field: { kind: 'column' as const, name: 'currency' }, op: 'eq', value: unit }]
         : [];
-      const [mRes, tRes, chRes, dimRes, evRes] = await Promise.all([
+      const [mRes, tRes, chRes, evRes] = await Promise.all([
         units.length > 1 ? trackdockApi.queryMetrics(clientId, dateRange, [...revFilter, ...filters], true, signal) : all,
-        trackdockApi.queryTrends(clientId, {
-          range: dateRange,
-          bucket: getDefaultBucket(range, Date.now(), timezone),
-          series: [
-            {
-              id: 'revenue',
-              event_name: '$revenue',
-              agg: 'sum',
-              agg_field: { kind: 'column', name: 'revenue' },
-              filters,
-            },
-            {
-              id: 'paying_users',
-              event_name: '$revenue',
-              agg: 'unique_users',
-              agg_field: null,
-              filters,
-            },
-            {
-              id: 'orders',
-              event_name: '$revenue',
-              agg: 'count',
-              agg_field: null,
-              filters,
-            },
-          ],
-        }),
-        trackdockApi.queryBreakdown(clientId, {
-          range: dateRange,
-          event_name: '$revenue',
-          filters,
-          dimension: { kind: 'column', name: 'channel' },
-          agg: 'sum',
-          limit: 6,
-        }),
-        trackdockApi.queryBreakdown(clientId, {
+        trackdockApi.queryTrends(
+          clientId,
+          {
+            range: dateRange,
+            bucket: getDefaultBucket(range, Date.now(), timezone),
+            series: [
+              {
+                id: 'revenue',
+                event_name: '$revenue',
+                agg: 'sum',
+                agg_field: { kind: 'column', name: 'revenue' },
+                filters,
+              },
+              {
+                id: 'paying_users',
+                event_name: '$revenue',
+                agg: 'unique_users',
+                agg_field: null,
+                filters,
+              },
+              {
+                id: 'orders',
+                event_name: '$revenue',
+                agg: 'count',
+                agg_field: null,
+                filters,
+              },
+            ],
+          },
+          signal,
+        ),
+        trackdockApi.queryBreakdown(
+          clientId,
+          {
+            range: dateRange,
+            event_name: '$revenue',
+            filters,
+            dimension: { kind: 'column', name: 'channel' },
+            agg: 'sum',
+            limit: 6,
+          },
+          signal,
+        ),
+        trackdockApi.queryEvents(
+          clientId,
+          {
+            range: dateRange,
+            event_name: '$revenue',
+            filters,
+            limit: 60,
+          },
+          signal,
+        ),
+      ]);
+      if (signal.aborted) return;
+      setCurrencies(units);
+      setCurrency(unit);
+      setMetrics(mRes);
+      setRevTrend(tRes);
+      setByChannel(chRes.rows.filter(row => row.value > 0));
+      setTxns(evRes.events);
+    } catch (err) {
+      if (signal.aborted) return;
+      toast.error(err instanceof Error ? err.message : 'Failed to load revenue analytics');
+    }
+  }, [timezone, clientId, range, selected]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRevenue(controller.signal);
+    return () => controller.abort();
+  }, [loadRevenue, refreshTick]);
+
+  // Isolate dimension breakdown fetch so switching `dimTab` only refetches this single chart.
+  useEffect(() => {
+    if (!clientId) return;
+    const controller = new AbortController();
+    const dateRange = buildDateRange(range, Date.now(), timezone);
+    const filters =
+      currency && (currency !== 'XXX' || currencies.length > 1)
+        ? [{ field: { kind: 'column' as const, name: 'currency' }, op: 'eq', value: currency }]
+        : [];
+    void trackdockApi
+      .queryBreakdown(
+        clientId,
+        {
           range: dateRange,
           event_name: '$revenue',
           filters,
@@ -121,33 +171,18 @@ export function RevenuePage({
             : { kind: 'column', name: dimTab },
           agg: 'sum',
           limit: 8,
-        }),
-        trackdockApi.queryEvents(clientId, {
-          range: dateRange,
-          event_name: '$revenue',
-          filters,
-          limit: 60,
-        }),
-      ]);
-      if (signal.aborted) return;
-      setCurrencies(units);
-      setCurrency(unit);
-      setMetrics(mRes);
-      setRevTrend(tRes);
-      setByChannel(chRes.rows.filter(row => row.value > 0));
-      setByDim(dimRes.rows);
-      setTxns(evRes.events);
-    } catch (err) {
-      if (signal.aborted) return;
-      toast.error(err instanceof Error ? err.message : 'Failed to load revenue analytics');
-    }
-  }, [timezone, clientId, range, dimTab, selected]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadRevenue(controller.signal);
+        },
+        controller.signal,
+      )
+      .then((res) => {
+        if (!controller.signal.aborted) setByDim(res.rows);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        toast.error(err instanceof Error ? err.message : 'Failed to load revenue breakdown');
+      });
     return () => controller.abort();
-  }, [loadRevenue, refreshTick]);
+  }, [clientId, timezone, range, dimTab, currency, currencies.length, refreshTick]);
 
   const { categories, revVals, userVals, arpuVals, aovVals } = useMemo(() => {
     const byId = new Map((revTrend?.series ?? []).map((s) => [s.id, s]));

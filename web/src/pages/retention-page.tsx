@@ -87,31 +87,38 @@ export function RetentionPage({
     }
   }, [dashboards, targetDash]);
 
-  const loadRetention = useCallback(async () => {
+  const loadRetention = useCallback(async (signal?: AbortSignal) => {
     if (!clientId) return;
     setLoading(true);
     try {
       const effectiveRange = resolveRetentionRange(range, Date.now(), timezone);
-      const res = await trackdockApi.queryRetention(clientId, {
-        range: buildDateRange(effectiveRange, Date.now(), timezone),
-        start_event: { label: startEvent, event_name: startEvent, filters: [] },
-        return_event:
-          returnEvent === 'any'
-            ? null
-            : { label: returnEvent, event_name: returnEvent, filters: [] },
-        period,
-        periods,
-      });
-      setResult(res);
+      const res = await trackdockApi.queryRetention(
+        clientId,
+        {
+          range: buildDateRange(effectiveRange, Date.now(), timezone),
+          start_event: { label: startEvent, event_name: startEvent, filters: [] },
+          return_event:
+            returnEvent === 'any'
+              ? null
+              : { label: returnEvent, event_name: returnEvent, filters: [] },
+          period,
+          periods,
+        },
+        signal,
+      );
+      if (!signal?.aborted) setResult(res);
     } catch (err) {
+      if (signal?.aborted) return;
       toast.error(err instanceof Error ? err.message : 'Retention query failed');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [timezone, clientId, range, startEvent, returnEvent, period, periods]);
 
   useEffect(() => {
-    void loadRetention();
+    const controller = new AbortController();
+    void loadRetention(controller.signal);
+    return () => controller.abort();
   }, [loadRetention, refreshTick]);
 
   const cohorts = result?.cohorts ?? [];

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '@/components/motion/button/base';
+import { Input } from '@/components/motion/input';
 import {
   buildDateRange,
   toFieldRef,
@@ -443,8 +444,18 @@ export function OverviewFilterPanel({
     );
   };
 
+  const handlePanelKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    }
+  };
+
   return (
-    <div className="mt-3 overflow-hidden rounded-2xl border border-border/80 bg-card shadow-lg">
+    <div
+      onKeyDown={handlePanelKeyDown}
+      className="mt-3 overflow-hidden rounded-2xl border border-border/80 bg-card shadow-lg"
+    >
       {/* Top Quick Presets Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -487,14 +498,14 @@ export function OverviewFilterPanel({
       <div className="grid divide-y divide-border/75 md:grid-cols-[240px_1fr] md:divide-x md:divide-y-0">
         {/* Left Pane: Searchable Grouped Dimensions */}
         <div className="flex flex-col">
-          <div className="relative border-b border-border/70 px-3 py-2">
-            <Search className="pointer-events-none absolute top-1/2 left-3.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="text"
+          <div className="border-b border-border/70 px-2.5 py-1.5">
+            <Input
+              size="xs"
               value={fieldSearch}
-              onChange={(e) => setFieldSearch(e.target.value)}
+              onChange={setFieldSearch}
               placeholder={t('overview.filter.searchFields')}
-              className="w-full bg-transparent pl-6 text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
+              leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+              classNames={{ field: 'border-0 bg-transparent ring-0' }}
             />
           </div>
           <div className="max-h-72 space-y-2.5 overflow-y-auto p-2">
@@ -551,12 +562,16 @@ export function OverviewFilterPanel({
                   <span className="border-r border-border/70 bg-muted/30 px-2.5 py-1.5 font-mono text-xs text-muted-foreground">
                     props.
                   </span>
-                  <input
-                    type="text"
+                  <Input
+                    size="sm"
                     value={customPropKey}
-                    onChange={(e) => setCustomPropKey(e.target.value)}
+                    onChange={setCustomPropKey}
                     placeholder={t('overview.filter.customPropPlaceholder')}
-                    className="w-full bg-transparent px-2.5 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
+                    className="flex-1"
+                    classNames={{
+                      field: 'border-0 bg-transparent ring-0',
+                      input: 'font-mono text-xs',
+                    }}
                   />
                 </div>
                 <p className="text-[11px] text-muted-foreground/80">
@@ -630,13 +645,13 @@ export function OverviewFilterPanel({
                 )}
 
                 {/* Value Search / Entry Box */}
-                <div className="relative flex items-center rounded-xl border border-border/80 bg-background/60 focus-within:border-blue-500/60">
-                  <Search className="pointer-events-none ml-3 size-3.5 shrink-0 text-muted-foreground" />
-                  <input
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    size="sm"
                     type={activeFieldMeta.numeric ? 'number' : 'text'}
                     step="any"
                     value={valueInput}
-                    onChange={(e) => setValueInput(e.target.value)}
+                    onChange={setValueInput}
                     onKeyDown={(e) => {
                       if (e.key !== 'Enter') return;
                       e.preventDefault();
@@ -652,19 +667,23 @@ export function OverviewFilterPanel({
                         ? t('overview.filter.numericPlaceholder')
                         : t('overview.filter.searchValues')
                     }
-                    className="w-full bg-transparent px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
+                    leftIcon={<Search className="size-3.5 text-muted-foreground" />}
+                    className="flex-1"
+                    classNames={{ field: 'rounded-xl bg-background/60' }}
                   />
                   {isMulti && valueInput.trim() && (
-                    <button
-                      type="button"
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-8 px-2"
                       onClick={() => {
                         toggleMultiValue(valueInput.trim());
                         setValueInput('');
                       }}
-                      className="mr-1.5 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-muted/60 px-2 py-1 text-[11px] text-foreground hover:bg-muted"
+                      aria-label={t('overview.filter.searchValues')}
                     >
-                      <Plus className="size-3" />
-                    </button>
+                      <Plus className="size-3.5" />
+                    </Button>
                   )}
                 </div>
 

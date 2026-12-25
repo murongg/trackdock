@@ -274,10 +274,14 @@ export function SaasPillBarChart({
                 : 0.22 + progress * 0.44;
 
           return (
-            <div
+            <button
               key={`${col.label}_${idx}`}
+              type="button"
               onMouseEnter={() => setHoveredIdx(idx)}
-              className="group flex cursor-pointer flex-col items-center gap-2"
+              onFocus={() => setHoveredIdx(idx)}
+              onClick={() => setHoveredIdx(idx)}
+              aria-label={`${col.label}: ${formatValue(col.value)}`}
+              className="group flex cursor-pointer flex-col items-center gap-2 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <div className="flex h-44 w-full items-end overflow-hidden rounded-xl border border-border/45 bg-foreground/[0.03] p-[2px] transition-colors group-hover:border-border-strong dark:bg-white/[0.025]">
                 <div
@@ -298,7 +302,7 @@ export function SaasPillBarChart({
               >
                 {col.label}
               </span>
-            </div>
+            </button>
           );
         })}
       </div>

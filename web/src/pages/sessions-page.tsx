@@ -1,6 +1,7 @@
 import { useProjectTimezone, projectTime } from '@/lib/timezone';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -19,6 +20,14 @@ import {
 import { AnimatedBadge } from '@/components/motion/animated-badge';
 import { Button } from '@/components/motion/button/base';
 import { CopyButton } from '@/components/motion/copy-button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/motion/dropdown-menu';
 import { Input } from '@/components/motion/input';
 import { BeSelect } from '@/components/openpanel-layout';
 import {
@@ -30,6 +39,7 @@ import {
   type TimeRangeKey,
 } from '@/lib/api';
 import { useAppI18n, useT } from '@/lib/app-i18n';
+import { formatCountryName } from '@/lib/country-codes';
 import { getProjectProfile, normalizeProjectType } from '@/lib/project-type-profile';
 
 type ColumnKey =
@@ -160,11 +170,23 @@ function formatDuration(ms: number): string {
   return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
 }
 
+const rtfCache = new Map<string, Intl.RelativeTimeFormat>();
+
+function getRelativeTimeFormat(locale: string): Intl.RelativeTimeFormat | null {
+  if (typeof Intl === 'undefined' || typeof Intl.RelativeTimeFormat !== 'function') return null;
+  let fmt = rtfCache.get(locale);
+  if (!fmt) {
+    fmt = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+    rtfCache.set(locale, fmt);
+  }
+  return fmt;
+}
+
 function formatRelativeTime(tsMs: number, locale: string, timezone: string): string {
   const diffSec = Math.round((tsMs - Date.now()) / 1000);
   const absSec = Math.abs(diffSec);
-  if (typeof Intl !== 'undefined' && typeof Intl.RelativeTimeFormat === 'function') {
-    const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const rtf = getRelativeTimeFormat(locale);
+  if (rtf) {
     if (absSec < 60) return rtf.format(diffSec, 'second');
     if (absSec < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
     if (absSec < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
@@ -176,14 +198,7 @@ function formatRelativeTime(tsMs: number, locale: string, timezone: string): str
 function formatCountryLabel(code: string, locale: string): string {
   const upper = (code || '').trim().toUpperCase();
   if (!upper) return '—';
-  if (/^[A-Z]{2}$/.test(upper) && typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
-    try {
-      return new Intl.DisplayNames([locale], { type: 'region' }).of(upper) ?? upper;
-    } catch {
-      return upper;
-    }
-  }
-  return code;
+  return formatCountryName(upper, locale);
 }
 
 export function SessionsPage({
@@ -215,12 +230,10 @@ export function SessionsPage({
   const [osFilter, setOsFilter] = useState('');
   const [browserFilter, setBrowserFilter] = useState('');
 
-  const [showViewMenu, setShowViewMenu] = useState(false);
   const [visibleCols, setVisibleCols] = useState<Record<ColumnKey, boolean>>({
     ...DEFAULT_VISIBLE_COLUMNS,
     ...profile.sessions.defaultVisibleCols,
   });
-  const viewMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setVisibleCols({
@@ -254,17 +267,6 @@ export function SessionsPage({
   useEffect(() => {
     setPage(0);
   }, [range, bounceFilter, channelFilter, countryFilter, osFilter, browserFilter, clientId]);
-
-  useEffect(() => {
-    if (!showViewMenu) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (viewMenuRef.current && !viewMenuRef.current.contains(e.target as Node)) {
-        setShowViewMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [showViewMenu]);
 
   useEffect(() => {
     if (!clientId) return;
@@ -348,6 +350,7 @@ export function SessionsPage({
           ],
           limit: 100,
         },
+        ctrl.signal,
       )
       .then((res) => {
         if (!cancelled) {
@@ -462,37 +465,31 @@ export function SessionsPage({
           )}
         </div>
 
-        <div className="relative" ref={viewMenuRef}>
-          <Button size="sm" variant="outline" onClick={() => setShowViewMenu((v) => !v)}>
-            <SlidersHorizontal className="size-3.5" />
-            {t('sessions.view')}
-          </Button>
-          {showViewMenu && (
-            <div className="absolute right-0 top-full z-30 mt-1.5 w-48 rounded-lg border border-border bg-popover p-2 shadow-lg">
-              <div className="mb-1.5 px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {t('sessions.columns')}
-              </div>
-              <div className="space-y-0.5">
-                {ALL_COLUMNS.map((col) => (
-                  <label
-                    key={col}
-                    className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-muted/60"
-                  >
-                    <input
-                      type="checkbox"
-                      className="size-3.5 rounded border-border accent-blue-500"
-                      checked={visibleCols[col]}
-                      onChange={(e) =>
-                        setVisibleCols((prev) => ({ ...prev, [col]: e.target.checked }))
-                      }
-                    />
-                    <span>{colLabel(col)}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger>
+            <Button size="sm" variant="outline">
+              <SlidersHorizontal className="size-3.5" />
+              {t('sessions.view')}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuLabel>{t('sessions.columns')}</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {ALL_COLUMNS.map((col) => (
+              <DropdownMenuItem
+                key={col}
+                closeOnSelect={false}
+                onSelect={() =>
+                  setVisibleCols((prev) => ({ ...prev, [col]: !prev[col] }))
+                }
+                className="justify-between"
+              >
+                <span>{colLabel(col)}</span>
+                {visibleCols[col] && <Check className="size-3.5 text-foreground" />}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       {/* Expandable Filters Bar */}

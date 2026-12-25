@@ -1,5 +1,5 @@
 import { useProjectTimezone, bucketLabels, projectDate } from '@/lib/timezone';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -52,8 +52,11 @@ import { DonutChart, DonutChartCenter, DonutChartLegend, DonutChartPlot } from '
 import { HeatCalendar } from '@/components/charts/heat-calendar';
 import { LineChart } from '@/components/charts/line-chart';
 import { Sparkline } from '@/components/charts/sparkline';
-import { RealtimeWorldMap } from '@/components/realtime-world-map';
 import { toast } from '@/components/motion/animated-toast-stack';
+
+const RealtimeWorldMap = lazy(() =>
+  import('@/components/realtime-world-map').then((m) => ({ default: m.RealtimeWorldMap })),
+);
 import { Button } from '@/components/motion/button/base';
 import { CopyButton } from '@/components/motion/copy-button';
 import {
@@ -442,8 +445,11 @@ export function OverviewPage({
     () => Object.keys(metrics?.revenue_by_currency ?? {}).sort(),
     [metrics],
   );
-  const revenueUnitsKey = revenueUnits.join(',');
+  const isMultiCurrency = revenueUnits.length > 1;
 
+  // Fire trends in parallel with metrics instead of gating on `metricsQuery.isFetched`.
+  // Single-currency / zero-revenue projects keep `isMultiCurrency === false` across the fetch
+  // so no second request occurs; multi-currency projects drop the summed revenue curve once detected.
   const trendsQuery = useQuery({
     queryKey: [
       'overview-trends',
@@ -454,20 +460,12 @@ export function OverviewPage({
       comparePeriod,
       projectType,
       filterKey,
-      revenueUnitsKey,
+      isMultiCurrency,
       windowRefreshTick,
     ] as const,
-    enabled: Boolean(clientId) && metricsQuery.isFetched,
+    enabled: Boolean(clientId),
     placeholderData: keepSameProjectData,
     queryFn: async ({ signal }): Promise<{ trends: TrendResultDto; prevTrends: TrendResultDto | null }> => {
-      const revenueFilters =
-        revenueUnits.length === 1 && revenueUnits[0] !== 'XXX'
-          ? [
-              ...filterRules,
-              { field: { kind: 'column' as const, name: 'currency' }, op: 'eq', value: revenueUnits[0] },
-            ]
-          : filterRules;
-
       // Batch all KPI card sparkline series into a single `queryTrends` call so every KPI tile
       // displays real per-bucket trends and switching the active metric tab updates instantaneously.
       const seriesReq: Array<{
@@ -517,13 +515,13 @@ export function OverviewPage({
             ]
           : []),
       ];
-      if (revenueUnits.length <= 1) {
+      if (!isMultiCurrency) {
         seriesReq.push({
           id: 'kpi_revenue',
           event_name: '$revenue',
           agg: 'sum',
           agg_field: { kind: 'column' as const, name: 'revenue' },
-          filters: revenueFilters,
+          filters: filterRules,
         });
       }
 
@@ -534,13 +532,6 @@ export function OverviewPage({
         timezone: dateRange.timezone,
       };
 
-      const prevRevUnits = Object.keys(metrics?.previous?.revenue_by_currency ?? {});
-      const canQueryPrevRevenue =
-        revenueUnits.length === 1 || (revenueUnits.length === 0 && prevRevUnits.length <= 1);
-      const prevSeriesReq = canQueryPrevRevenue
-        ? seriesReq
-        : seriesReq.filter((s) => s.id !== 'kpi_revenue');
-
       const [trendsRes, prevTrendsRes] = await Promise.all([
         trackdockApi.queryTrends(
           clientId,
@@ -550,7 +541,7 @@ export function OverviewPage({
         comparePeriod
           ? trackdockApi.queryTrends(
               clientId,
-              { range: prevDateRange, bucket: interval, series: prevSeriesReq },
+              { range: prevDateRange, bucket: interval, series: seriesReq },
               signal,
             )
           : Promise.resolve(null),
@@ -1382,27 +1373,35 @@ export function OverviewPage({
 
   const renderGeoMap = () => (
     <div className="flex h-full min-h-0 flex-1 flex-col justify-center">
-      <RealtimeWorldMap
-        countries={mapCountryRows}
-        pulses={[]}
-        selectedCountry={selectedCountry}
-        onSelectCountry={(iso2) => {
-          if (iso2) {
-            toggleFilter('country', iso2);
-          } else if (selectedCountry) {
-            toggleFilter('country', selectedCountry);
-          }
-        }}
-        heightClass="h-[276px]"
-        accent="blue"
-        unitLabel={
-          normalizedType === 'backend'
-            ? t('common.activeProfiles')
-            : normalizedType === 'app'
-              ? t('common.activeUsers')
-              : t('common.visitors')
+      <Suspense
+        fallback={
+          <div className="flex h-[276px] items-center justify-center text-xs text-muted-foreground">
+            {t('common.loading')}
+          </div>
         }
-      />
+      >
+        <RealtimeWorldMap
+          countries={mapCountryRows}
+          pulses={[]}
+          selectedCountry={selectedCountry}
+          onSelectCountry={(iso2) => {
+            if (iso2) {
+              toggleFilter('country', iso2);
+            } else if (selectedCountry) {
+              toggleFilter('country', selectedCountry);
+            }
+          }}
+          heightClass="h-[276px]"
+          accent="blue"
+          unitLabel={
+            normalizedType === 'backend'
+              ? t('common.activeProfiles')
+              : normalizedType === 'app'
+                ? t('common.activeUsers')
+                : t('common.visitors')
+          }
+        />
+      </Suspense>
     </div>
   );
 

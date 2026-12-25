@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Icon, type IconifyIcon } from '@iconify/react';
+import { countryCodeToFlag } from '@/lib/country-codes';
 // Official full-color brand icons (bundled locally via Vite tree-shaking; zero CDN calls)
 import androidIcon from '@iconify-icons/logos/android-icon';
 import arcIcon from '@iconify-icons/logos/arc';
@@ -423,11 +424,51 @@ export function PageRowIcon({ projectDomain }: { projectDomain?: string | null }
   );
 }
 
-export function countryCodeToFlag(code: string): string | null {
-  const c = code.trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(c)) return null;
-  const base = 0x1f1e6;
-  return String.fromCodePoint(base + c.charCodeAt(0) - 65, base + c.charCodeAt(1) - 65);
+export { countryCodeToFlag };
+
+export function CrawlerBrandIcon({ botName }: { botName: string }) {
+  const lc = botName.trim().toLowerCase();
+  if (lc.includes('oai') || lc.includes('gpt') || lc.includes('chatgpt') || lc.includes('openai')) {
+    return <BrandGlyph spec={{ icon: openaiSimpleIcon, className: 'text-foreground' }} size={14} />;
+  }
+  if (lc.includes('claude') || lc.includes('anthropic')) {
+    return <BrandGlyph spec={{ icon: claudeIcon }} size={14} />;
+  }
+  if (lc.includes('perplexity')) {
+    return <BrandGlyph spec={{ icon: perplexityIcon }} size={14} />;
+  }
+  if (lc.includes('gemini')) {
+    return <BrandGlyph spec={{ icon: googleGeminiIcon }} size={14} />;
+  }
+  if (lc.includes('google')) {
+    return <BrandGlyph spec={{ icon: googleIcon }} size={14} />;
+  }
+  if (lc.includes('bing') || lc.includes('msnbot')) {
+    return <BrandGlyph spec={{ icon: bingIcon }} size={14} />;
+  }
+  if (lc.includes('apple')) {
+    return <BrandGlyph spec={{ icon: appleSimpleIcon, className: 'text-foreground/90' }} size={14} />;
+  }
+  if (lc.includes('duck')) {
+    return <BrandGlyph spec={{ icon: duckduckgoIcon }} size={14} />;
+  }
+  if (lc.includes('yandex')) {
+    return <BrandGlyph spec={{ icon: yandexIcon }} size={14} />;
+  }
+  if (lc.includes('baidu')) {
+    return <BrandGlyph spec={{ icon: baiduSimpleIcon, className: 'text-[#2932E1] dark:text-[#4E6EF2]' }} size={14} />;
+  }
+  if (lc.includes('deepseek')) {
+    return <BrandGlyph spec={{ icon: deepseekIcon }} size={14} />;
+  }
+  if (lc.includes('brave')) {
+    return <BrandGlyph spec={{ icon: braveIcon }} size={14} />;
+  }
+  return (
+    <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+      <Bot className="size-3.5" />
+    </span>
+  );
 }
 
 export function GeoRowIcon({

@@ -911,94 +911,175 @@ function OrgLayoutShell() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [navigate, orgSlug, projectSlug, projects, projectId]);
 
-  const topology = health?.topology ?? {
-    meta: 'sqlite',
-    events: 'sqlite',
-    queue: 'in_process_wal',
-    cache: 'moka',
-    storage: 'local_fs',
-  };
+  const topology = useMemo(
+    () =>
+      health?.topology ?? {
+        meta: 'sqlite',
+        events: 'sqlite',
+        queue: 'in_process_wal',
+        cache: 'moka',
+        storage: 'local_fs',
+      },
+    [health?.topology],
+  );
   const evEngine = topology.events ?? 'sqlite';
   const liveEngine = `${evEngine === 'clickhouse' ? 'L2' : evEngine === 'postgres' ? 'L1' : 'L0'} · ${evEngine}`;
 
-  const refreshProjects = async () => {
+  const refreshProjects = useCallback(async () => {
     await qc.invalidateQueries({ queryKey: ['projects', orgId] });
-  };
+  }, [qc, orgId]);
 
-  const refreshDashboards = async () => {
+  const refreshDashboards = useCallback(async () => {
     await qc.invalidateQueries({ queryKey: ['dashboards', clientId] });
-  };
+  }, [qc, clientId]);
 
-  const refreshAuthAndOrgs = async (preferOrgId?: string) => {
-    await qc.invalidateQueries({ queryKey: ['auth-status'] });
-    const freshAuth = await qc.fetchQuery({
-      queryKey: ['auth-status'],
-      queryFn: () => trackdockApi.authStatus(),
-      staleTime: 0,
-    });
-    await qc.invalidateQueries({ queryKey: ['projects'] });
-    const freshOrgs = freshAuth?.orgs ?? [];
-    if (freshOrgs.length === 0) {
-      await navigate({ to: '/', replace: true });
-      return;
-    }
-    if (preferOrgId && preferOrgId !== orgId) {
-      const target = freshOrgs.find(
-        (m) => m.org.id === preferOrgId || m.org.slug === preferOrgId,
-      )?.org;
-      await navigate({ to: '/$orgSlug', params: { orgSlug: target?.slug ?? preferOrgId } });
-    } else if (orgId && !freshOrgs.some((m) => m.org.id === orgId)) {
-      await navigate({ to: '/$orgSlug', params: { orgSlug: freshOrgs[0].org.slug }, replace: true });
-    }
-  };
+  const refreshAuthAndOrgs = useCallback(
+    async (preferOrgId?: string) => {
+      await qc.invalidateQueries({ queryKey: ['auth-status'] });
+      const freshAuth = await qc.fetchQuery({
+        queryKey: ['auth-status'],
+        queryFn: () => trackdockApi.authStatus(),
+        staleTime: 0,
+      });
+      await qc.invalidateQueries({ queryKey: ['projects'] });
+      const freshOrgs = freshAuth?.orgs ?? [];
+      if (freshOrgs.length === 0) {
+        await navigate({ to: '/', replace: true });
+        return;
+      }
+      if (preferOrgId && preferOrgId !== orgId) {
+        const target = freshOrgs.find(
+          (m) => m.org.id === preferOrgId || m.org.slug === preferOrgId,
+        )?.org;
+        await navigate({ to: '/$orgSlug', params: { orgSlug: target?.slug ?? preferOrgId } });
+      } else if (orgId && !freshOrgs.some((m) => m.org.id === orgId)) {
+        await navigate({
+          to: '/$orgSlug',
+          params: { orgSlug: freshOrgs[0].org.slug },
+          replace: true,
+        });
+      }
+    },
+    [qc, navigate, orgId],
+  );
 
-  const signOut = () => {
+  const signOut = useCallback(() => {
     setStoredAuthToken(null);
     qc.clear();
     void navigate({ to: '/login', replace: true });
-  };
+  }, [qc, navigate]);
 
-  const ctxValue: WorkspaceContextValue = {
-    orgId,
-    orgSlug,
-    projectId,
-    projectSlug,
-    clientId,
-    authStatus: authStatus ?? null,
-    orgs,
-    activeOrg,
-    projects,
-    dashboards,
-    activeDashboardId,
-    setActiveDashboardId,
-    range: toolbarPrefs.range,
-    setRange,
-    granularity: toolbarPrefs.granularity,
-    setGranularity,
-    filters: toolbarPrefs.filters,
-    setFilters,
-    botFilter: toolbarPrefs.botFilter,
-    setBotFilter,
-    refreshTick,
-    bumpRefresh: () => {
-      setRefreshTick((t) => t + 1);
-      void qc.invalidateQueries({ queryKey: ['project-events'] });
+  const bumpRefresh = useCallback(() => {
+    setRefreshTick((t) => t + 1);
+    void qc.invalidateQueries({ queryKey: ['project-events'] });
+  }, [qc]);
+
+  const openCreateProject = useCallback(() => setCreateProjOpen(true), []);
+  const openCreateOrg = useCallback(() => setCreateOrgOpen(true), []);
+  const openInviteMember = useCallback(() => setInviteOpen(true), []);
+  const openAuth = useCallback(() => void navigate({ to: '/login' }), [navigate]);
+
+  const ctxValue = useMemo<WorkspaceContextValue>(
+    () => ({
+      orgId,
+      orgSlug,
+      projectId,
+      projectSlug,
+      clientId,
+      authStatus: authStatus ?? null,
+      orgs,
+      activeOrg,
+      projects,
+      dashboards,
+      activeDashboardId,
+      setActiveDashboardId,
+      range: toolbarPrefs.range,
+      setRange,
+      granularity: toolbarPrefs.granularity,
+      setGranularity,
+      filters: toolbarPrefs.filters,
+      setFilters,
+      botFilter: toolbarPrefs.botFilter,
+      setBotFilter,
+      refreshTick,
+      bumpRefresh,
+      liveEngine,
+      topology,
+      canManageOrg,
+      canWrite,
+      editingChart,
+      setEditingChart,
+      openCreateProject,
+      openCreateOrg,
+      openInviteMember,
+      openAuth,
+      signOut,
+      refreshProjects,
+      refreshAuthAndOrgs,
+      refreshDashboards,
+    }),
+    [
+      orgId,
+      orgSlug,
+      projectId,
+      projectSlug,
+      clientId,
+      authStatus,
+      orgs,
+      activeOrg,
+      projects,
+      dashboards,
+      activeDashboardId,
+      toolbarPrefs.range,
+      setRange,
+      toolbarPrefs.granularity,
+      setGranularity,
+      toolbarPrefs.filters,
+      setFilters,
+      toolbarPrefs.botFilter,
+      setBotFilter,
+      refreshTick,
+      bumpRefresh,
+      liveEngine,
+      topology,
+      canManageOrg,
+      canWrite,
+      editingChart,
+      openCreateProject,
+      openCreateOrg,
+      openInviteMember,
+      openAuth,
+      signOut,
+      refreshProjects,
+      refreshAuthAndOrgs,
+      refreshDashboards,
+    ],
+  );
+
+  // Build native-link sidebar props so Cmd/Ctrl+Click opens in a new tab, right-click copies URL,
+  // and hover/focus prefetches the target React.lazy chunk before click.
+  const sidebarNavProps = (
+    href: string,
+    onSpaNavigate: () => void,
+    preload?: () => Promise<unknown>,
+  ) => ({
+    href,
+    onSelect: (e: React.MouseEvent) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      e.preventDefault();
+      onSpaNavigate();
     },
-    liveEngine,
-    topology,
-    canManageOrg,
-    canWrite,
-    editingChart,
-    setEditingChart,
-    openCreateProject: () => setCreateProjOpen(true),
-    openCreateOrg: () => setCreateOrgOpen(true),
-    openInviteMember: () => setInviteOpen(true),
-    openAuth: () => void navigate({ to: '/login' }),
-    signOut,
-    refreshProjects,
-    refreshAuthAndOrgs,
-    refreshDashboards,
-  };
+    onMouseEnter: preload
+      ? () => {
+          void preload().catch(() => {});
+        }
+      : undefined,
+    onFocus: preload
+      ? () => {
+          void preload().catch(() => {});
+        }
+      : undefined,
+  });
 
   const projectBase = projectSlug ? `/${orgSlug}/${projectSlug}` : '';
   const isPath = (exact: string) => pathname === exact || pathname === `${exact}/`;
@@ -1094,13 +1175,17 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<ChartLine className="size-4" />}
                             isActive={isPath(`${projectBase}/reports`)}
-                            onSelect={() => {
-                              setEditingChart(null);
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/reports',
-                                params: { orgSlug, projectSlug },
-                              });
-                            }}
+                            {...sidebarNavProps(
+                              `${projectBase}/reports`,
+                              () => {
+                                setEditingChart(null);
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/reports',
+                                  params: { orgSlug, projectSlug },
+                                });
+                              },
+                              () => import('@/pages/custom-analytics-pages'),
+                            )}
                             badge={<kbd className="font-mono text-[10px] text-muted-foreground">⌘I</kbd>}
                           >
                             {t('nav.report')}
@@ -1111,12 +1196,15 @@ function OrgLayoutShell() {
                             <AnimatedSidebarMenuButton
                               icon={<Sparkles className="size-4" />}
                               isActive={isPath(`${projectBase}/geo`)}
-                              onSelect={() =>
-                                void navigate({
-                                  to: '/$orgSlug/$projectSlug/geo',
-                                  params: { orgSlug, projectSlug },
-                                })
-                              }
+                              {...sidebarNavProps(
+                                `${projectBase}/geo`,
+                                () =>
+                                  void navigate({
+                                    to: '/$orgSlug/$projectSlug/geo',
+                                    params: { orgSlug, projectSlug },
+                                  }),
+                                () => import('@/pages/geo-page'),
+                              )}
                               badge={<kbd className="font-mono text-[10px] text-muted-foreground">⌘J</kbd>}
                             >
                               {t('nav.aiGeo')}
@@ -1136,12 +1224,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<LayoutPanelTop className="size-4" />}
                             isActive={isPath(projectBase)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              projectBase,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/overview-page'),
+                            )}
                           >
                             {t('nav.overview')}
                           </AnimatedSidebarMenuButton>
@@ -1150,12 +1241,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Layers className="size-4" />}
                             isActive={isPath(`${projectBase}/dashboards`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/dashboards',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/dashboards`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/dashboards',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/custom-analytics-pages'),
+                            )}
                             badge={
                               dashboards.length > 0 ? (
                                 <span className="font-mono text-[10px] text-muted-foreground">
@@ -1172,12 +1266,15 @@ function OrgLayoutShell() {
                             <AnimatedSidebarMenuButton
                               icon={<Wallpaper className="size-4" />}
                               isActive={isPath(`${projectBase}/pages`)}
-                              onSelect={() =>
-                                void navigate({
-                                  to: '/$orgSlug/$projectSlug/pages',
-                                  params: { orgSlug, projectSlug },
-                                })
-                              }
+                              {...sidebarNavProps(
+                                `${projectBase}/pages`,
+                                () =>
+                                  void navigate({
+                                    to: '/$orgSlug/$projectSlug/pages',
+                                    params: { orgSlug, projectSlug },
+                                  }),
+                                () => import('@/pages/pages-page'),
+                              )}
                             >
                               {getProjectProfile(activeProject?.project_type).nav.pagesLabelKind ===
                               'screens'
@@ -1190,12 +1287,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Globe2 className="size-4" />}
                             isActive={isPath(`${projectBase}/realtime`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/realtime',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/realtime`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/realtime',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/realtime-page'),
+                            )}
                           >
                             {t('nav.realtime')}
                           </AnimatedSidebarMenuButton>
@@ -1204,12 +1304,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Filter className="size-4" />}
                             isActive={isPath(`${projectBase}/funnels`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/funnels',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/funnels`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/funnels',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/funnels-page'),
+                            )}
                           >
                             {t('nav.funnels')}
                           </AnimatedSidebarMenuButton>
@@ -1218,12 +1321,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Repeat className="size-4" />}
                             isActive={isPath(`${projectBase}/retention`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/retention',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/retention`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/retention',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/retention-page'),
+                            )}
                           >
                             {t('nav.retention')}
                           </AnimatedSidebarMenuButton>
@@ -1232,12 +1338,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<DollarSign className="size-4" />}
                             isActive={isPath(`${projectBase}/revenue`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/revenue',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/revenue`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/revenue',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/revenue-page'),
+                            )}
                           >
                             {t('nav.revenue')}
                           </AnimatedSidebarMenuButton>
@@ -1246,12 +1355,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<GanttChart className="size-4" />}
                             isActive={isPath(`${projectBase}/events`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/events',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/events`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/events',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/analytics-pages'),
+                            )}
                           >
                             {t('nav.events')}
                           </AnimatedSidebarMenuButton>
@@ -1261,12 +1373,15 @@ function OrgLayoutShell() {
                             <AnimatedSidebarMenuButton
                               icon={<Users className="size-4" />}
                               isActive={isPath(`${projectBase}/sessions`)}
-                              onSelect={() =>
-                                void navigate({
-                                  to: '/$orgSlug/$projectSlug/sessions',
-                                  params: { orgSlug, projectSlug },
-                                })
-                              }
+                              {...sidebarNavProps(
+                                `${projectBase}/sessions`,
+                                () =>
+                                  void navigate({
+                                    to: '/$orgSlug/$projectSlug/sessions',
+                                    params: { orgSlug, projectSlug },
+                                  }),
+                                () => import('@/pages/sessions-page'),
+                              )}
                             >
                               {t('nav.sessions')}
                             </AnimatedSidebarMenuButton>
@@ -1276,12 +1391,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<UserCircle className="size-4" />}
                             isActive={isPath(`${projectBase}/profiles`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/profiles',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/profiles`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/profiles',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/analytics-pages'),
+                            )}
                           >
                             {t('nav.profiles')}
                           </AnimatedSidebarMenuButton>
@@ -1291,12 +1409,15 @@ function OrgLayoutShell() {
                             <AnimatedSidebarMenuButton
                               icon={<PlayCircle className="size-4" />}
                               isActive={isPath(`${projectBase}/replays`)}
-                              onSelect={() =>
-                                void navigate({
-                                  to: '/$orgSlug/$projectSlug/replays',
-                                  params: { orgSlug, projectSlug },
-                                })
-                              }
+                              {...sidebarNavProps(
+                                `${projectBase}/replays`,
+                                () =>
+                                  void navigate({
+                                    to: '/$orgSlug/$projectSlug/replays',
+                                    params: { orgSlug, projectSlug },
+                                  }),
+                                () => import('@/pages/replays-page'),
+                              )}
                             >
                               {t('nav.replays')}
                             </AnimatedSidebarMenuButton>
@@ -1315,12 +1436,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Bell className="size-4" />}
                             isActive={isPath(`${projectBase}/alerts`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/alerts',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/alerts`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/alerts',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/platform-pages'),
+                            )}
                           >
                             {t('nav.alerts')}
                           </AnimatedSidebarMenuButton>
@@ -1329,12 +1453,15 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Settings className="size-4" />}
                             isActive={isPath(`${projectBase}/settings`)}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/$projectSlug/settings',
-                                params: { orgSlug, projectSlug },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `${projectBase}/settings`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/$projectSlug/settings',
+                                  params: { orgSlug, projectSlug },
+                                }),
+                              () => import('@/pages/platform-pages'),
+                            )}
                           >
                             {t('nav.settings')}
                           </AnimatedSidebarMenuButton>
@@ -1344,12 +1471,15 @@ function OrgLayoutShell() {
                             <AnimatedSidebarMenuButton
                               icon={<UserCog className="size-4" />}
                               isActive={isPath(`/${orgSlug}/account`)}
-                              onSelect={() =>
-                                void navigate({
-                                  to: '/$orgSlug/account',
-                                  params: { orgSlug },
-                                })
-                              }
+                              {...sidebarNavProps(
+                                `/${orgSlug}/account`,
+                                () =>
+                                  void navigate({
+                                    to: '/$orgSlug/account',
+                                    params: { orgSlug },
+                                  }),
+                                () => import('@/pages/account-page'),
+                              )}
                             >
                               {t('nav.accountSettings')}
                             </AnimatedSidebarMenuButton>
@@ -1400,7 +1530,11 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<LayoutList className="size-4" />}
                             isActive={isPath(`/${orgSlug}`)}
-                            onSelect={() => void navigate({ to: '/$orgSlug', params: { orgSlug } })}
+                            {...sidebarNavProps(
+                              `/${orgSlug}`,
+                              () => void navigate({ to: '/$orgSlug', params: { orgSlug } }),
+                              () => import('@/pages/org-pages'),
+                            )}
                             badge={
                               <span className="font-mono text-[10px] text-muted-foreground">
                                 {projects.length}
@@ -1414,9 +1548,12 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Users className="size-4" />}
                             isActive={isPath(`/${orgSlug}/members`)}
-                            onSelect={() =>
-                              void navigate({ to: '/$orgSlug/members', params: { orgSlug } })
-                            }
+                            {...sidebarNavProps(
+                              `/${orgSlug}/members`,
+                              () =>
+                                void navigate({ to: '/$orgSlug/members', params: { orgSlug } }),
+                              () => import('@/pages/org-pages'),
+                            )}
                           >
                             {t('nav.members')}
                           </AnimatedSidebarMenuButton>
@@ -1425,9 +1562,12 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Settings className="size-4" />}
                             isActive={isPath(`/${orgSlug}/settings`)}
-                            onSelect={() =>
-                              void navigate({ to: '/$orgSlug/settings', params: { orgSlug } })
-                            }
+                            {...sidebarNavProps(
+                              `/${orgSlug}/settings`,
+                              () =>
+                                void navigate({ to: '/$orgSlug/settings', params: { orgSlug } }),
+                              () => import('@/pages/org-pages'),
+                            )}
                           >
                             {t('nav.settings')}
                           </AnimatedSidebarMenuButton>
@@ -1437,9 +1577,12 @@ function OrgLayoutShell() {
                             <AnimatedSidebarMenuButton
                               icon={<UserCog className="size-4" />}
                               isActive={isPath(`/${orgSlug}/account`)}
-                              onSelect={() =>
-                                void navigate({ to: '/$orgSlug/account', params: { orgSlug } })
-                              }
+                              {...sidebarNavProps(
+                                `/${orgSlug}/account`,
+                                () =>
+                                  void navigate({ to: '/$orgSlug/account', params: { orgSlug } }),
+                                () => import('@/pages/account-page'),
+                              )}
                             >
                               {t('nav.accountSettings')}
                             </AnimatedSidebarMenuButton>
@@ -1466,13 +1609,16 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Activity className="size-4" />}
                             isActive={isAdminPage && activeAdminTab === 'overview'}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/admin',
-                                params: { orgSlug },
-                                search: {},
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `/${orgSlug}/admin`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/admin',
+                                  params: { orgSlug },
+                                  search: {},
+                                }),
+                              () => import('@/pages/admin-page'),
+                            )}
                           >
                             {t('admin.tab.overview')}
                           </AnimatedSidebarMenuButton>
@@ -1481,13 +1627,16 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Building2 className="size-4" />}
                             isActive={isAdminPage && activeAdminTab === 'orgs'}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/admin',
-                                params: { orgSlug },
-                                search: { tab: 'orgs' },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `/${orgSlug}/admin?tab=orgs`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/admin',
+                                  params: { orgSlug },
+                                  search: { tab: 'orgs' },
+                                }),
+                              () => import('@/pages/admin-page'),
+                            )}
                           >
                             {t('admin.tab.orgs')}
                           </AnimatedSidebarMenuButton>
@@ -1496,13 +1645,16 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<Users className="size-4" />}
                             isActive={isAdminPage && activeAdminTab === 'users'}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/admin',
-                                params: { orgSlug },
-                                search: { tab: 'users' },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `/${orgSlug}/admin?tab=users`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/admin',
+                                  params: { orgSlug },
+                                  search: { tab: 'users' },
+                                }),
+                              () => import('@/pages/admin-page'),
+                            )}
                           >
                             {t('admin.tab.users')}
                           </AnimatedSidebarMenuButton>
@@ -1511,13 +1663,16 @@ function OrgLayoutShell() {
                           <AnimatedSidebarMenuButton
                             icon={<SlidersHorizontal className="size-4" />}
                             isActive={isAdminPage && activeAdminTab === 'settings'}
-                            onSelect={() =>
-                              void navigate({
-                                to: '/$orgSlug/admin',
-                                params: { orgSlug },
-                                search: { tab: 'settings' },
-                              })
-                            }
+                            {...sidebarNavProps(
+                              `/${orgSlug}/admin?tab=settings`,
+                              () =>
+                                void navigate({
+                                  to: '/$orgSlug/admin',
+                                  params: { orgSlug },
+                                  search: { tab: 'settings' },
+                                }),
+                              () => import('@/pages/admin-page'),
+                            )}
                           >
                             {t('admin.tab.settings')}
                           </AnimatedSidebarMenuButton>
@@ -1591,7 +1746,7 @@ function OrgLayoutShell() {
           </AnimatedSidebar>
 
           <AnimatedSidebarInset className="flex min-w-0 flex-1 flex-col">
-            <main className="flex-1 overflow-y-auto">
+            <main className="flex-1">
               <Suspense fallback={<RouteChunkFallback />}>
                 <ProjectTimezone value={activeProject?.timezone ?? 'UTC'}>
                   <Outlet />
@@ -2542,10 +2697,31 @@ function NotFoundPage() {
   );
 }
 
+function RouteErrorFallback({ error, reset }: { error: unknown; reset: () => void }) {
+  const t = useT();
+  const message = error instanceof Error ? error.message : String(error ?? 'Unexpected error');
+  return (
+    <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 bg-background p-6 text-center text-foreground">
+      <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-500 dark:text-rose-400">
+        {message}
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="primary" onClick={() => reset()}>
+          {t('common.retry')}
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+          {t('router.goToWorkspace')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export const router = createRouter({
   routeTree,
   defaultPreload: 'intent',
   defaultNotFoundComponent: NotFoundPage,
+  defaultErrorComponent: RouteErrorFallback,
 });
 
 declare module '@tanstack/react-router' {

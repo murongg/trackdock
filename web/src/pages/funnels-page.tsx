@@ -129,7 +129,7 @@ export function FunnelsPage({
     }
   }, [dashboards, targetDash]);
 
-  const runFunnel = useCallback(async () => {
+  const runFunnel = useCallback(async (signal?: AbortSignal) => {
     if (!clientId || steps.length < 2) return;
     setLoading(true);
     try {
@@ -144,22 +144,35 @@ export function FunnelsPage({
           filters,
         };
       });
-      const res = await trackdockApi.queryFunnel(clientId, {
-        range: buildDateRange(range, Date.now(), timezone),
-        steps: apiSteps,
-        window_seconds: WINDOW_MAP[windowKey],
-        order,
-      });
-      setResult(res);
+      const res = await trackdockApi.queryFunnel(
+        clientId,
+        {
+          range: buildDateRange(range, Date.now(), timezone),
+          steps: apiSteps,
+          window_seconds: WINDOW_MAP[windowKey],
+          order,
+        },
+        signal,
+      );
+      if (!signal?.aborted) setResult(res);
     } catch (err) {
+      if (signal?.aborted) return;
       toast.error(err instanceof Error ? err.message : 'Funnel query failed');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [timezone, clientId, steps, range, windowKey, order]);
 
   useEffect(() => {
-    void runFunnel();
+    const controller = new AbortController();
+    // Debounce step label/filter edits so typing does not fire a funnel query per keystroke.
+    const timer = window.setTimeout(() => {
+      void runFunnel(controller.signal);
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [runFunnel, refreshTick]);
 
   const addStep = () => {

@@ -33,7 +33,8 @@ import {
   type LiveStatsDto,
   type ProjectType,
 } from '@/lib/api';
-import { useT } from '@/lib/app-i18n';
+import { useAppI18n } from '@/lib/app-i18n';
+import { formatCountryName } from '@/lib/country-codes';
 import {
   getProjectProfile,
   normalizeProjectType,
@@ -57,17 +58,10 @@ interface LiveFeedItem {
   created_at_ms: number;
 }
 
-const regionFormatter =
-  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
-    ? new Intl.DisplayNames(['en'], { type: 'region' })
-    : null;
-
-function formatCountryLabel(iso2: string): string {
-  const code = iso2.trim().toUpperCase();
-  if (/^[A-Z]{2}$/.test(code) && regionFormatter) {
-    return regionFormatter.of(code) ?? code;
-  }
-  return iso2 || 'Unknown';
+function formatCountryLabel(iso2: string, locale: string): string {
+  const trimmed = iso2.trim();
+  if (!trimmed) return 'Unknown';
+  return formatCountryName(trimmed, locale);
 }
 
 function formatArrivalAge(createdAtMs: number, nowMs: number, justNowLabel: string): string {
@@ -90,7 +84,7 @@ export function RealtimePage({
   botFilter?: BotFilterMode;
   onOpenProfile: (profileId: string) => void;
 }) {
-  const t = useT();
+  const { t, locale } = useAppI18n();
   const timezone = useProjectTimezone();
   const normalizedType = normalizeProjectType(projectType);
   const profile = useMemo(() => getProjectProfile(normalizedType), [normalizedType]);
@@ -176,15 +170,44 @@ export function RealtimePage({
   }, [timezone, clientId, normalizedType, botFilter]);
 
   useEffect(() => {
-    void loadSnapshot();
-    const timer = setInterval(() => void loadSnapshot(), 10_000);
-    return () => clearInterval(timer);
+    let lastLoadedAt = Date.now();
+    const run = () => {
+      lastLoadedAt = Date.now();
+      void loadSnapshot();
+    };
+    run();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      run();
+    }, 10_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - lastLoadedAt >= 10_000) {
+        run();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [loadSnapshot]);
 
-  // Keep relative arrival ages ("now", "8s", "2m") ticking smoothly.
+  // Keep relative arrival ages ("now", "8s", "2m") ticking smoothly while visible.
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 5_000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      setNowMs(Date.now());
+    }, 5_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') {
+        setNowMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   // Expire live SSE radar ripples after 6 seconds so the map reflects current moment activity.
@@ -524,7 +547,7 @@ export function RealtimePage({
                             ? t('realtime.direct')
                             : formatReferrerGroup(row.key).label
                           : isCountry
-                            ? formatCountryLabel(row.key)
+                            ? formatCountryLabel(row.key, locale)
                             : row.key || '/';
 
                       return (
@@ -596,7 +619,7 @@ export function RealtimePage({
                       const code = ev.country?.trim().toUpperCase();
                       const isIso = Boolean(code && /^[A-Z]{2}$/.test(code));
                       const locationName =
-                        ev.city?.trim() || (isIso ? formatCountryLabel(code!) : t('realtime.direct'));
+                        ev.city?.trim() || (isIso ? formatCountryLabel(code!, locale) : t('realtime.direct'));
                       const isAi = Boolean(ev.ai_engine) || ev.channel === 'ai_search';
                       const rawSource = ev.ai_engine
                         ? ev.ai_engine

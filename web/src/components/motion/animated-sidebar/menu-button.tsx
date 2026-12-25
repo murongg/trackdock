@@ -33,7 +33,10 @@ export interface AnimatedSidebarMenuButtonProps {
   /** Link rel, used with `href`. Defaults to "noreferrer noopener" for `_blank`. */
   rel?: string;
   /** Called when the item is clicked. */
-  onSelect?: () => void;
+  onSelect?: (event: React.MouseEvent<HTMLAnchorElement | HTMLButtonElement>) => void;
+  /** Optional hover/focus handlers for route intent preloading. */
+  onMouseEnter?: () => void;
+  onFocus?: () => void;
   /** Classes merged onto the button or link element. */
   className?: string;
 }
@@ -50,6 +53,8 @@ export function AnimatedSidebarMenuButton({
   target,
   rel,
   onSelect,
+  onMouseEnter,
+  onFocus,
   className,
 }: AnimatedSidebarMenuButtonProps) {
   const context = useAnimatedSidebar();
@@ -63,7 +68,7 @@ export function AnimatedSidebarMenuButton({
       event.preventDefault();
       return;
     }
-    onSelect?.();
+    onSelect?.(event);
     const shouldCloseOnSelect =
       closeOnSelect ?? ariaExpanded === undefined;
     if (context.isMobile && shouldCloseOnSelect) {
@@ -163,6 +168,8 @@ export function AnimatedSidebarMenuButton({
       title={panel.collapsed ? textLabel : undefined}
       tabIndex={disabled ? -1 : undefined}
       onClick={select}
+      onMouseEnter={onMouseEnter}
+      onFocus={onFocus}
       whileTap={context.reduce || disabled ? undefined : { scale: 0.98 }}
       transition={SPRING_PRESS}
       className={interactiveClassName}
@@ -178,6 +185,8 @@ export function AnimatedSidebarMenuButton({
       aria-label={panel.collapsed ? textLabel : undefined}
       title={panel.collapsed ? textLabel : undefined}
       onClick={select}
+      onMouseEnter={onMouseEnter}
+      onFocus={onFocus}
       whileTap={context.reduce || disabled ? undefined : { scale: 0.98 }}
       transition={SPRING_PRESS}
       className={interactiveClassName}

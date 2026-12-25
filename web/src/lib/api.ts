@@ -1115,9 +1115,11 @@ export const trackdockApi = {
       filters?: FilterRuleDto[];
       limit?: number;
     },
+    signal?: AbortSignal,
   ) =>
     apiFetch<EventPageDto>('/v1/query/events', cid, {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         project_id: NIL_UUID,
         range: params.range,
@@ -1129,9 +1131,10 @@ export const trackdockApi = {
       }),
     }),
 
-  queryProfiles: (cid: string, search = '', limit = 50, offset = 0) =>
+  queryProfiles: (cid: string, search = '', limit = 50, offset = 0, signal?: AbortSignal) =>
     apiFetch<ProfileListPageDto>('/v1/query/profiles', cid, {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         project_id: NIL_UUID,
         search: search.trim() ? search.trim() : null,
@@ -1140,10 +1143,11 @@ export const trackdockApi = {
       }),
     }),
 
-  profileTimeline: (cid: string, profileId: string, limit = 60) =>
+  profileTimeline: (cid: string, profileId: string, limit = 60, signal?: AbortSignal) =>
     apiFetch<TimelinePageDto>(
       `/v1/query/profiles/${encodeURIComponent(profileId)}/timeline?include_anonymous=true&limit=${limit}`,
       cid,
+      { signal },
     ),
 
   deleteProfile: (cid: string, profileId: string) =>

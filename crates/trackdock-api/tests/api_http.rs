@@ -16,7 +16,8 @@ async fn setup_app_with_auth(require_auth: bool) -> (axum::Router, String, Uuid)
     let store = Arc::new(
         SqliteStore::open_in_memory()
             .await
-            .expect("sqlite in-memory"),
+            .expect("sqlite in-memory")
+            .with_anonymous_dashboard(!require_auth),
     );
     let client = store
         .ensure_default_project()
@@ -105,6 +106,54 @@ async fn send_json(
         serde_json::from_slice(&bytes).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
     };
     (status, parsed)
+}
+
+#[tokio::test]
+async fn anonymous_dashboard_uses_a_separate_client_from_the_sdk() {
+    let (app, cid, _) = setup_app().await;
+    let (_, projects) = send_json(&app, Method::GET, "/v1/projects", "", "", None).await;
+    let project = &projects["projects"][0];
+    assert_eq!(project["default_client_id"], cid);
+    let sdk = project["sdk_client_id"].as_str().expect("SDK write client");
+    assert_ne!(sdk, cid);
+    let (status, _) = send_json(&app, Method::GET, "/v1/clients", sdk, "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, clients) = send_json(&app, Method::GET, "/v1/clients", &cid, "", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let root = clients["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|client| client["client_id"] == cid)
+        .unwrap();
+    let rotate = format!("/v1/clients/{}/rotate", root["id"].as_str().unwrap());
+    let (status, _) = send_json(&app, Method::POST, &rotate, &cid, "", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let write = clients["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|client| client["client_id"] == sdk)
+        .unwrap();
+    assert_eq!(write["mode"], "write");
+
+    let path = format!("/v1/clients/{}", write["id"].as_str().unwrap());
+    let (status, _) = send_json(
+        &app,
+        Method::PATCH,
+        &path,
+        &cid,
+        "application/json",
+        Some(json!({"disabled":true, "expires_at":null, "cors_origins":[]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, projects) = send_json(&app, Method::GET, "/v1/projects", "", "", None).await;
+    assert_eq!(projects["projects"][0]["default_client_id"], cid);
+    assert_eq!(
+        projects["projects"][0].get("sdk_client_id"),
+        Some(&Value::Null)
+    );
 }
 
 #[tokio::test]
@@ -1307,6 +1356,59 @@ async fn default_config_enforces_auth_before_first_owner_setup() {
     assert!(!proj_list.is_empty());
     assert!(!proj_list[0]["slug"].as_str().unwrap_or_default().is_empty());
 
+    let (status, clients) = send_authed_json(
+        &app,
+        Method::GET,
+        "/v1/clients",
+        Some(&token),
+        Some(&default_cid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(clients["clients"].as_array().unwrap().len(), 1);
+    assert_eq!(clients["clients"][0]["mode"], "write");
+    assert_eq!(proj_list[0]["sdk_client_id"], default_cid);
+
+    let id = clients["clients"][0]["id"].as_str().unwrap();
+    let rotate = format!("/v1/clients/{id}/rotate");
+    let (status, _) =
+        send_authed_json(&app, Method::POST, &rotate, None, Some(&default_cid), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, rotated) = send_authed_json(
+        &app,
+        Method::POST,
+        &rotate,
+        Some(&token),
+        Some(&default_cid),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let new_cid = rotated["client"]["client_id"].as_str().unwrap();
+    assert_ne!(new_cid, default_cid);
+    assert_eq!(rotated["client"]["mode"], "write");
+    assert!(!rotated["client_secret"].as_str().unwrap().is_empty());
+    let (_, projects) =
+        send_authed_json(&app, Method::GET, "/v1/projects", Some(&token), None, None).await;
+    assert_eq!(projects["projects"][0]["default_client_id"], new_cid);
+    assert_eq!(projects["projects"][0]["sdk_client_id"], new_cid);
+    for (cid, expected) in [
+        (default_cid.as_str(), StatusCode::UNAUTHORIZED),
+        (new_cid, StatusCode::OK),
+    ] {
+        let (status, _) = send_authed_json(
+            &app,
+            Method::GET,
+            "/v1/clients",
+            Some(&token),
+            Some(cid),
+            None,
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+
     // OpenPanel-style project slug generation: clean first, random suffix only on collision.
     let (status, p1) = send_authed_json(
         &app,
@@ -1319,6 +1421,31 @@ async fn default_config_enforces_auth_before_first_owner_setup() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "p1={p1}");
     assert_eq!(p1["project"]["slug"], json!("web-app"));
+    assert_eq!(p1["client"]["mode"], "write");
+    assert_eq!(p1["client"]["has_secret"], false);
+    let public_id = p1["client"]["client_id"].as_str().unwrap();
+    let (status, _) = send_json(&app, Method::GET, "/v1/clients", public_id, "", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, root) = send_authed_json(
+        &app,
+        Method::POST,
+        "/v1/clients",
+        Some(&token),
+        Some(public_id),
+        Some(json!({"name":"Synthetic admin","mode":"root"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, projects) =
+        send_authed_json(&app, Method::GET, "/v1/projects", Some(&token), None, None).await;
+    let project = projects["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == p1["project"]["id"])
+        .unwrap();
+    assert_eq!(project["default_client_id"], root["client"]["client_id"]);
+    assert_eq!(project["sdk_client_id"], public_id);
 
     let (status, p2) = send_authed_json(
         &app,
@@ -6022,7 +6149,12 @@ async fn gsc_oauth_flow_encrypted_storage_report_and_mcp_tools() {
     });
 
     // 2. Boot Trackdock with Google OAuth pointing at our local synthetic mock server.
-    let store = Arc::new(SqliteStore::open_in_memory().await.unwrap());
+    let store = Arc::new(
+        SqliteStore::open_in_memory()
+            .await
+            .unwrap()
+            .with_anonymous_dashboard(true),
+    );
     let default_client = store.ensure_default_project().await.unwrap();
     let project_id = default_client.project_id;
     let cid = default_client.client_id.clone();

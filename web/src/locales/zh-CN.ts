@@ -961,6 +961,7 @@ export const zhCnApp: AppDictionary = {
   'settings.clients.revoke': "吊销",
   'settings.clients.confirmRevoke': "确认吊销",
   'settings.clients.revoked': "已吊销",
+  'settings.sdk.needWrite': "请在项目设置中创建或启用 Write 客户端。",
   'settings.sdk.title': "SDK 与接入中心 (Web · App · Backend / API)",
   'settings.sdk.desc': "支持 /td.js 脚本、Next.js、React/Vite、React Native、Electron、Tauri、Swift、Kotlin、Flutter、Node.js、Python、Go、Rust 与 HTTP API",
   'settings.webhooks.title': "支付收入 Webhook (Stripe, Polar & Dodo Payments)",

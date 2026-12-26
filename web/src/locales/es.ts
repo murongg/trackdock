@@ -960,6 +960,7 @@ export const esApp: AppDictionary = {
   'settings.clients.revoke': "Revocar",
   'settings.clients.confirmRevoke': "Revocar clave",
   'settings.clients.revoked': "Revocada",
+  'settings.sdk.needWrite': "Crea o activa un cliente Write en los ajustes del proyecto.",
   'settings.sdk.title': "Centro de SDK e Integraciones (Web · App · Backend / API)",
   'settings.sdk.desc': "Script /td.js, Next.js, React/Vite, React Native, Electron, Tauri, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust y API HTTP",
   'settings.webhooks.title': "Webhooks de ingresos (Stripe y Polar)",

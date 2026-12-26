@@ -960,6 +960,7 @@ export const deApp: AppDictionary = {
   'settings.clients.revoke': "Widerrufen",
   'settings.clients.confirmRevoke': "Schlüssel widerrufen",
   'settings.clients.revoked': "Widerrufen",
+  'settings.sdk.needWrite': "Erstelle oder aktiviere in den Projekteinstellungen einen Write-Client.",
   'settings.sdk.title': "SDK- & Integrations-Hub (Web · App · Backend / API)",
   'settings.sdk.desc': "/td.js-Skript, Next.js, React/Vite, React Native, Electron, Tauri, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust & HTTP-API",
   'settings.webhooks.title': "Zahlungs-Umsatz-Webhooks (Stripe, Polar & Dodo Payments)",

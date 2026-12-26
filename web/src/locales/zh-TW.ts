@@ -960,6 +960,7 @@ export const zhTwApp: AppDictionary = {
   'settings.clients.revoke': "撤銷",
   'settings.clients.confirmRevoke': "確認撤銷",
   'settings.clients.revoked': "已撤銷",
+  'settings.sdk.needWrite': "請在專案設定中建立或啟用 Write 用戶端。",
   'settings.sdk.title': "SDK 與整合中心 (Web · App · Backend / API)",
   'settings.sdk.desc': "支援 /td.js 腳本、Next.js、React/Vite、React Native、Electron、Tauri、Swift、Kotlin、Flutter、Node.js、Python、Go、Rust 與 HTTP API",
   'settings.webhooks.title': "付款營收 Webhook (Stripe, Polar & Dodo Payments)",

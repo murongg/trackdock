@@ -88,7 +88,7 @@ export function SecuritySettings({ cid }: { cid: string }) {
 export function ClientSettings({ cid, client, onRefresh, onRotate }: {
   cid: string;
   client: ClientDto;
-  onRefresh: () => Promise<void>;
+  onRefresh: (rotatedActive: boolean) => Promise<void>;
   onRotate: (result: Awaited<ReturnType<typeof trackdockApi.rotateClient>>) => void;
 }) {
   const t = useT();
@@ -114,7 +114,7 @@ export function ClientSettings({ cid, client, onRefresh, onRotate }: {
         toast.success(t('common.saved'));
       }
       setEditing(false);
-      await onRefresh();
+      await onRefresh(rotate && active);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('common.error'));
     } finally {
@@ -130,7 +130,7 @@ export function ClientSettings({ cid, client, onRefresh, onRotate }: {
         setCors(client.cors_origins.join(', '));
         setEditing(true);
       }}>{t('common.edit')}</Button>
-      {!active && <Button size="sm" variant="outline" disabled={busy} onClick={() => void submit(true)}>{t('security.rotate')}</Button>}
+      {(!active || client.mode === 'write') && <Button size="sm" variant="outline" disabled={busy} onClick={() => void submit(true)}>{t('security.rotate')}</Button>}
     </div>
   );
   return (

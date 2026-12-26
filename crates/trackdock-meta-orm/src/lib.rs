@@ -222,6 +222,7 @@ async fn initialize_state(
 pub struct SeaOrmMetadataStore {
     write_db: DatabaseConnection,
     read_db: DatabaseConnection,
+    anonymous_dashboard: bool,
 }
 
 impl SeaOrmMetadataStore {
@@ -229,6 +230,7 @@ impl SeaOrmMetadataStore {
     pub fn from_sqlite_pools(write_pool: sqlx::SqlitePool, read_pool: sqlx::SqlitePool) -> Self {
         Self {
             write_db: SqlxSqliteConnector::from_sqlx_sqlite_pool(write_pool),
+            anonymous_dashboard: false,
             read_db: SqlxSqliteConnector::from_sqlx_sqlite_pool(read_pool),
         }
     }
@@ -239,7 +241,53 @@ impl SeaOrmMetadataStore {
         Self {
             write_db: conn.clone(),
             read_db: conn,
+            anonymous_dashboard: false,
         }
+    }
+
+    pub fn with_anonymous_dashboard(mut self, enabled: bool) -> Self {
+        self.anonymous_dashboard = enabled;
+        self
+    }
+
+    async fn ensure_default_clients(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        project_id: Uuid,
+        now: i64,
+        existing: Option<ClientRecord>,
+    ) -> TrackdockResult<ClientRecord> {
+        let insert = async |name: &str, mode: ClientMode| {
+            clients::ActiveModel {
+                id: Set(Uuid::now_v7()),
+                project_id: Set(project_id),
+                name: Set(name.to_string()),
+                client_id: Set(new_client_id(mode)),
+                secret_hash: Set(String::new()),
+                mode: Set(mode_to_str(mode).to_string()),
+                cors_origins: Set(json!([])),
+                disabled: Set(false),
+                expires_at: Set(None),
+                revoked_at: Set(None),
+                created_at: Set(now),
+            }
+            .insert(tx)
+            .await
+            .map(to_client_record)
+            .map_err(map_db)
+        };
+        let client = match existing {
+            Some(client) => client,
+            None => insert("Default Write Client", ClientMode::Write).await?,
+        };
+        // Switching to local mode must never grant management rights to an existing SDK ID.
+        if self.anonymous_dashboard
+            && client.mode != ClientMode::Root
+            && users::Entity::find().count(tx).await.map_err(map_db)? == 0
+        {
+            return insert("Local Dashboard", ClientMode::Root).await;
+        }
+        Ok(client)
     }
 
     async fn allocate_org_slug(&self, name: &str) -> TrackdockResult<String> {
@@ -336,14 +384,18 @@ fn to_project_record(m: projects::Model) -> ProjectRecord {
     }
 }
 
-fn credentials(mode: ClientMode) -> (String, String) {
+fn new_client_id(mode: ClientMode) -> String {
     let prefix = match mode {
         ClientMode::Read => "td_read_",
         ClientMode::Write => "td_pub_",
         ClientMode::Root => "td_root_",
     };
+    format!("{prefix}{}", &Uuid::new_v4().simple().to_string()[..16])
+}
+
+fn credentials(mode: ClientMode) -> (String, String) {
     (
-        format!("{prefix}{}", &Uuid::new_v4().simple().to_string()[..16]),
+        new_client_id(mode),
         format!("td_sec_{}", Uuid::new_v4().simple()),
     )
 }
@@ -668,9 +720,6 @@ impl MetadataStore for SeaOrmMetadataStore {
         let cors_val = serde_json::to_value(&cors_vec).unwrap_or_else(|_| json!(["*"]));
         let retention = retention_days.clamp(7, 3650);
 
-        let client_pk = Uuid::now_v7();
-        let public_client_id = format!("td_pub_{}", &Uuid::new_v4().simple().to_string()[..16]);
-
         let tx = self.write_db.begin().await.map_err(map_db)?;
         projects::ActiveModel {
             id: Set(project_id),
@@ -690,22 +739,7 @@ impl MetadataStore for SeaOrmMetadataStore {
         .await
         .map_err(map_db)?;
 
-        clients::ActiveModel {
-            id: Set(client_pk),
-            project_id: Set(project_id),
-            name: Set("Default Root Client".to_string()),
-            client_id: Set(public_client_id.clone()),
-            secret_hash: Set(String::new()),
-            mode: Set("root".to_string()),
-            cors_origins: Set(json!([])),
-            disabled: Set(false),
-            expires_at: Set(None),
-            revoked_at: Set(None),
-            created_at: Set(now),
-        }
-        .insert(&tx)
-        .await
-        .map_err(map_db)?;
+        let client = self.ensure_default_clients(&tx, project_id, now, None).await?;
         tx.commit().await.map_err(map_db)?;
 
         let project = ProjectRecord {
@@ -721,17 +755,7 @@ impl MetadataStore for SeaOrmMetadataStore {
             retention_days: retention,
         };
         let created_client = CreatedClient {
-            client: ClientRecord {
-                id: client_pk,
-                project_id,
-                name: "Default Root Client".into(),
-                client_id: public_client_id,
-                secret_hash: String::new(),
-                mode: ClientMode::Root,
-                disabled: false,
-                expires_at: None,
-                cors_origins: vec![],
-            },
+            client,
             client_secret: String::new(),
         };
         Ok((project, created_client))
@@ -1044,24 +1068,36 @@ impl MetadataStore for SeaOrmMetadataStore {
             .await
             .map_err(map_db)?;
         if let Some(best) = pick_best_client(existing) {
-            return Ok(best);
+            if !self.anonymous_dashboard
+                || best.mode == ClientMode::Root
+                || self.count_users().await? > 0
+            {
+                return Ok(best);
+            }
         }
 
         // Re-check inside a write transaction so concurrent first-boot calls to `/v1/bootstrap`
         // and `/v1/auth/status` never race on the `"default"` org/project UNIQUE constraint.
         let tx = self.write_db.begin().await.map_err(map_db)?;
+        if self.anonymous_dashboard {
+            // Serialize local provisioning with other bootstraps and the first signup.
+            initialize_state(&tx, "registration_lock", "").await?;
+        }
         let existing_in_tx = clients::Entity::find()
             .filter(clients::Column::RevokedAt.is_null())
             .order_by_asc(clients::Column::CreatedAt)
             .all(&tx)
             .await
             .map_err(map_db)?;
+        let now = Utc::now().timestamp_millis();
         if let Some(best) = pick_best_client(existing_in_tx) {
-            let _ = tx.rollback().await;
-            return Ok(best);
+            let client = self
+                .ensure_default_clients(&tx, best.project_id, now, Some(best))
+                .await?;
+            tx.commit().await.map_err(map_db)?;
+            return Ok(client);
         }
 
-        let now = Utc::now().timestamp_millis();
         let org = match organizations::Entity::find()
             .order_by_asc(organizations::Column::CreatedAt)
             .one(&tx)
@@ -1151,42 +1187,11 @@ impl MetadataStore for SeaOrmMetadataStore {
             .all(&tx)
             .await
             .map_err(map_db)?;
-        if let Some(best) = pick_best_client(proj_clients) {
-            tx.commit().await.map_err(map_db)?;
-            return Ok(best);
-        }
-
-        let client_pk = Uuid::now_v7();
-        let public_client_id = format!("td_pub_{}", &Uuid::new_v4().simple().to_string()[..16]);
-        clients::ActiveModel {
-            id: Set(client_pk),
-            project_id: Set(project.id),
-            name: Set("Default Web Client".to_string()),
-            client_id: Set(public_client_id.clone()),
-            secret_hash: Set(String::new()),
-            mode: Set("root".to_string()),
-            cors_origins: Set(json!(["*"])),
-            disabled: Set(false),
-            expires_at: Set(None),
-            revoked_at: Set(None),
-            created_at: Set(now),
-        }
-        .insert(&tx)
-        .await
-        .map_err(map_db)?;
+        let client = self
+            .ensure_default_clients(&tx, project.id, now, pick_best_client(proj_clients))
+            .await?;
         tx.commit().await.map_err(map_db)?;
-
-        Ok(ClientRecord {
-            id: client_pk,
-            project_id: project.id,
-            name: "Default Web Client".into(),
-            client_id: public_client_id,
-            secret_hash: String::new(),
-            mode: ClientMode::Root,
-            disabled: false,
-            expires_at: None,
-            cors_origins: vec!["*".into()],
-        })
+        Ok(client)
     }
 
     async fn list_dashboards(&self, project_id: Uuid) -> TrackdockResult<Vec<DashboardRecord>> {
@@ -2998,6 +3003,13 @@ impl MetadataStore for SeaOrmMetadataStore {
 #[macro_export]
 macro_rules! delegate_metadata_store {
     ($store:ty, $field:ident) => {
+        impl $store {
+            pub fn with_anonymous_dashboard(mut self, enabled: bool) -> Self {
+                self.$field = self.$field.with_anonymous_dashboard(enabled);
+                self
+            }
+        }
+
         #[async_trait::async_trait]
         impl trackdock_core::MetadataStore for $store {
             async fn claim_event_id(

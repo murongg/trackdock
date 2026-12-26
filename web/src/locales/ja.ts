@@ -960,6 +960,7 @@ export const jaApp: AppDictionary = {
   'settings.clients.revoke': "失効",
   'settings.clients.confirmRevoke': "キーを失効",
   'settings.clients.revoked': "失効済み",
+  'settings.sdk.needWrite': "プロジェクト設定で Write クライアントを作成または有効化してください。",
   'settings.sdk.title': "SDK & 連携ハブ (Web · App · Backend / API)",
   'settings.sdk.desc': "/td.js スクリプト、Next.js、React/Vite、React Native、Electron、Tauri、Swift、Kotlin、Flutter、Node.js、Python、Go、Rust、HTTP API に対応",
   'settings.webhooks.title': "決済収益 Webhook (Stripe, Polar & Dodo Payments)",

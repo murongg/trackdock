@@ -140,6 +140,7 @@ type MetricTabKey = Exclude<OverviewMetricKey, 'ai_geo'>;
 
 interface OverviewPageProps {
   clientId: string;
+  sdkClientId?: string | null;
   projectDomain?: string;
   projectType?: ProjectType;
   canWrite?: boolean;
@@ -243,6 +244,7 @@ const OVERVIEW_TAB_TRIGGER_CLASS = 'mb-0 min-h-0 px-2 py-2.5 text-xs';
 
 export function OverviewPage({
   clientId,
+  sdkClientId,
   projectDomain,
   projectType = 'web',
   canWrite = true,
@@ -1891,11 +1893,16 @@ export function OverviewPage({
           projectHasEvents: projectHasEventsQuery.data?.has_events,
         }) && (
           <div className="col-span-6">
-            <ProjectOnboardingCard
-              clientId={clientId}
-              projectType={projectType}
-              onEventArrived={onRefresh}
-            />
+            {sdkClientId ? (
+              <ProjectOnboardingCard
+                clientId={sdkClientId}
+                dashboardClientId={clientId}
+                projectType={projectType}
+                onEventArrived={onRefresh}
+              />
+            ) : (
+              <p className="text-sm text-muted-foreground">{t('settings.sdk.needWrite')}</p>
+            )}
           </div>
         )}
 

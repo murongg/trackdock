@@ -960,6 +960,7 @@ export const koApp: AppDictionary = {
   'settings.clients.revoke': "폐기",
   'settings.clients.confirmRevoke': "키 폐기",
   'settings.clients.revoked': "폐기됨",
+  'settings.sdk.needWrite': "프로젝트 설정에서 Write 클라이언트를 만들거나 활성화하세요.",
   'settings.sdk.title': "SDK & 연동 허브 (Web · App · Backend / API)",
   'settings.sdk.desc': "/td.js 스크립트, Next.js, React/Vite, React Native, Electron, Tauri, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust 및 HTTP API 지원",
   'settings.webhooks.title': "결제 매출 웹훅 (Stripe, Polar & Dodo Payments)",

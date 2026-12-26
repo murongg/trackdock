@@ -17,6 +17,7 @@ import { useT } from '@/lib/app-i18n';
 
 interface ProjectOnboardingCardProps {
   clientId: string;
+  dashboardClientId: string;
   projectType?: ProjectType;
   onEventArrived: () => Promise<void>;
 }
@@ -28,6 +29,7 @@ interface ProjectOnboardingCardProps {
  */
 export function ProjectOnboardingCard({
   clientId,
+  dashboardClientId,
   projectType = 'web',
   onEventArrived,
 }: ProjectOnboardingCardProps) {
@@ -41,9 +43,9 @@ export function ProjectOnboardingCard({
 
   // Auto-detect first event arriving from user's real app via SSE so the dashboard unlocks live.
   useEffect(() => {
-    if (!clientId) return;
+    if (!dashboardClientId) return;
     let handled = false;
-    return subscribeLive(clientId, setListening, () => {
+    return subscribeLive(dashboardClientId, setListening, () => {
       if (handled) return;
       handled = true;
       toast.success(tRef.current('onboarding.firstEventToast'));
@@ -51,7 +53,7 @@ export function ProjectOnboardingCard({
         void onEventArrivedRef.current();
       }, 1100);
     });
-  }, [clientId]);
+  }, [dashboardClientId]);
 
   const handleSendTest = async () => {
     setSending('single');

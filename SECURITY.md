@@ -23,6 +23,12 @@ This document covers Trackdock's security controls, production hardening checkli
 
 ---
 
+### Default clients
+
+New projects receive a public `write` client. SDK examples use only an active `write` ID. Dashboard access uses the signed-in member’s organization role. With authentication explicitly disabled and no users registered, new projects also receive a separate local dashboard `root` client. Switching an existing default project to this mode adds that client if no active Root exists.
+
+Existing keys retain their permissions. For a project with only legacy `root` keys, create a `write` client in **API Clients** and update the SDK configuration before retiring any old keys.
+
 ### Project ingestion controls
 
 Owners and admins can configure **Settings → Security & privacy** (`GET`/`PUT /v1/security`). These rules apply to native and OpenPanel event ingestion, replay uploads and crawler reports. Payment webhooks use their own verification. Existing projects start with empty domain and IP lists and no rate limits.
@@ -31,7 +37,7 @@ Owners and admins can configure **Settings → Security & privacy** (`GET`/`PUT 
 - Excluded IPv4/IPv6 addresses and CIDR blocks are matched against the request IP using the configured proxy trust policy. Excluded requests receive `202` with zero accepted items. A server SDK behind a shared address can represent many users.
 - Each instance counts requests and events in fixed UTC minutes by project, client record and IP. Zero disables a limit. A batch is one request and each item counts as an event. A replay segment counts once. Exceeding any limit returns `429`. Counters reset on restart and are independent across replicas. Use an upstream gateway for global limits and protection before parsing or authentication.
 - Newly ingested event, profile and group properties are filtered recursively by name before persistence. Matching ignores ASCII case, spaces, hyphens and underscores. Defaults include passwords, tokens, API keys and payment card fields. Replacing or clearing the list changes these defaults. This does not scan arbitrary values, URLs, dedicated profile fields, replay frames or historical data.
-- In **API Clients**, disabled or expired credentials can be re-enabled by an administrator. Rotation immediately replaces both the public ID and secret, retaining the key policy. Update all integrations, including browser SDKs and webhooks. To stage a migration, create a second key first. The key currently used for management cannot disable, expire, revoke or rotate itself.
+- In **API Clients**, disabled or expired credentials can be re-enabled by an administrator. Rotation immediately replaces both the public ID and secret, retaining the key policy. Update all integrations, including browser SDKs and webhooks. To stage a migration, create a second key first. The active key cannot disable, expire, revoke or rotate itself. A signed-in owner or admin can rotate the active `write` ID because the session supplies management permissions.
 
 ## 2. Production Hardening Checklist
 

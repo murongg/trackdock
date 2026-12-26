@@ -42,6 +42,7 @@ struct ProjectWithDefaultClient {
     #[serde(flatten)]
     project: ProjectRecord,
     default_client_id: Option<String>,
+    sdk_client_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -81,7 +82,13 @@ pub async fn list_projects(
     for project in projects {
         let clients = state.meta.list_clients(project.id).await?;
         let default_client_id = pick_preferred_client_id(&clients);
+        // SDK snippets are public. Never fall back to the dashboard's management client.
+        let sdk_client_id = clients
+            .iter()
+            .find(|client| client.mode == ClientMode::Write && client.is_active())
+            .map(|client| client.client_id.clone());
         out.push(ProjectWithDefaultClient {
+            sdk_client_id,
             project,
             default_client_id,
         });
@@ -405,7 +412,8 @@ pub async fn rotate_client(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let caller = resolve_client_with_scope(&state, &headers, None, AccessScope::Root).await?;
-    if caller.id == id {
+    // A Write ID can reach Root scope only via an authenticated organization admin.
+    if caller.id == id && caller.mode != ClientMode::Write {
         return Err(TrackdockError::InvalidInput("cannot rotate the active key".into()).into());
     }
     let rotated = state.meta.rotate_client(caller.project_id, id).await?;

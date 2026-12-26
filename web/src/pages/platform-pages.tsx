@@ -44,6 +44,7 @@ import { LanguageSwitcher } from '@/components/language-switcher';
 import { BeSelect } from '@/components/openpanel-layout';
 import { SdkIntegrationPanel } from '@/components/sdk-integration-panel';
 import { WidgetsSettingsPanel } from '@/components/widgets-settings-panel';
+import { paymentWebhookClientId } from '@/lib/security';
 import { ClientSettings, SecuritySettings } from '@/components/SecuritySettings';
 import {
   setStoredAuthToken,
@@ -653,7 +654,13 @@ export function SettingsPage({
     };
   }, [clientId, tab]);
 
-  const activeClientId = clientId || 'td_pub_xxx';
+  async function refreshClients(rotatedActive = false) {
+    // The old ID is invalid. The clientId effect reloads settings with the replacement.
+    if (rotatedActive) return onRefreshProjects();
+    await Promise.all([loadSettingsData(), onRefreshProjects()]);
+  }
+
+  const webhookClientId = paymentWebhookClientId(clients);
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const mcpTokenDisplay = mintedSecret?.mcp_token ?? '<YOUR_TRACKDOCK_MCP_TOKEN>';
 
@@ -693,10 +700,6 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
     null,
     2,
   );
-
-  const stripeWebhookUrl = `${origin}/v1/webhooks/stripe?cid=${activeClientId}`;
-  const polarWebhookUrl = `${origin}/v1/webhooks/polar?cid=${activeClientId}`;
-  const dodoWebhookUrl = `${origin}/v1/webhooks/dodo?cid=${activeClientId}`;
 
   return (
     <div className="space-y-5">
@@ -1019,7 +1022,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                       setNewKeyName('');
                       setKeyCors('');
                       toast.success(`Created ${newKeyMode} client "${res.client.name}"`);
-                      await loadSettingsData();
+                      await refreshClients();
                     } catch (err) {
                       toast.error(err instanceof Error ? err.message : 'Failed to create client');
                     }
@@ -1095,7 +1098,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                     </div>
                   </div>
                   {canManageOrg && <ClientSettings key={c.client_id} cid={clientId} client={c}
-                    onRefresh={loadSettingsData} onRotate={showCredentials} />}
+                    onRefresh={refreshClients} onRotate={showCredentials} />}
                   {canManageOrg && c.client_id !== clientId && (
                     <DeleteButton
                       labels={{
@@ -1107,7 +1110,7 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                         try {
                           await trackdockApi.revokeClient(clientId, c.id);
                           toast.success(`Revoked client "${c.name}"`);
-                          await loadSettingsData();
+                          await refreshClients();
                         } catch (err) {
                           toast.error(err instanceof Error ? err.message : 'Failed to revoke client');
                         }
@@ -1129,10 +1132,14 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
               <CardDescription>{t('settings.sdk.desc')}</CardDescription>
             </CardHeader>
             <CardContent>
-              <SdkIntegrationPanel
-                clientId={activeClientId}
-                projectType={activeProj?.project_type ?? 'web'}
-              />
+              {activeProj?.sdk_client_id ? (
+                <SdkIntegrationPanel
+                  clientId={activeProj.sdk_client_id}
+                  projectType={activeProj.project_type}
+                />
+              ) : (
+                <p className="text-sm text-muted-foreground">{t('settings.sdk.needWrite')}</p>
+              )}
             </CardContent>
           </Card>
 
@@ -1147,11 +1154,14 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
             <CardContent className="space-y-3 text-xs">
               {(
                 [
-                  { provider: 'stripe', label: t('settings.webhooks.stripe'), url: stripeWebhookUrl },
-                  { provider: 'polar', label: t('settings.webhooks.polar'), url: polarWebhookUrl },
-                  { provider: 'dodo', label: t('settings.webhooks.dodo'), url: dodoWebhookUrl },
+                  { provider: 'stripe', label: t('settings.webhooks.stripe') },
+                  { provider: 'polar', label: t('settings.webhooks.polar') },
+                  { provider: 'dodo', label: t('settings.webhooks.dodo') },
                 ] as const
-              ).map(({ provider, label, url }) => {
+              ).map(({ provider, label }) => {
+                const url = webhookClientId
+                  ? `${origin}/v1/webhooks/${provider}?cid=${encodeURIComponent(webhookClientId)}`
+                  : null;
                 const setting = paymentWebhooks[provider];
                 const draft = webhookSecretDrafts[provider];
                 const isBusy = webhookBusy === provider;
@@ -1182,10 +1192,10 @@ claude mcp add --transport http trackdock ${origin}/mcp \\
                           </AnimatedBadge>
                         </div>
                         <div className="mt-0.5 break-all font-mono text-[11px] text-muted-foreground">
-                          {url}
+                          {url ?? t('settings.sdk.needWrite')}
                         </div>
                       </div>
-                      <CopyButton value={url} />
+                      {url && <CopyButton value={url} />}
                     </div>
                     {canWrite && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">

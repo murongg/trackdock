@@ -36,10 +36,15 @@ async fn sqlite_metadata_openpanel_parity_crud() {
     use trackdock_core::{ClientMode, MetadataStore, ProjectSettings, ProjectType};
 
     let store = SqliteStore::open_in_memory().await.unwrap();
-    let _default = store.ensure_default_project().await.unwrap();
+    let default = store.ensure_default_project().await.unwrap();
+    assert_eq!(default.mode, ClientMode::Write);
+    assert_eq!(
+        store.ensure_default_project().await.unwrap().mode,
+        ClientMode::Write
+    );
 
     // Projects CRUD
-    let (proj, root_client) = store
+    let (proj, write_client) = store
         .create_project(ProjectSettings {
             name: "Synthetic SaaS",
             project_type: ProjectType::App,
@@ -51,7 +56,12 @@ async fn sqlite_metadata_openpanel_parity_crud() {
         .await
         .unwrap();
     assert_eq!(proj.project_type, ProjectType::App);
-    assert!(root_client.client.client_id.starts_with("td_pub_"));
+    assert_eq!(write_client.client.mode, ClientMode::Write);
+    assert_eq!(
+        store.list_clients(proj.id).await.unwrap()[0].mode,
+        ClientMode::Write
+    );
+    assert!(write_client.client.client_id.starts_with("td_pub_"));
     assert!(store.list_projects().await.unwrap().len() >= 2);
     let updated = store
         .update_project(
@@ -159,4 +169,44 @@ async fn sqlite_metadata_openpanel_parity_crud() {
         .unwrap();
     assert_eq!(found.id, user.id);
     assert_eq!(hash, "v1:salt:hash");
+}
+
+#[tokio::test]
+async fn anonymous_dashboard_after_restart_preserves_the_public_client() {
+    use trackdock_core::{ClientMode, MetadataStore};
+
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let public = store.ensure_default_project().await.unwrap();
+    let local = store.with_anonymous_dashboard(true);
+    let dashboard = local.ensure_default_project().await.unwrap();
+    assert_eq!(dashboard.mode, ClientMode::Root);
+    assert_ne!(dashboard.id, public.id);
+    assert_eq!(dashboard.project_id, public.project_id);
+    assert_eq!(
+        local.ensure_default_project().await.unwrap().id,
+        dashboard.id
+    );
+    let clients = local.list_clients(public.project_id).await.unwrap();
+    assert_eq!(clients.len(), 2);
+    assert!(clients
+        .iter()
+        .any(|c| c.client_id == public.client_id && c.mode == ClientMode::Write));
+}
+
+#[tokio::test]
+async fn anonymous_dashboard_never_adds_a_root_for_registered_users() {
+    use trackdock_core::MetadataStore;
+
+    let store = SqliteStore::open_in_memory().await.unwrap();
+    let public = store.ensure_default_project().await.unwrap();
+    store
+        .create_user("synth@example.test", "Synthetic", "v1:salt:hash")
+        .await
+        .unwrap();
+    let local = store.with_anonymous_dashboard(true);
+    assert_eq!(local.ensure_default_project().await.unwrap().id, public.id);
+    assert_eq!(
+        local.list_clients(public.project_id).await.unwrap().len(),
+        1
+    );
 }

@@ -217,19 +217,33 @@ async fn open_stores(
         match (&config.meta, &config.events) {
             (MetaBackend::Sqlite(m_url), EventBackend::Sqlite(e_url)) if m_url == e_url => {
                 let path = PathBuf::from(m_url.trim_start_matches("sqlite://"));
-                let store = Arc::new(SqliteStore::open_file(&path).await?);
+                let store = Arc::new(
+                    SqliteStore::open_file(&path)
+                        .await?
+                        .with_anonymous_dashboard(!config.require_auth),
+                );
                 (store.clone(), store)
             }
             (MetaBackend::Postgres(m_url), EventBackend::Postgres(e_url)) if m_url == e_url => {
-                let store = Arc::new(PgStore::connect(m_url).await?);
+                let store = Arc::new(
+                    PgStore::connect(m_url)
+                        .await?
+                        .with_anonymous_dashboard(!config.require_auth),
+                );
                 (store.clone(), store)
             }
             (meta_cfg, event_cfg) => {
                 let meta: Arc<dyn MetadataStore> = match meta_cfg {
-                    MetaBackend::Sqlite(u) => {
-                        Arc::new(SqliteStore::open_file(&PathBuf::from(u.trim_start_matches("sqlite://"))).await?)
-                    }
-                    MetaBackend::Postgres(u) => Arc::new(PgStore::connect(u).await?),
+                    MetaBackend::Sqlite(u) => Arc::new(
+                        SqliteStore::open_file(&PathBuf::from(u.trim_start_matches("sqlite://")))
+                            .await?
+                            .with_anonymous_dashboard(!config.require_auth),
+                    ),
+                    MetaBackend::Postgres(u) => Arc::new(
+                        PgStore::connect(u)
+                            .await?
+                            .with_anonymous_dashboard(!config.require_auth),
+                    ),
                 };
                 let events: Arc<dyn EventStore> = match event_cfg {
                     EventBackend::Sqlite(u) => {

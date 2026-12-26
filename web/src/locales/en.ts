@@ -1049,6 +1049,7 @@ export const enApp = {
   'settings.clients.revoke': "Revoke",
   'settings.clients.confirmRevoke': "Revoke key",
   'settings.clients.revoked': "Revoked",
+  'settings.sdk.needWrite': "Create or enable a Write client in project settings.",
   'settings.sdk.title': "SDK & Integration Hub (Web · App · Backend / API)",
   'settings.sdk.desc': "Drop-in /td.js script tag, Next.js, React/Vite, React Native, Electron, Tauri, Swift, Kotlin, Flutter, Node.js, Python, Go, Rust & HTTP API",
   'settings.webhooks.title': "Payment Revenue Webhooks (Stripe, Polar & Dodo Payments)",

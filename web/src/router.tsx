@@ -2004,6 +2004,7 @@ function ProjectOverviewView() {
   return (
     <OverviewPage
       clientId={ws.clientId}
+      sdkClientId={activeProj?.sdk_client_id}
       projectDomain={activeProj?.domain}
       projectType={activeProj?.project_type}
       canWrite={ws.canWrite}
@@ -2601,7 +2602,7 @@ const projectSettingsRoute = createRoute({
     return (
       <ProjectPageFrame title={t('nav.settings')}>
         <SettingsPage
-          key={ws.clientId}
+          key={ws.projectId}
           clientId={ws.clientId}
           projects={ws.projects}
           activeProjectId={ws.projectId ?? ''}

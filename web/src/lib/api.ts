@@ -548,6 +548,7 @@ export interface ProjectDto {
   cors_origins: string[];
   retention_days: number;
   default_client_id: string | null;
+  sdk_client_id?: string | null;
 }
 
 export interface ClientDto {

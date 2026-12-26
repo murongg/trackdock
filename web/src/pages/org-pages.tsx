@@ -77,7 +77,8 @@ export function OrgProjectsPage({
         p.name.toLowerCase().includes(q) ||
         p.slug.toLowerCase().includes(q) ||
         p.domain.toLowerCase().includes(q) ||
-        (p.default_client_id ?? '').toLowerCase().includes(q)
+        (p.default_client_id ?? '').toLowerCase().includes(q) ||
+        (p.sdk_client_id ?? '').toLowerCase().includes(q)
       );
     });
   }, [projects, search, typeFilter]);
@@ -193,8 +194,8 @@ export function OrgProjectsPage({
                   <AnimatedBadge status="neutral" size="sm" showIcon={false}>
                     {project.retention_days}d
                   </AnimatedBadge>
-                  {project.default_client_id && (
-                    <CopyButton value={project.default_client_id} />
+                  {project.sdk_client_id && (
+                    <CopyButton value={project.sdk_client_id} />
                   )}
                 </div>
               </CardContent>
